@@ -294,19 +294,29 @@ pub(super) fn route_create(
 /// session this connection is opening (the request came before the answer
 /// that routes it, or names it by `requestId`).
 fn session_for(routes: &Routes, connection_key: u64, params: &Value) -> Option<String> {
-    params["sessionId"]
-        .as_str()
-        .and_then(|acp_id| routes.by_acp_id.get(&(connection_key, acp_id.to_string())))
-        .or_else(|| {
-            routes.opening.get(&connection_key).and_then(|opening| {
-                if opening.len() == 1 {
-                    opening.iter().next()
-                } else {
-                    None
-                }
-            })
-        })
-        .cloned()
+    if let Some(acp_id) = params["sessionId"].as_str() {
+        if let Some(session) = routes.by_acp_id.get(&(connection_key, acp_id.to_string())) {
+            return Some(session.clone());
+        }
+    }
+    // No session id, or one the answer has not routed yet: the request may belong to the
+    // session this connection is opening. Guess only when no registered session shares the
+    // connection, since otherwise the request may be that session's and the answer would
+    // land in the wrong chat.
+    let has_registered = routes
+        .sessions
+        .values()
+        .any(|entry| entry.connection_key == connection_key);
+    if has_registered {
+        return None;
+    }
+    routes.opening.get(&connection_key).and_then(|opening| {
+        if opening.len() == 1 {
+            opening.iter().next().cloned()
+        } else {
+            None
+        }
+    })
 }
 
 /// Ends an accepted URL request the agent says is done. Unknown, unaccepted

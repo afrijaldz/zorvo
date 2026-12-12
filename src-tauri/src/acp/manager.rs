@@ -507,6 +507,16 @@ impl AcpManager {
                     conn.kill();
                 }
                 if is_empty {
+                    // Clear the flag while the pool is locked: a park that lands after this
+                    // sees `active` false and starts its own reaper, so nothing idles past the TTL.
+                    let Ok(guard) = routes.lock() else {
+                        break;
+                    };
+                    if !guard.pool.is_empty() {
+                        drop(guard);
+                        continue;
+                    }
+                    active.store(false, Ordering::SeqCst);
                     break;
                 }
             }
@@ -544,14 +554,18 @@ impl AcpManager {
                             private: launch.private,
                             mcp_servers: launch.mcp_servers.clone(),
                         };
-                        self.register(
+                        if !self.register(
                             app_session_id,
-                            connection,
+                            &connection,
                             connection_key,
                             &started,
                             traits,
                             cwd,
-                        );
+                        ) {
+                            self.set_opening(connection_key, app_session_id, false);
+                            self.end_unused_connection(connection_key, &connection);
+                            return Err("The session was stopped while it opened.".to_string());
+                        }
                         self.set_opening(connection_key, app_session_id, false);
                         return Ok(started);
                     }
@@ -631,14 +645,18 @@ impl AcpManager {
             private: launch.private,
             mcp_servers: launch.mcp_servers.clone(),
         };
-        self.register(
+        if !self.register(
             app_session_id,
-            connection,
+            &connection,
             connection_key,
             &started,
             traits,
             cwd,
-        );
+        ) {
+            self.set_opening(connection_key, app_session_id, false);
+            self.end_unused_connection(connection_key, &connection);
+            return Err("The session was stopped while it opened.".to_string());
+        }
         self.set_opening(connection_key, app_session_id, false);
         Ok(started)
     }
@@ -761,30 +779,46 @@ impl AcpManager {
         // A native fork lives in its source's process.
         self.tell_process(new_app_id, connection.pid());
         let private = traits.private;
-        let response = connection
-            .request_raw_with(
-                "session/fork",
-                json!({ "sessionId": acp_id, "cwd": cwd, "mcpServers": all_servers(&traits.mcp_servers, &mcp_servers) }),
-                SESSION_REQUEST_TIMEOUT,
-                self.route_on_answer(connection_key, new_app_id, None, false, false),
-            )?
-            // A private source's fork runs on NEAR AI too: its credit and key
-            // refusals read as `PRIVATE_CREDITS:` like an open's.
-            .map_err(|error| {
-                private
-                    .then(|| private_credits_error(&error))
-                    .flatten()
-                    .unwrap_or_else(|| format!("session/fork failed: {}", error_message(&error)))
-            })?;
-        let started = started_session(response, capabilities)?;
-        self.register(
+        // Marked opening so a stop during the fork keeps it from registering.
+        self.set_opening(connection_key, new_app_id, true);
+        let forked = (|| -> Result<StartedSession, String> {
+            let response = connection
+                .request_raw_with(
+                    "session/fork",
+                    json!({ "sessionId": acp_id, "cwd": cwd, "mcpServers": all_servers(&traits.mcp_servers, &mcp_servers) }),
+                    SESSION_REQUEST_TIMEOUT,
+                    self.route_on_answer(connection_key, new_app_id, None, false, false),
+                )?
+                // A private source's fork runs on NEAR AI too: its credit and key
+                // refusals read as `PRIVATE_CREDITS:` like an open's.
+                .map_err(|error| {
+                    private
+                        .then(|| private_credits_error(&error))
+                        .flatten()
+                        .unwrap_or_else(|| format!("session/fork failed: {}", error_message(&error)))
+                })?;
+            started_session(response, capabilities)
+        })();
+        let started = match forked {
+            Ok(started) => started,
+            Err(error) => {
+                self.set_opening(connection_key, new_app_id, false);
+                return Err(error);
+            }
+        };
+        let registered = self.register(
             new_app_id,
-            connection,
+            &connection,
             connection_key,
             &started,
             traits,
             cwd,
         );
+        self.set_opening(connection_key, new_app_id, false);
+        if !registered {
+            self.end_unused_connection(connection_key, &connection);
+            return Err("The session was stopped while it forked.".to_string());
+        }
         Ok(started)
     }
 
@@ -1116,6 +1150,12 @@ impl AcpManager {
             owners.retain(|(owner, _)| owner != app_session_id);
             !owners.is_empty()
         });
+        // A shared connection stays alive for its other sessions, and a parked one is reused:
+        // in both, the turn this session was running is ended now.
+        let cancel = entry
+            .as_ref()
+            .filter(|entry| entry.connection.is_alive())
+            .map(|entry| (Arc::clone(&entry.connection), entry.acp_session_id.clone()));
         let unused = entry.filter(|entry| {
             !routes
                 .sessions
@@ -1149,6 +1189,10 @@ impl AcpManager {
             None => Vec::new(),
         };
         drop(routes);
+        if let Some((connection, acp_session_id)) = cancel {
+            // The agent may still be working: end that turn now, so a reused process starts idle.
+            let _ = connection.notify("session/cancel", json!({ "sessionId": acp_session_id }));
+        }
         if parked_any {
             self.ensure_reaper();
         }
@@ -1161,13 +1205,21 @@ impl AcpManager {
     fn register(
         &self,
         app_session_id: &str,
-        connection: Arc<AcpConnection>,
+        connection: &Arc<AcpConnection>,
         key: u64,
         started: &StartedSession,
         traits: EntryTraits,
         cwd: &str,
-    ) {
+    ) -> bool {
         if let Ok(mut routes) = self.routes.lock() {
+            // A session stopped while it opened: the answer must not bring it back.
+            if !routes
+                .opening
+                .get(&key)
+                .is_some_and(|set| set.contains(app_session_id))
+            {
+                return false;
+            }
             routes.by_acp_id.insert(
                 (key, started.acp_session_id.clone()),
                 app_session_id.to_string(),
@@ -1175,7 +1227,7 @@ impl AcpManager {
             routes.sessions.insert(
                 app_session_id.to_string(),
                 SessionEntry {
-                    connection,
+                    connection: Arc::clone(connection),
                     connection_key: key,
                     acp_session_id: started.acp_session_id.clone(),
                     agent_capabilities: started.agent_capabilities.clone(),
@@ -1188,6 +1240,25 @@ impl AcpManager {
                     mcp_servers: traits.mcp_servers,
                 },
             );
+            return true;
+        }
+        false
+    }
+
+    /// Ends a connection that a stopped open leaves with no session of its own.
+    fn end_unused_connection(&self, connection_key: u64, connection: &Arc<AcpConnection>) {
+        let shared = self
+            .routes
+            .lock()
+            .map(|routes| {
+                routes
+                    .sessions
+                    .values()
+                    .any(|entry| entry.connection_key == connection_key)
+            })
+            .unwrap_or(true);
+        if !shared {
+            connection.kill();
         }
     }
 

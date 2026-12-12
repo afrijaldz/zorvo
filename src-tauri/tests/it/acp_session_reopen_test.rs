@@ -280,15 +280,13 @@ fn stopping_an_import_mid_replay_drops_the_rest() {
     manager.stop("s-imp");
 
     // The fake agent sends "late history" three seconds in and answers only
-    // after it, so a completed import proves that chunk was sent.
-    let reopened = importing
-        .join()
-        .expect("the import thread")
-        .expect("the import answers");
-    assert_eq!(reopened.reopened_with, Some(ReopenMethod::Load));
-    // `route_on_answer` skipped the stopped session's early route, but
-    // `register` still registers it once the load answers: stop it once more.
-    manager.stop("s-imp");
+    // after it. The stop landed first, so the answer must not register the
+    // session: it comes back as an error instead.
+    let reopened = importing.join().expect("the import thread");
+    assert!(
+        reopened.is_err(),
+        "a stopped import must not register: {reopened:?}"
+    );
 
     let late: Vec<AcpEvent> = events_within(&rx, Duration::from_secs(4))
         .into_iter()
@@ -341,14 +339,11 @@ fn does_not_route_a_replay_after_the_import_was_stopped() {
     }
     manager.stop("s-imp-stop");
 
-    let reopened = importing
-        .join()
-        .expect("the import thread")
-        .expect("the import answers");
-    assert_eq!(reopened.reopened_with, Some(ReopenMethod::Load));
-    // `route_on_answer` skipped the stopped session's early route, but
-    // `register` still registers it once the load answers: stop it once more.
-    manager.stop("s-imp-stop");
+    let reopened = importing.join().expect("the import thread");
+    assert!(
+        reopened.is_err(),
+        "a stopped import must not register: {reopened:?}"
+    );
 
     // The history the agent replayed during the load had nowhere to go: the
     // route was never installed for the session stopped while it opened.

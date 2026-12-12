@@ -43,6 +43,9 @@ export function useTerminalRunHandler({
   }, [folderPath, terminals, openTerminalTab, startFirstShell, onNotice]);
   // The terminal this handler just put in front: its focus request must not reopen the tab again.
   const justLaunchedRef = useRef<string | null>(null);
+  // One Run per folder at a time: two in the same tick would both see the shell idle and
+  // write to it, so the second waits for the first to be sent.
+  const chainsRef = useRef(new Map<string, Promise<void>>());
 
   useEffect(() => {
     const onRun = (event: Event) => {
@@ -55,7 +58,8 @@ export function useTerminalRunHandler({
         return;
       }
 
-      void (async () => {
+      const previous = chainsRef.current.get(folder) ?? Promise.resolve();
+      const run = previous.then(async () => {
         showTab();
         const existingTabs = terms.tabsFor(folder);
         const active = terms.activeTabFor(folder);
@@ -110,7 +114,12 @@ export function useTerminalRunHandler({
           // Best-effort copy; still notify the user.
         }
         notify(PASTE_FALLBACK_NOTICE);
-      })();
+      });
+      const tracked = run.catch(() => undefined);
+      chainsRef.current.set(folder, tracked);
+      void tracked.finally(() => {
+        if (chainsRef.current.get(folder) === tracked) chainsRef.current.delete(folder);
+      });
     };
 
     const onFocus = (event: Event) => {

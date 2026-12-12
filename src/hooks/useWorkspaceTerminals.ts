@@ -53,6 +53,8 @@ interface OpenedTerminal {
 const NO_TABS: WorkspaceTerminalTab[] = [];
 const BRACKETED_PASTE_ON = '\x1b[?2004h';
 const BRACKETED_PASTE_OFF = '\x1b[?2004l';
+/** How many closed ids stay guarded against their late events. */
+const MAX_CLOSED_TERMINALS = 500;
 
 /** A path without trailing slashes, so `/w/a/` and `/w/a` are one folder. The root stays `/`. */
 function normalizePath(path: string): string {
@@ -183,6 +185,11 @@ export function useWorkspaceTerminals(onNotice: (message: string) => void): Work
   const close = useCallback(
     (id: string) => {
       closedRef.current.add(id);
+      // Bounded: an id stays guarded against its late events, but the set cannot grow forever.
+      if (closedRef.current.size > MAX_CLOSED_TERMINALS) {
+        const oldest = closedRef.current.values().next().value;
+        if (oldest !== undefined) closedRef.current.delete(oldest);
+      }
       exitedRef.current.delete(id);
       outputSeenRef.current.delete(id);
       bracketedPasteRef.current.delete(id);

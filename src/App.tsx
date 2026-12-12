@@ -1168,6 +1168,7 @@ export default function App() {
     setActiveSessionId,
     patchSession,
     updateState,
+    saveNow,
     updateMessages,
     removeTranscript: forgetTranscript,
     navigation,

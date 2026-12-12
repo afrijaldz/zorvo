@@ -31,7 +31,11 @@ export function restoreTurnCheckpoint(path: string, checkpoint: string, files: r
 export function changedFilesOf(messages: readonly ChatMessage[]): string[] {
   const seen = new Set<string>();
   for (const entry of activityOf(messages).entries) {
-    if (entry.kind === 'file' && entry.isNamed && entry.action !== 'read' && !entry.isSearch) seen.add(entry.path);
+    // Only a finished change: a refused, failed or still-running edit changed nothing,
+    // and restoring its file would overwrite work the agent never touched.
+    if (entry.kind === 'file' && entry.isNamed && entry.action !== 'read' && !entry.isSearch && entry.status === 'completed') {
+      seen.add(entry.path);
+    }
   }
   return [...seen];
 }

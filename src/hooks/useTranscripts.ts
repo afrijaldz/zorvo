@@ -61,6 +61,8 @@ export function useTranscripts(onError: (message: string) => void): TranscriptsH
   const transcriptsRef = useLatest(transcripts);
   const onErrorRef = useLatest(onError);
   const requestedRef = useRef(new Set<string>());
+  // Sessions whose transcript was deleted: a late update or a queued save must not bring it back.
+  const removedRef = useRef(new Set<string>());
   // Sessions whose file is being read: saving now would overwrite their history.
   const loadingRef = useRef(new Set<string>());
   // Sessions whose file could not be read: it may still be recoverable, so
@@ -88,7 +90,7 @@ export function useTranscripts(onError: (message: string) => void): TranscriptsH
   /** Writes the transcript now (never an unreadable one) and rejects when the write fails. */
   const write = useCallback(
     (sessionId: string): Promise<void> => {
-      if (unreadableRef.current.has(sessionId)) return Promise.resolve();
+      if (unreadableRef.current.has(sessionId) || removedRef.current.has(sessionId)) return Promise.resolve();
       const count = (writeCountRef.current.get(sessionId) ?? 0) + 1;
       writeCountRef.current.set(sessionId, count);
       const writing = saveTranscript(sessionId, transcriptsRef.current[sessionId] ?? []).then((bytes) => {
@@ -145,6 +147,7 @@ export function useTranscripts(onError: (message: string) => void): TranscriptsH
 
   const scheduleSave = useCallback(
     (sessionId: string) => {
+      if (removedRef.current.has(sessionId)) return;
       if (timersRef.current.has(sessionId)) return;
       arm(sessionId, transcriptSaveInterval(writtenSizeRef.current.get(sessionId)));
     },
@@ -205,6 +208,7 @@ export function useTranscripts(onError: (message: string) => void): TranscriptsH
 
   const ensureLoaded = useCallback(
     (sessionId: string) => {
+      if (removedRef.current.has(sessionId)) return;
       if (requestedRef.current.has(sessionId)) return;
       requestedRef.current.add(sessionId);
       loadingRef.current.add(sessionId);
@@ -232,6 +236,8 @@ export function useTranscripts(onError: (message: string) => void): TranscriptsH
 
   const updateMessages = useCallback(
     (sessionId: string, updater: (prev: ChatMessage[]) => ChatMessage[]) => {
+      // A late update for a deleted session must not recreate its transcript.
+      if (removedRef.current.has(sessionId)) return;
       setTranscripts((prev) => ({ ...prev, [sessionId]: updater(prev[sessionId] ?? []) }));
       scheduleSave(sessionId);
     },
@@ -240,6 +246,7 @@ export function useTranscripts(onError: (message: string) => void): TranscriptsH
 
   const removeTranscript = useCallback(
     (sessionId: string) => {
+      removedRef.current.add(sessionId);
       clearTimeout(timersRef.current.get(sessionId));
       timersRef.current.delete(sessionId);
       dueRef.current.delete(sessionId);

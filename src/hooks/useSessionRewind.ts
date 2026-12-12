@@ -61,6 +61,8 @@ export function useSessionRewind(deps: SessionRewindDeps): SessionRewind {
   const { agents, transcripts, acp, patchSession, updateMessages, onRestore, onGiveBack, onNotice, onRewound, onFilesRestored } = deps;
   // A fresh agent for a session waits until its old one is gone: a late stop would end the new one.
   const stopsRef = useRef(new Map<string, Promise<boolean>>());
+  // Sessions whose agent could not be stopped: starting a new one would run two agents in one folder.
+  const stopFailedRef = useRef(new Set<string>());
   // A fresh agent also waits until any in-flight checkpoint file restoration has finished.
   const restoresRef = useRef(new Map<string, Promise<void>>());
   // Read and written at once, so a second send cannot start a second agent.
@@ -98,8 +100,12 @@ export function useSessionRewind(deps: SessionRewindDeps): SessionRewind {
       });
     }
     if (session.status === 'running') {
+      stopFailedRef.current.delete(session.id);
       const stopped = acp.stop(session.id);
       stopsRef.current.set(session.id, stopped);
+      void stopped.then((ok) => {
+        if (!ok) stopFailedRef.current.add(session.id);
+      });
       // Kept only while it is under way: a session never continued leaves nothing behind.
       void stopped.finally(() => {
         if (stopsRef.current.get(session.id) === stopped) stopsRef.current.delete(session.id);
@@ -115,6 +121,10 @@ export function useSessionRewind(deps: SessionRewindDeps): SessionRewind {
       const checkpoint = message.checkpoint;
       const restoring = (async () => {
         await stopsRef.current.get(session.id);
+        if (stopFailedRef.current.has(session.id)) {
+          onNotice('Rewound chat, but the agent could not be stopped, so files were left as they are.', 'warning');
+          return;
+        }
         if (changedFiles.length === 0) {
           onNotice('Rewound chat. The agent reported no file changes after that message.', 'info');
           return;
@@ -168,6 +178,11 @@ export function useSessionRewind(deps: SessionRewindDeps): SessionRewind {
       await stopsRef.current.get(session.id);
       await restoresRef.current.get(session.id);
       if (cancelledRef.current.delete(session.id)) return;
+      if (stopFailedRef.current.delete(session.id)) {
+        onNotice(`Did not continue "${session.name}": its agent could not be stopped.`, 'warning');
+        onGiveBack(session.id, message.text, message.attachments);
+        return;
+      }
       rewoundOptionsRef.current.delete(session.id);
       // Continuing an archived session brings it back into the list.
       patchSession(session.id, { status: 'running', endedAt: null, exitCode: null, archivedAt: null });

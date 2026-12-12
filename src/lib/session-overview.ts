@@ -1,7 +1,7 @@
 import type { PullRequestStatus } from '../hooks/usePullRequest';
 import type { TaskTab } from '../hooks/useTaskTabs';
 import type { Artifact, ChatMessage } from '../types';
-import { isQuiet, isWorkingTask, quietMinutes, quietMs, quietShortText, type AgentTask } from './agent-tasks';
+import { isQuiet, isWorkingTask, quietMinutes, quietMs, quietShortText, type AgentActivity, type AgentTask } from './agent-tasks';
 import { isImagePath } from './attachments';
 import { portsOf, shortCommand, wholeCommand, type BackgroundTask } from './background-tasks';
 import type { CreatedFile } from './created-files';
@@ -25,8 +25,10 @@ export interface OverviewTask {
   /** The word a screen reader hears and a failed row shows. */
   status: TaskStatus | 'Running' | 'Quiet';
   startedAt?: number;
-  /** What a click opens; a task Zorvo has no tab for (a background agent) has none and shows as a plain row. */
+  /** What a click opens; a task Zorvo has no tab for (a background agent) has none and opens its activities in place. */
   tab?: TaskTab;
+  /** A background agent's newest activities, shown when its row has no tab. */
+  activities?: readonly AgentActivity[];
 }
 
 export interface OverviewInputs {
@@ -144,6 +146,7 @@ function agentTaskRow(task: AgentTask, asOf: number | undefined): OverviewTask {
     state: STATE_OF[status],
     status: isQuietNow ? 'Quiet' : status,
     ...(task.startedAt === undefined ? {} : { startedAt: task.startedAt }),
+    ...(task.activities.length > 0 ? { activities: task.activities } : {}),
   };
 }
 

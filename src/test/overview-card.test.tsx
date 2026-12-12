@@ -95,6 +95,29 @@ describe("OverviewCard", () => {
     expect(within(running).queryByRole("button", { name: /Task bg-3/ })).toBeNull();
   });
 
+  it("opens a background agent's recent activity in place, with no tab to open", () => {
+    const live = task("bg-1", "running", {
+      tab: undefined,
+      title: "Audit ACP",
+      detail: "read: newest.rs",
+      activities: [
+        { name: "grep", description: "old.rs" },
+        { name: "read", description: "newest.rs" },
+      ],
+    });
+    const { card, onOpenTask } = show({ tasks: [live], runningCount: 1 });
+    const running = section(card, /^Running/);
+    const toggle = within(running).getByRole("button", { name: /Audit ACP/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(within(running).queryByText(/old\.rs/)).toBeNull();
+
+    fireEvent.click(toggle);
+
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(within(running).getByText(/old\.rs/)).toBeTruthy();
+    expect(onOpenTask).not.toHaveBeenCalled();
+  });
+
   it("marks a quiet background agent in the warning tone, with how long, and still lists it as running", () => {
     const quiet = task("bg-q", "running", {
       tab: undefined,

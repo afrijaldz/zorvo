@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import {
   Check,
   ChevronDown,
@@ -27,6 +27,7 @@ import type { TaskTab } from "../../hooks/useTaskTabs";
 import { fileNameOf } from "../../lib/attachments";
 import { formatElapsed } from "../../lib/background-tasks";
 import { fileNameAndFolder, pathInFolder, type CreatedFile } from "../../lib/created-files";
+import { escapeVisible } from "../../lib/visible-text";
 import {
   LOOK_STYLE,
   pullRequestChecksSummary,
@@ -133,6 +134,8 @@ function TaskState({ task }: { task: OverviewTask }) {
 
 function TaskRowOf({ task, onOpen }: { task: OverviewTask; onOpen: (tab: TaskTab) => void }) {
   const isLive = task.state === "running" || task.state === "needs-you";
+  const [isOpen, setIsOpen] = useState(false);
+  const detailsId = useId();
   const now = useNow(1000, isLive && task.startedAt !== undefined);
   const elapsed = isLive && task.startedAt !== undefined ? formatElapsed(now - task.startedAt) : undefined;
   const Kind = TASK_ICON[task.kind];
@@ -151,12 +154,46 @@ function TaskRowOf({ task, onOpen }: { task: OverviewTask; onOpen: (tab: TaskTab
     </>
   );
   const { tab } = task;
-  // A background agent has no tab to open, so its row is plain text, not a control that does nothing.
+  const activities = task.activities ?? [];
+  // A background agent has no tab to open: its row opens its recent activity in place, rather than
+  // offering a control that does nothing.
   if (tab === undefined) {
+    if (activities.length === 0) {
+      return (
+        <div className={STILL_ROW} title={task.detail ? `${task.title}: ${task.detail}` : task.title}>
+          {label}
+          <span className="sr-only">{`Subagent, ${task.status.toLowerCase()}.`}</span>
+        </div>
+      );
+    }
     return (
-      <div className={STILL_ROW} title={task.detail ? `${task.title}: ${task.detail}` : task.title}>
-        {label}
-        <span className="sr-only">{`Subagent, ${task.status.toLowerCase()}.`}</span>
+      <div className="flex w-full flex-col">
+        <button
+          type="button"
+          aria-expanded={isOpen}
+          aria-controls={detailsId}
+          onClick={() => setIsOpen((open) => !open)}
+          title={task.detail ? `${task.title}: ${task.detail}` : task.title}
+          className={ROW}
+        >
+          {label}
+          {isOpen ? <ChevronDown aria-hidden="true" className={ICON} /> : <ChevronRight aria-hidden="true" className={ICON} />}
+          <span className="sr-only">{`Subagent, ${task.status.toLowerCase()}.`}</span>
+        </button>
+        {isOpen && (
+          <ul
+            id={detailsId}
+            aria-label={`Recent activity of ${task.title}`}
+            className="mb-1 ml-8 flex flex-col gap-1 border-l border-border pl-3 text-caption text-fg-subtle"
+          >
+            {[...activities].reverse().map((activity, index) => (
+              <li key={`${activity.name}-${index}`} className="min-w-0 break-words">
+                <span className="text-fg-muted">{escapeVisible(activity.name)}</span>
+                {activity.description && <span>: {escapeVisible(activity.description)}</span>}
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     );
   }

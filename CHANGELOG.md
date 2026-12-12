@@ -4,6 +4,10 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ## [Unreleased]
 
+### Fixed
+
+- **A background agent's row opens its recent activity.** A subagent that Zorvo tracks through child updates had no tab to open, so its row did nothing when clicked. It now expands in place to list the last few things it did, and a row with nothing to show stays plain text.
+
 ## [0.25.4] - 2026-12-12
 
 ### Fixed

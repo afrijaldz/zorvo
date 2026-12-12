@@ -205,6 +205,9 @@ pub struct SessionRecord {
     /// The agent finished while the user was looking at another session.
     #[serde(deserialize_with = "lenient_bool")]
     pub has_unread: bool,
+    /// The agent kept this session's earlier history when Zorvo resumed it, so the chat shows a note.
+    #[serde(deserialize_with = "lenient_bool")]
+    pub history_elsewhere: bool,
     /// The compare run this session belongs to, when it was started from one.
     #[serde(deserialize_with = "lenient_string")]
     pub compare_run_id: Option<String>,
@@ -530,6 +533,9 @@ pub struct AppStore {
     /// Held for each transcript write, so a throttled save and an immediate
     /// one of the same session never interleave.
     transcript_write: Mutex<()>,
+    /// Sessions whose transcript was deleted in this run: a save that was already
+    /// queued must not write the file back after the delete.
+    deleted_transcripts: Mutex<HashSet<String>>,
     /// The worktrees folder of the pre-rename data dir, whose worktrees saved
     /// sessions still use in place and may need to remove.
     legacy_worktrees_root: Option<PathBuf>,
@@ -757,6 +763,7 @@ impl AppStore {
             state_cache: Mutex::new(None),
             state_write: Mutex::new(()),
             transcript_write: Mutex::new(()),
+            deleted_transcripts: Mutex::new(HashSet::new()),
             legacy_worktrees_root: None,
         }
     }
@@ -937,6 +944,14 @@ impl AppStore {
         messages: &[serde_json::Value],
     ) -> Result<usize, String> {
         validate_session_id(session_id)?;
+        if self
+            .deleted_transcripts
+            .lock()
+            .map(|deleted| deleted.contains(session_id))
+            .unwrap_or(false)
+        {
+            return Ok(0);
+        }
 
         let dir = self.transcripts_dir();
         self.ensure_dir(&dir)?;
@@ -951,6 +966,15 @@ impl AppStore {
             .transcript_write
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // A delete may have landed while this save waited for the lock.
+        if self
+            .deleted_transcripts
+            .lock()
+            .map(|deleted| deleted.contains(session_id))
+            .unwrap_or(false)
+        {
+            return Ok(0);
+        }
         atomic_write(
             &self.transcript_path(session_id),
             &dir.join(unique_tmp_name(session_id)),
@@ -962,6 +986,14 @@ impl AppStore {
     /// Deletes a session's transcript. A file that is already gone is success.
     pub fn delete_transcript(&self, session_id: &str) -> Result<(), String> {
         validate_session_id(session_id)?;
+        if let Ok(mut deleted) = self.deleted_transcripts.lock() {
+            deleted.insert(session_id.to_string());
+        }
+        // The same lock as a save: a save already past its check cannot recreate the file.
+        let _guard = self
+            .transcript_write
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let path = self.transcript_path(session_id);
 
         match fs::remove_file(&path) {
@@ -1112,6 +1144,54 @@ mod tests {
             )
             .expect("a save after the poison");
 
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_deleted_transcript_is_not_written_back() {
+        let root = std::env::temp_dir().join(format!(
+            "zorvo-store-deleted-{}-{}",
+            std::process::id(),
+            unix_millis_now()
+        ));
+        let store = AppStore::new(root.clone());
+        let messages = [serde_json::json!({ "role": "user", "content": "hi" })];
+        store.save_transcript("s-1", &messages).expect("save");
+        store.delete_transcript("s-1").expect("delete");
+
+        // A save that was queued when the session was deleted must not bring the file back.
+        store.save_transcript("s-1", &messages).expect("late save");
+
+        assert!(!root.join("transcripts").join("s-1.json").exists());
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn history_elsewhere_survives_a_save_and_load() {
+        let root = std::env::temp_dir().join(format!(
+            "zorvo-store-history-{}-{}",
+            std::process::id(),
+            unix_millis_now()
+        ));
+        let store = AppStore::new(root.clone());
+        let mut state = PersistedState::default();
+        state.sessions.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "s-1",
+                "name": "Imported",
+                "profileId": "opencode",
+                "cwd": "/tmp/repo",
+                "status": "terminated",
+                "createdAt": 1,
+                "historyElsewhere": true
+            }))
+            .unwrap(),
+        );
+        store.save_state(&state).expect("save");
+
+        let loaded = store.load_state().expect("load");
+
+        assert!(loaded.sessions[0].history_elsewhere);
         fs::remove_dir_all(root).ok();
     }
 

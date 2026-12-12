@@ -203,7 +203,7 @@ impl PtySessionManager {
         let sessions_for_cleanup = Arc::clone(&self.sessions);
         let callback_opt = self.on_event.clone();
 
-        thread::Builder::new()
+        let reader_spawn = thread::Builder::new()
             .name(format!("pty-reader-{}", session_id))
             .spawn(move || {
                 let mut reader = reader;
@@ -298,6 +298,12 @@ impl PtySessionManager {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 };
 
+                // Clean up session handle from map first: once the child is reaped its pid may be
+                // reused, and a close that read it must not signal the new owner.
+                if let Ok(mut sessions) = sessions_for_cleanup.lock() {
+                    sessions.remove(&reader_sid);
+                }
+
                 // Dispatch exit event
                 if let Some(cb) = &callback_opt {
                     cb(PtyEvent::Exit {
@@ -305,13 +311,18 @@ impl PtySessionManager {
                         exit_code,
                     });
                 }
-
-                // Clean up session handle from map
-                if let Ok(mut sessions) = sessions_for_cleanup.lock() {
-                    sessions.remove(&reader_sid);
-                }
-            })
-            .map_err(|e| format!("Failed to spawn reader thread: {}", e))?;
+            });
+        if let Err(error) = reader_spawn {
+            // No reader means no exit event and no reap: end the shell and forget it here.
+            if let Ok(mut sessions) = self.sessions.lock() {
+                sessions.remove(session_id);
+            }
+            if let Ok(mut child) = shared_child.lock() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            return Err(format!("Failed to spawn reader thread: {}", error));
+        }
 
         Ok(())
     }

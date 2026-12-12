@@ -7,9 +7,12 @@
 //! The legacy directory is never changed, so an older build still finds its
 //! data and records that point into it (worktree and handoff paths) stay valid.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+
+use serde_json::Value;
 
 use crate::store::{atomic_write, AppStore, STATE_FILE, STATE_TMP_FILE, WORKTREES_DIR};
 
@@ -54,6 +57,54 @@ pub fn migrated_from_legacy(new_root: &Path) -> bool {
     new_root.join(DONE_MARKER).is_file()
 }
 
+/// Sessions and recent folders from both states, the new one winning on a shared id or path.
+/// Anything unreadable in either state leaves the current file as it is.
+fn merge_state(current: &[u8], legacy: &[u8]) -> Option<Vec<u8>> {
+    let mut merged: Value = serde_json::from_slice(current).ok()?;
+    let legacy: Value = serde_json::from_slice(legacy).ok()?;
+    let new_sessions = merged["sessions"].as_array().cloned().unwrap_or_default();
+    let new_ids: HashSet<String> = new_sessions
+        .iter()
+        .filter_map(|session| session["id"].as_str().map(str::to_string))
+        .collect();
+    let mut sessions: Vec<Value> = legacy["sessions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|session| {
+            session["id"]
+                .as_str()
+                .is_some_and(|id| !new_ids.contains(id))
+        })
+        .cloned()
+        .collect();
+    sessions.extend(new_sessions);
+    merged["sessions"] = Value::Array(sessions);
+
+    let new_folders = merged["recentFolders"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let new_paths: HashSet<String> = new_folders
+        .iter()
+        .filter_map(|folder| folder["path"].as_str().map(str::to_string))
+        .collect();
+    let mut folders: Vec<Value> = legacy["recentFolders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|folder| {
+            folder["path"]
+                .as_str()
+                .is_some_and(|path| !new_paths.contains(path))
+        })
+        .cloned()
+        .collect();
+    folders.extend(new_folders);
+    merged["recentFolders"] = Value::Array(folders);
+    serde_json::to_vec(&merged).ok()
+}
+
 /// Copies the legacy data directory into `new_root` when `legacy_root` has a
 /// `state.json` and `new_root` has none, or has one but an earlier copy failed.
 ///
@@ -83,11 +134,15 @@ pub fn migrate_legacy_data(legacy_root: &Path, new_root: &Path) -> Result<Migrat
 
     let state = fs::read(&legacy_state)
         .map_err(|e| format!("Cannot read {}: {e}", legacy_state.display()))?;
-    atomic_write(
-        &new_root.join(STATE_FILE),
-        &new_root.join(STATE_TMP_FILE),
-        &state,
-    )?;
+    let target = new_root.join(STATE_FILE);
+    // A retry may find a state the app saved after the failed copy: merge instead of
+    // replacing it, so sessions made in the new directory are not lost.
+    let state = match fs::read(&target) {
+        Ok(current) => merge_state(&current, &state).unwrap_or(current),
+        Err(error) if error.kind() == ErrorKind::NotFound => state,
+        Err(error) => return Err(format!("Cannot read {}: {error}", target.display())),
+    };
+    atomic_write(&target, &new_root.join(STATE_TMP_FILE), &state)?;
     write_marker(&new_root.join(DONE_MARKER))?;
     fs::remove_file(&pending).map_err(|e| format!("Cannot remove {}: {e}", pending.display()))?;
     Ok(Migration::Copied)
@@ -153,5 +208,41 @@ fn copy_file(from: &Path, to: &Path) -> Result<(), String> {
             from.display(),
             to.display()
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_retried_migration_keeps_sessions_saved_after_the_failed_copy() {
+        let current = br#"{"sessions":[{"id":"new"}],"recentFolders":[{"path":"/new"}]}"#;
+        let legacy =
+            br#"{"sessions":[{"id":"old"},{"id":"new"}],"recentFolders":[{"path":"/old"},{"path":"/new"}]}"#;
+
+        let merged: Value =
+            serde_json::from_slice(&merge_state(current, legacy).expect("merge")).expect("json");
+        let ids: Vec<&str> = merged["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|session| session["id"].as_str())
+            .collect();
+        let paths: Vec<&str> = merged["recentFolders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|folder| folder["path"].as_str())
+            .collect();
+
+        // The legacy session comes back, the new one keeps its place and its version.
+        assert_eq!(ids, vec!["old", "new"]);
+        assert_eq!(paths, vec!["/old", "/new"]);
+    }
+
+    #[test]
+    fn an_unreadable_state_leaves_the_current_file_alone() {
+        assert!(merge_state(b"not json", b"{}").is_none());
     }
 }

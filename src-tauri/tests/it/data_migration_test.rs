@@ -265,7 +265,11 @@ fn retries_a_failed_copy_even_after_the_store_saved_state() {
         vec![new_root.join("worktrees")]
     );
     assert_eq!(retried, Ok(Migration::Copied));
-    assert_eq!(read(&new_root.join("state.json")), r#"{"version":1}"#);
+    // The state saved in the new directory survives the retry, merged with the legacy one.
+    let migrated: serde_json::Value =
+        serde_json::from_str(&read(&new_root.join("state.json"))).expect("merged state");
+    assert_eq!(migrated["version"], 1);
+    assert_eq!(migrated["empty"], true);
     assert_eq!(read(&new_root.join("transcripts/s1.json")), "[1]");
     assert!(migrated_from_legacy(&new_root));
     assert_eq!(store.worktree_roots().len(), 2);

@@ -623,6 +623,14 @@ describe("a saved compaction", () => {
     expect(kept.note).toEqual({ key: "goal:g", text: "Goal: ship it" });
     expect("note" in dropped).toBe(false);
   });
+
+  it("settles a compaction that was still running when the transcript was saved", () => {
+    const [message] = normalizeTranscript([
+      { ...row, compaction: { messageId: "msg-c", status: "in_progress", summary: "half" } },
+    ]);
+
+    expect(message.compaction).toEqual({ messageId: "msg-c", status: "cancelled", summary: "half" });
+  });
 });
 
 describe("a saved turn-end time", () => {

@@ -483,11 +483,13 @@ function withValidCompaction(message: ChatMessage): ChatMessage {
     status === 'cancelled';
   const summary = isObject(compaction) && typeof compaction.summary === 'string' ? compaction.summary : undefined;
   const error = isObject(compaction) && typeof compaction.error === 'string' ? compaction.error.slice(0, 500) : undefined;
+  // Nothing is compacting after a restart: a row saved mid-compaction reads cancelled.
+  const settled = status === 'in_progress' ? 'cancelled' : status;
   return {
     ...rest,
     compaction: {
       messageId,
-      ...(known && status !== undefined ? { status } : {}),
+      ...(known && settled !== undefined ? { status: settled } : {}),
       ...(summary ? { summary } : {}),
       ...(error ? { error } : {}),
     },

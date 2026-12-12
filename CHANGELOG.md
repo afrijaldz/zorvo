@@ -4,6 +4,8 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ## [Unreleased]
 
+## [0.25.4] - 2026-12-12
+
 ### Fixed
 
 - **A permission request id no longer belongs to one agent only.** Request ids are numbered per agent process, so two agents may both ask with "0"; each id now keeps every session that asked with it, and answering one no longer fails with "That request belongs to another session" while the agent waits.
@@ -714,7 +716,8 @@ Tagged but never published; its fix shipped in 0.11.2.
 
 - Approval safety, terminal handling, the stream parser and working folders. ([#1])
 
-[Unreleased]: https://github.com/zakyirsyaad/zorvo/compare/v0.25.3...HEAD
+[Unreleased]: https://github.com/zakyirsyaad/zorvo/compare/v0.25.4...HEAD
+[0.25.4]: https://github.com/zakyirsyaad/zorvo/compare/v0.25.3...v0.25.4
 [0.25.3]: https://github.com/zakyirsyaad/zorvo/compare/v0.25.2...v0.25.3
 [0.25.2]: https://github.com/zakyirsyaad/zorvo/compare/v0.25.1...v0.25.2
 [0.25.1]: https://github.com/zakyirsyaad/zorvo/compare/v0.25.0...v0.25.1

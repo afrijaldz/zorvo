@@ -286,8 +286,6 @@ impl PtySessionManager {
                 // `a_shell_that_exits_while_a_job_holds_its_terminal_reports_its_exit_once`).
                 // The child lock is taken only to poll: holding it while waiting would starve
                 // `kill_session`, which needs the same lock to end a process that never exits.
-                // The child lock is taken only to poll: holding it while waiting would starve
-                // `kill_session`, which needs the same lock to end a process that never exits.
                 let mut reaped = false;
                 let exit_code = loop {
                     match child_for_wait.lock() {

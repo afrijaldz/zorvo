@@ -905,8 +905,9 @@ impl AcpManager {
         let response = permission_response(option_id, answers)?;
         // A session answers only the requests asked for it, even when the connection is shared.
         // Request ids are per agent process, so two agents may both use "0": each id keeps every
-        // owner that asked with it. The owner is dropped only once the answer is sent, so a failed
-        // write can be tried again.
+        // owner that asked with it, and two owners are therefore on different connections, so an
+        // answer never goes twice to one agent. The owner is dropped only once the answer is sent,
+        // so a failed write can be tried again.
         let key = request_id.to_string();
         let mut owned = false;
         if let Ok(routes) = self.routes.lock() {

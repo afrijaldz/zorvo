@@ -174,6 +174,21 @@ describe("useAcpEngine with a slash command", () => {
     expect(engine.messages()[1].compaction).toEqual({ messageId: "msg-c" });
   });
 
+  it("still shows the compaction a titled update carries", async () => {
+    const engine = renderEngine();
+    await engine.start({ text: "/compact" });
+    await engine.emitUpdate({
+      sessionUpdate: "session_info_update",
+      title: "Compacting the plan",
+      _meta: { "opencode/compaction": { status: "completed", messageId: "msg-c" } },
+    });
+    await engine.endTurn();
+
+    expect(engine.messages()).toHaveLength(2);
+    expect(engine.messages()[0].emptyCommandReply).toBeUndefined();
+    expect(engine.messages()[1].compaction).toEqual({ messageId: "msg-c" });
+  });
+
   it("does not mark a cancelled, failed, or plain-text empty turn", async () => {
     const engine = renderEngine();
     await engine.start({ text: "/init" });

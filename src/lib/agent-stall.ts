@@ -167,6 +167,8 @@ export function stallNoticeText(agentName: string, state: StallState): string | 
 
 function lastAgentMessage(messages: readonly ChatMessage[]): ChatMessage | undefined {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
+    // A compaction divider stands in the chat but is not a reply: the turn's own reply is before it.
+    if (messages[i].compaction) continue;
     if (messages[i].role === 'agent') return messages[i];
   }
   return undefined;

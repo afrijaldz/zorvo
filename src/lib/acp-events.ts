@@ -252,6 +252,8 @@ export function runningTurnReplyIndexes(messages: readonly ChatMessage[]): numbe
   const indexes: number[] = [];
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
+    // A compaction divider is Zorvo's own row, not a reply: the turn's replies go on before it.
+    if (message.compaction) continue;
     if (message.role !== 'agent' || message.isComplete) break;
     indexes.push(index);
   }

@@ -100,6 +100,21 @@ describe("useNextStep", () => {
     expect(setup({ messages: [REPLY, USER] }).hook.result.current).toBeNull();
   });
 
+  it("keeps the box under the reply when a compaction divider follows it", () => {
+    const divider: ChatMessage = {
+      id: "c-1",
+      role: "agent",
+      content: "",
+      timestamp: 3,
+      isComplete: true,
+      compaction: { messageId: "m" },
+    };
+
+    const view = setup({ messages: [USER, REPLY, divider] }).hook.result.current;
+
+    expect(view?.messageId).toBe(REPLY.id);
+  });
+
   it("says whether the last turn changed a file", async () => {
     const edited: ChatMessage = { ...REPLY, tools: [{ id: "t-1", name: "Edit", status: "completed", kind: "edit" }] };
     const read = setup();

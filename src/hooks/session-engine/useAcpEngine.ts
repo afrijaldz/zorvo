@@ -339,7 +339,8 @@ export function useAcpEngine({
           const name = titleFromPrompt(title);
           patchSession(sessionId, { name, titleSource: titleSourceFor(title, name) });
         }
-        return;
+        // Not a return: OpenCode rides its compaction and retry extensions on the
+        // same update type, and they still need the reducer and the failure watch.
       }
       if (isCommandsUpdate(update)) {
         const profileId = sessions.find((s) => s.id === sessionId)?.profileId;

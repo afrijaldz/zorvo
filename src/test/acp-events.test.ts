@@ -5,6 +5,7 @@ import {
   applyReplayUpdate,
   closeImportedTurn,
   closeTurn,
+  runningTurnReplyIndexes,
   settlePermissionCards,
   isAwaitingPermission,
   noteModeChange,
@@ -744,6 +745,21 @@ describe("OpenCode's compaction", () => {
 
     expect(closed[closed.length - 1].endedNormally).toBeUndefined();
     expect(closed[closed.length - 1].completedAt).toBeUndefined();
+  });
+
+  it("keeps the turn's open replies past a divider", () => {
+    const user: ChatMessage = { id: "u", role: "user", content: "go", timestamp: 1 };
+    const reply: ChatMessage = { id: "a", role: "agent", content: "working", timestamp: 2 };
+    const divider: ChatMessage = {
+      id: "c",
+      role: "agent",
+      content: "",
+      timestamp: 3,
+      isComplete: true,
+      compaction: { messageId: "m" },
+    };
+
+    expect(runningTurnReplyIndexes([user, reply, divider])).toEqual([1]);
   });
 });
 

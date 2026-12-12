@@ -72,6 +72,37 @@ describe("useTerminalRunHandler", () => {
     expect(terminals.send).toHaveBeenCalledWith("shell-1", "cast wallet address --account deployer\r");
   });
 
+  it("runs two Runs in one tick one after the other, so the second sees the shell busy", async () => {
+    let sends = 0;
+    internals().invoke = vi.fn(async (cmd) => (cmd === "workspace_terminal_is_busy" ? sends > 0 : null));
+    const tabs: WorkspaceTerminalTab[] = [
+      { id: "shell-1", folderPath: "/w/app", number: 1, shell: "zsh", status: "live" },
+    ];
+    const terminals = makeTerminals(tabs);
+    terminals.send = vi.fn(() => {
+      sends += 1;
+    });
+
+    renderHook(() =>
+      useTerminalRunHandler({
+        folderPath: "/w/app",
+        terminals,
+        openTerminalTab: vi.fn(),
+        startFirstShell: vi.fn(async () => "shell-new"),
+        onNotice: vi.fn(),
+      }),
+    );
+
+    requestTerminalRun("sleep 5", { execute: true });
+    requestTerminalRun("echo two", { execute: true });
+    await settle();
+
+    // The first Run takes the idle shell; the second waits for it, then opens a fresh one.
+    expect(terminals.open).toHaveBeenCalledTimes(1);
+    expect(terminals.send).toHaveBeenNthCalledWith(1, "shell-1", "sleep 5\r");
+    expect(terminals.send).toHaveBeenNthCalledWith(2, "shell-2", "echo two\r");
+  });
+
   it("puts the caret in the terminal it ran the command in", async () => {
     internals().invoke = vi.fn(async (cmd) => (cmd === "workspace_terminal_is_busy" ? false : null));
     const terminals = makeTerminals([

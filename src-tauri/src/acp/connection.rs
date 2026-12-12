@@ -213,10 +213,14 @@ impl AcpConnection {
             .send((bytes, ack_tx))
             .map_err(|_| "Failed to write to the agent: its input is closed".to_string())?;
         // A dead pipe answers at once; a slow agent may still be draining this line, which is fine.
+        // A dropped ack means the writer thread ended before it wrote this line: the input is gone.
         match ack_rx.recv_timeout(Duration::from_millis(WRITE_ACK_TIMEOUT_MS)) {
             Ok(true) => Ok(()),
             Ok(false) => Err("Failed to write to the agent: its input is closed".to_string()),
-            Err(_) => Ok(()),
+            Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err("Failed to write to the agent: its input is closed".to_string())
+            }
         }
     }
 

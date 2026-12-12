@@ -236,6 +236,20 @@ describe("runningToolOf", () => {
     expect(runningToolOf([])).toBeUndefined();
   });
 
+  it("finds the turn's reply past a compaction divider", () => {
+    const tools = [{ id: "b", name: "pnpm build", kind: "execute" as const, status: "running" as const }];
+    const divider: ChatMessage = {
+      id: "c-1",
+      role: "agent",
+      content: "",
+      timestamp: 3,
+      isComplete: true,
+      compaction: { messageId: "m" },
+    };
+
+    expect(runningToolOf([agentReply({ tools }), divider])).toBe("pnpm build");
+  });
+
   it("spells out control and bidi characters and cuts a long name", () => {
     const name = `rm\u202E${"x".repeat(200)}`;
     const shown = runningToolOf([agentReply({ tools: [{ id: "t", name, kind: "execute", status: "running" }] })]);

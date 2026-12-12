@@ -203,7 +203,7 @@ impl PtySessionManager {
         let sessions_for_cleanup = Arc::clone(&self.sessions);
         let callback_opt = self.on_event.clone();
 
-        thread::Builder::new()
+        let reader_spawn = thread::Builder::new()
             .name(format!("pty-reader-{}", session_id))
             .spawn(move || {
                 let mut reader = reader;
@@ -286,10 +286,14 @@ impl PtySessionManager {
                 // `a_shell_that_exits_while_a_job_holds_its_terminal_reports_its_exit_once`).
                 // The child lock is taken only to poll: holding it while waiting would starve
                 // `kill_session`, which needs the same lock to end a process that never exits.
+                let mut reaped = false;
                 let exit_code = loop {
                     match child_for_wait.lock() {
                         Ok(mut ch) => match ch.try_wait() {
-                            Ok(Some(status)) => break status.exit_code(),
+                            Ok(Some(status)) => {
+                                reaped = true;
+                                break status.exit_code();
+                            }
                             Ok(None) => {}
                             Err(_) => break 1,
                         },
@@ -297,6 +301,21 @@ impl PtySessionManager {
                     }
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 };
+                // Reaped: its pid may be reused now, so a close must not read it. The child lock
+                // is released first, so no path can hold sessions while waiting for it.
+                if reaped {
+                    if let Ok(mut sessions) = sessions_for_cleanup.lock() {
+                        if let Some(handle) = sessions.get_mut(&reader_sid) {
+                            handle.pid = None;
+                        }
+                    }
+                }
+
+                // Clean up session handle from map first: once the child is reaped its pid may be
+                // reused, and a close that read it must not signal the new owner.
+                if let Ok(mut sessions) = sessions_for_cleanup.lock() {
+                    sessions.remove(&reader_sid);
+                }
 
                 // Dispatch exit event
                 if let Some(cb) = &callback_opt {
@@ -305,13 +324,18 @@ impl PtySessionManager {
                         exit_code,
                     });
                 }
-
-                // Clean up session handle from map
-                if let Ok(mut sessions) = sessions_for_cleanup.lock() {
-                    sessions.remove(&reader_sid);
-                }
-            })
-            .map_err(|e| format!("Failed to spawn reader thread: {}", e))?;
+            });
+        if let Err(error) = reader_spawn {
+            // No reader means no exit event and no reap: end the shell and forget it here.
+            if let Ok(mut sessions) = self.sessions.lock() {
+                sessions.remove(session_id);
+            }
+            if let Ok(mut child) = shared_child.lock() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            return Err(format!("Failed to spawn reader thread: {}", error));
+        }
 
         Ok(())
     }

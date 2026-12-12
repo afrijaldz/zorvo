@@ -4,6 +4,23 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ## [Unreleased]
 
+### Fixed
+
+- **A permission request id no longer belongs to one agent only.** Request ids are numbered per agent process, so two agents may both ask with "0"; each id now keeps every session that asked with it, and answering one no longer fails with "That request belongs to another session" while the agent waits.
+- **`/compact` in OpenCode now says what happened.** A finished compaction leaves a quiet "Context compacted" divider where it happened, that divider is kept in the transcript and in a `session/load` replay, and the empty-command note is no longer added.
+- **Compaction shows its summary and its outcome.** Zorvo offers OpenCode's `session.compaction` capability, reads `compaction_update` and `compaction_summary_chunk`, and opens the summary under the divider. A compaction that failed says so with the agent's own words, and one that was cancelled reads cancelled.
+- **Goals are visible.** An OpenCode `/goal` and Qwen Code's goal state now leave a quiet line with the objective, status and round; clearing a goal says so. A goal that arrives after the turn ended takes back the "no reply" note.
+- **A hook that ends a turn says so.** Qwen Code's stop-hook notice and its loop guard leave a line instead of silence.
+- **Deleting a session ends its turn.** A parked or shared connection is sent `session/cancel` before the session is forgotten, so the agent does not keep working for five minutes after its session is gone.
+- **An open that finishes after its session was stopped no longer registers it.** The session does not come back as a ghost, and a connection the stopped session alone used is ended.
+- **A dead agent pipe is an error.** A write whose writer thread has already ended no longer reports success, so a permission answer cannot be marked delivered when it never left.
+- **Imported sessions keep their history note.** `historyElsewhere` is saved again, so an imported session still says its earlier messages stay in the agent, and the Activity tab stops reporting untouched files.
+- **Rewind restores only finished changes.** A refused, failed or still-running edit is no longer restored over the file, and a rewind refuses to restore files or continue when the old agent could not be stopped.
+- **A deleted transcript stays deleted.** A save that was queued when the session was deleted no longer writes the conversation back, and the file is only removed after the session is durably gone from the state.
+- **A retried data migration merges instead of replacing.** Sessions and folders saved in the new folder survive the retry, alongside the legacy ones.
+- **Two Runs in one tick run one after another.** The second Run waits for the first, sees the shell busy, and opens its own shell instead of typing into the first command's stdin.
+- **A shell whose reader cannot start is ended**, and a closed terminal's guard is bounded, so late events stay dropped without the set growing for the window's lifetime.
+
 ## [0.25.3] - 2026-12-06
 
 ### Fixed

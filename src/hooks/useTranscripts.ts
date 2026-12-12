@@ -24,6 +24,13 @@ const TRANSCRIPT_MAX_SAVE_INTERVAL_MS = 10_000;
  * the size. Not zero: the write reads the transcript after React has applied the change.
  */
 const TRANSCRIPT_SOON_SAVE_MS = 100;
+/**
+ * How long a deleted session's id stays guarded against its late events and saves. A save is due
+ * at most `TRANSCRIPT_MAX_SAVE_INTERVAL_MS` (10 s) after the change that scheduled it, and a late
+ * update can only come from an event already in flight, so an hour is far past any write that can
+ * still arrive. The entry exists only to close the window between a delete and those last events.
+ */
+const REMOVED_TRANSCRIPT_TTL_MS = 60 * 60_000;
 
 /** How long to wait before the next write of a transcript whose last write was `bytes` long. */
 export function transcriptSaveInterval(bytes: number | undefined): number {
@@ -61,6 +68,16 @@ export function useTranscripts(onError: (message: string) => void): TranscriptsH
   const transcriptsRef = useLatest(transcripts);
   const onErrorRef = useLatest(onError);
   const requestedRef = useRef(new Set<string>());
+  // Sessions whose transcript was deleted, with when: a late update or a queued save must not
+  // bring it back. Entries expire after an hour, so the map does not grow for the whole window.
+  const removedRef = useRef(new Map<string, number>());
+  const isRemoved = useCallback((sessionId: string): boolean => {
+    const at = removedRef.current.get(sessionId);
+    if (at === undefined) return false;
+    if (Date.now() - at < REMOVED_TRANSCRIPT_TTL_MS) return true;
+    removedRef.current.delete(sessionId);
+    return false;
+  }, []);
   // Sessions whose file is being read: saving now would overwrite their history.
   const loadingRef = useRef(new Set<string>());
   // Sessions whose file could not be read: it may still be recoverable, so
@@ -88,7 +105,7 @@ export function useTranscripts(onError: (message: string) => void): TranscriptsH
   /** Writes the transcript now (never an unreadable one) and rejects when the write fails. */
   const write = useCallback(
     (sessionId: string): Promise<void> => {
-      if (unreadableRef.current.has(sessionId)) return Promise.resolve();
+      if (unreadableRef.current.has(sessionId) || isRemoved(sessionId)) return Promise.resolve();
       const count = (writeCountRef.current.get(sessionId) ?? 0) + 1;
       writeCountRef.current.set(sessionId, count);
       const writing = saveTranscript(sessionId, transcriptsRef.current[sessionId] ?? []).then((bytes) => {
@@ -104,7 +121,7 @@ export function useTranscripts(onError: (message: string) => void): TranscriptsH
       writing.then(() => settle(true), () => settle(false));
       return writing;
     },
-    [transcriptsRef],
+    [transcriptsRef, isRemoved],
   );
 
   /** Writes the transcript now, unless its file is still loading (retry later). A failure is reported. */
@@ -145,10 +162,11 @@ export function useTranscripts(onError: (message: string) => void): TranscriptsH
 
   const scheduleSave = useCallback(
     (sessionId: string) => {
+      if (isRemoved(sessionId)) return;
       if (timersRef.current.has(sessionId)) return;
       arm(sessionId, transcriptSaveInterval(writtenSizeRef.current.get(sessionId)));
     },
-    [arm],
+    [arm, isRemoved],
   );
   const scheduleSaveRef = useLatest(scheduleSave);
 
@@ -205,6 +223,7 @@ export function useTranscripts(onError: (message: string) => void): TranscriptsH
 
   const ensureLoaded = useCallback(
     (sessionId: string) => {
+      if (isRemoved(sessionId)) return;
       if (requestedRef.current.has(sessionId)) return;
       requestedRef.current.add(sessionId);
       loadingRef.current.add(sessionId);
@@ -227,19 +246,27 @@ export function useTranscripts(onError: (message: string) => void): TranscriptsH
         })
         .finally(() => loadingRef.current.delete(sessionId));
     },
-    [onErrorRef],
+    [onErrorRef, isRemoved],
   );
 
   const updateMessages = useCallback(
     (sessionId: string, updater: (prev: ChatMessage[]) => ChatMessage[]) => {
+      // A late update for a deleted session must not recreate its transcript.
+      if (isRemoved(sessionId)) return;
       setTranscripts((prev) => ({ ...prev, [sessionId]: updater(prev[sessionId] ?? []) }));
       scheduleSave(sessionId);
     },
-    [scheduleSave],
+    [scheduleSave, isRemoved],
   );
 
   const removeTranscript = useCallback(
     (sessionId: string) => {
+      const now = Date.now();
+      removedRef.current.set(sessionId, now);
+      // Drop entries older than the guard: a session deleted an hour ago has no event left.
+      removedRef.current.forEach((at, id) => {
+        if (now - at >= REMOVED_TRANSCRIPT_TTL_MS) removedRef.current.delete(id);
+      });
       clearTimeout(timersRef.current.get(sessionId));
       timersRef.current.delete(sessionId);
       dueRef.current.delete(sessionId);

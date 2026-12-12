@@ -130,7 +130,10 @@ export function buildForkHandoff(
   }
 
   const header = buildHeader(meta);
-  const sections = messages.slice(0, uptoIndex + 1).map((message) => buildSection(message, meta.visualPaths));
+  // A compaction divider or a note has no words of its own: a section for it would be an empty heading.
+  const sections = messages
+    .slice(0, uptoIndex + 1)
+    .flatMap((message) => (message.compaction || message.note ? [] : [buildSection(message, meta.visualPaths)]));
   const dropped = countSectionsToDrop(header, sections);
   const note = dropped > 0 ? [omittedNote(dropped)] : [];
   const document = [header, ...note, ...sections.slice(dropped)].join(

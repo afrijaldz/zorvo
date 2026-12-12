@@ -5,6 +5,7 @@ import {
   applyReplayUpdate,
   closeImportedTurn,
   closeTurn,
+  runningTurnReplyIndexes,
   settlePermissionCards,
   isAwaitingPermission,
   noteModeChange,
@@ -696,6 +697,183 @@ describe("when a turn ends", () => {
     const replayed = applyReplayUpdate([], text("Earlier."), { ...ctx(), hasKnownTime: false });
     expect(closeImportedTurn(replayed)[0].completedAt).toBeUndefined();
     expect(closeTurn(replayed, 9_000)[0].completedAt).toBeUndefined();
+  });
+});
+
+describe("OpenCode's compaction", () => {
+  const compaction = (status: string, messageId: unknown = "msg-c") => ({
+    sessionUpdate: "session_info_update",
+    _meta: { "opencode/compaction": { status, messageId, reason: "manual" } },
+  });
+
+  it("adds one divider row when a compaction completes", () => {
+    const result = applyAcpUpdate([], compaction("completed"), ctx());
+
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({
+      role: "agent",
+      content: "",
+      isComplete: true,
+      compaction: { messageId: "msg-c" },
+    });
+  });
+
+  it("ignores a compaction that is only starting, or that names no message", () => {
+    const base: ChatMessage[] = [{ id: "u", role: "user", content: "/compact", timestamp: 1 }];
+
+    expect(applyAcpUpdate(base, compaction("started"), ctx())).toBe(base);
+    expect(applyAcpUpdate(base, compaction("completed", null), ctx())).toBe(base);
+    expect(
+      applyAcpUpdate(base, { sessionUpdate: "session_info_update", _meta: { "opencode/compaction": { status: "completed" } } }, ctx()),
+    ).toBe(base);
+  });
+
+  it("keeps one row per compaction when a replay repeats it", () => {
+    const c = ctx();
+    const once = applyAcpUpdate([], compaction("completed"), c);
+    const again = applyAcpUpdate(once, compaction("completed"), c);
+
+    expect(again).toHaveLength(1);
+  });
+
+  it("does not make the divider the turn's reply", () => {
+    const c = ctx();
+    const user: ChatMessage = { id: "u", role: "user", content: "/compact", timestamp: 1 };
+    const marked = applyAcpUpdate(applyAcpUpdate([user], compaction("started"), c), compaction("completed"), c);
+
+    const closed = closeTurn(marked, 5, "end_turn");
+
+    expect(closed[closed.length - 1].endedNormally).toBeUndefined();
+    expect(closed[closed.length - 1].completedAt).toBeUndefined();
+  });
+
+  it("keeps the turn's open replies past a divider", () => {
+    const user: ChatMessage = { id: "u", role: "user", content: "go", timestamp: 1 };
+    const reply: ChatMessage = { id: "a", role: "agent", content: "working", timestamp: 2 };
+    const divider: ChatMessage = {
+      id: "c",
+      role: "agent",
+      content: "",
+      timestamp: 3,
+      isComplete: true,
+      compaction: { messageId: "m" },
+    };
+
+    expect(runningTurnReplyIndexes([user, reply, divider])).toEqual([1]);
+  });
+});
+
+describe("a compaction update", () => {
+  const update = (status: string, extra: Record<string, unknown> = {}) => ({
+    sessionUpdate: "compaction_update",
+    compactionId: "msg-c",
+    status,
+    ...extra,
+  });
+  const chunk = (text: string) => ({
+    sessionUpdate: "compaction_summary_chunk",
+    compactionId: "msg-c",
+    content: { type: "text", text },
+  });
+
+  it("opens a row while it runs and fills in the streamed summary", () => {
+    const c = ctx();
+    let messages = applyAcpUpdate([], update("in_progress"), c);
+    messages = applyAcpUpdate(messages, chunk("## Obj"), c);
+    messages = applyAcpUpdate(messages, chunk("ective"), c);
+    messages = applyAcpUpdate(messages, update("completed"), c);
+
+    expect(messages).toHaveLength(1);
+    expect(messages[0].compaction).toEqual({ messageId: "msg-c", status: "completed", summary: "## Objective" });
+  });
+
+  it("uses the final summary the agent sends, over the streamed one", () => {
+    const c = ctx();
+    let messages = applyAcpUpdate([], chunk("streamed"), c);
+    messages = applyAcpUpdate(messages, update("completed", { summary: [{ type: "text", text: "final" }] }), c);
+
+    expect(messages[0].compaction?.summary).toBe("final");
+  });
+
+  it("keeps the agent's error when a compaction fails", () => {
+    const [message] = applyAcpUpdate([], update("failed", { error: "Compaction failed" }), ctx());
+
+    expect(message.compaction).toMatchObject({ status: "failed", error: "Compaction failed" });
+  });
+});
+
+describe("the notes an agent sends in _meta", () => {
+  it("shows an OpenCode goal and takes back the empty-command mark", () => {
+    const user: ChatMessage = { id: "u", role: "user", content: "/goal set ship it", timestamp: 1, emptyCommandReply: true };
+    const messages = applyAcpUpdate(
+      [user],
+      {
+        sessionUpdate: "session_info_update",
+        _meta: { "opencode/goal": { id: "g", objective: "ship it", status: "active", rounds: 0, maxRounds: 50, updatedAt: 5 } },
+      },
+      ctx(),
+    );
+
+    expect(messages).toHaveLength(2);
+    expect(messages[0].emptyCommandReply).toBeUndefined();
+    expect(messages[1].note?.text).toBe("Goal: ship it (round 0/50)");
+  });
+
+  it("shows an OpenCode goal that was cleared", () => {
+    const [message] = applyAcpUpdate(
+      [],
+      { sessionUpdate: "session_info_update", _meta: { "opencode/goal": null } },
+      ctx(),
+    );
+
+    expect(message.note?.text).toBe("Goal cleared");
+  });
+
+  it("shows a Qwen goal that arrives as an empty chunk", () => {
+    const [message] = applyAcpUpdate(
+      [],
+      {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "" },
+        _meta: {
+          goalState: {
+            v: 1,
+            goal: { goalId: "g", revision: 2, objective: "ship it", status: "active", turnCount: 1 },
+            activity: "running",
+          },
+          goalStatus: { kind: "set" },
+        },
+      },
+      ctx(),
+    );
+
+    expect(message.note?.text).toBe("Goal: ship it");
+  });
+
+  it("shows a hook that ended the turn", () => {
+    const [message] = applyAcpUpdate(
+      [],
+      {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "" },
+        _meta: { source: "stop_hook_notice", stopReason: "no progress" },
+      },
+      ctx(),
+    );
+
+    expect(message.note?.text).toBe("Turn stopped by a hook: no progress");
+  });
+
+  it("shows one row for a repeated note", () => {
+    const c = ctx();
+    const goal = {
+      sessionUpdate: "session_info_update",
+      _meta: { "opencode/goal": { id: "g", objective: "ship it", status: "active", rounds: 0, maxRounds: 50, updatedAt: 5 } },
+    };
+    const once = applyAcpUpdate([], goal, c);
+    const again = applyAcpUpdate(once, goal, c);
+
+    expect(again).toHaveLength(1);
   });
 });
 

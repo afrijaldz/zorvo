@@ -143,6 +143,8 @@ pub(in crate::acp) fn initialize(connection: &AcpConnection) -> Result<Value, St
                 "terminal": false,
                 "auth": { "terminal": true },
                 "elicitation": { "form": {}, "url": {} },
+                // OpenCode's compaction updates, with their summary and failure states.
+                "session": { "compaction": {} },
                 "_meta": { "opencode/child-session-updates": true },
             },
             "clientInfo": { "name": "zorvo", "version": env!("CARGO_PKG_VERSION") },

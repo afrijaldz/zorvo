@@ -72,6 +72,7 @@ fn session(id: &str, status: &str) -> SessionRecord {
         archived_at: None,
         named_by_user: false,
         has_unread: false,
+        history_elsewhere: false,
         compare_run_id: None,
         delegated_from: None,
         opened_by: None,

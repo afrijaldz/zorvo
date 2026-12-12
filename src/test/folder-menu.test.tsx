@@ -245,7 +245,7 @@ describe("Sidebar folder right-click menu", () => {
 });
 
 describe("useSessionActions workspace helpers", () => {
-  it("deleteWorkspaceSessions deletes active, pinned, and archived sessions in the folder atomically", () => {
+  it("deleteWorkspaceSessions deletes active, pinned, and archived sessions in the folder atomically", async () => {
     const s1 = makeSession({ id: "s-1", cwd: "/tmp/proj-a", createdAt: 100 });
     const s2 = makeSession({ id: "s-2", cwd: "/tmp/proj-a", pinned: true, createdAt: 200 });
     const s3 = makeSession({ id: "s-3", cwd: "/tmp/proj-a", archivedAt: 300, createdAt: 150 });
@@ -271,6 +271,7 @@ describe("useSessionActions workspace helpers", () => {
         updateState: (updater) => {
           state = updater(state);
         },
+        saveNow: vi.fn().mockResolvedValue(undefined),
         updateMessages: vi.fn(),
         removeTranscript,
         navigation: { remove: navRemove },
@@ -280,6 +281,8 @@ describe("useSessionActions workspace helpers", () => {
     );
 
     result.current.deleteWorkspaceSessions("/tmp/proj-a");
+    // The transcripts go only after the state write lands.
+    await Promise.resolve();
 
     expect(state.sessions.map((s) => s.id)).toEqual(["s-other"]);
     expect(removeTranscript).toHaveBeenCalledTimes(3);
@@ -300,6 +303,7 @@ describe("useSessionActions workspace helpers", () => {
         setActiveSessionId: vi.fn(),
         patchSession,
         updateState: vi.fn(),
+        saveNow: vi.fn().mockResolvedValue(undefined),
         updateMessages: vi.fn(),
         removeTranscript: vi.fn(),
         navigation: { remove: vi.fn() },

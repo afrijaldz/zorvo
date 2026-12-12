@@ -511,6 +511,18 @@ export interface ChatMessage {
   endedNormally?: true;
   /** Set on a slash-command user message whose turn ended with `end_turn` and no agent output. */
   emptyCommandReply?: true;
+  /** Where the agent compacted its context: Zorvo's own divider row, named by the agent's message id. */
+  compaction?: {
+    messageId: string;
+    /** How the compaction ended; absent on a row saved before statuses were read. */
+    status?: 'in_progress' | 'completed' | 'failed' | 'cancelled';
+    /** The agent's summary of what it kept, when it sent one. */
+    summary?: string;
+    /** The agent's own words when the compaction failed. */
+    error?: string;
+  };
+  /** A note Zorvo's own row says: an OpenCode goal, a Qwen goal, a hook that ended the turn. */
+  note?: { key: string; text: string; tone?: 'quiet' | 'warning' };
   /** Git tree snapshot captured right before this user message's turn, for optional file restore on rewind. */
   checkpoint?: string;
 }

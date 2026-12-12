@@ -163,14 +163,17 @@ fn route_request(
     match (method, session_id) {
         ("session/request_permission", Some(session_id)) => {
             // Remembered so only the session it was asked for can answer it; old entries go as new ones come.
+            // Request ids are per agent process, so the same id may name two sessions: keep both owners.
             if let Ok(mut routes) = routes.lock() {
                 let now = std::time::Instant::now();
-                routes
-                    .permissions
-                    .retain(|_, (_, asked_at)| now.duration_since(*asked_at) < PERMISSION_TTL);
-                routes
-                    .permissions
-                    .insert(id.to_string(), (session_id.clone(), now));
+                routes.permissions.retain(|_, owners| {
+                    owners.retain(|(_, asked_at)| now.duration_since(*asked_at) < PERMISSION_TTL);
+                    !owners.is_empty()
+                });
+                let owners = routes.permissions.entry(id.to_string()).or_default();
+                if !owners.iter().any(|(owner, _)| owner == &session_id) {
+                    owners.push((session_id.clone(), now));
+                }
             }
             sink(AcpEvent::PermissionRequest {
                 session_id,

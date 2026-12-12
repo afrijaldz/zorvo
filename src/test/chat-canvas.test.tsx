@@ -765,6 +765,20 @@ describe("ACP chat content", () => {
     expect(screen.queryByTestId("chat-message-a-2")).toBeNull();
   });
 
+  it("shows a compaction divider, which carries no text of its own", () => {
+    render(
+      <ChatCanvas
+        messages={[
+          { id: "u-1", role: "user", content: "/compact", timestamp: 1 },
+          { id: "a-c", role: "agent", content: "", timestamp: 2, isComplete: true, compaction: { messageId: "msg-c" } },
+        ]}
+      />
+    );
+
+    expect(screen.getByTestId("chat-message-a-c")).toBeDefined();
+    expect(screen.getByText("Context compacted")).toBeDefined();
+  });
+
   it("shows the reasoning as a collapsed 'Thinking' row while the reply streams, and 'Thought' once done", () => {
     const reply = { id: "a-1", role: "agent" as const, content: "ok", timestamp: 1, thinking: "Let me check" };
     const { rerender } = render(<ChatCanvas messages={[reply]} />);

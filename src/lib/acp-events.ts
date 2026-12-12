@@ -11,6 +11,7 @@ import { fileNameOf } from './attachments';
 import { agentTypeOf, parentToolIdOf, withChildText, withChildThought, withChildTool } from './acp-subagents';
 import { countChanges, diffDetail } from './diff-rows';
 import { parseUserQuestions } from './user-questions';
+import { escapeVisible } from './visible-text';
 
 /**
  * Folds Agent Client Protocol session updates into chat messages.
@@ -252,6 +253,8 @@ export function runningTurnReplyIndexes(messages: readonly ChatMessage[]): numbe
   const indexes: number[] = [];
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
+    // A compaction divider or a note is Zorvo's own row, not a reply: the turn's replies go on before it.
+    if (message.compaction || message.note) continue;
     if (message.role !== 'agent' || message.isComplete) break;
     indexes.push(index);
   }
@@ -299,6 +302,199 @@ function toPlan(entries: unknown): PlanEntry[] {
   });
 }
 
+/** A compaction's row: the agent's id for it, and what it last said about it. */
+type CompactionMark = {
+  messageId: string;
+  status?: 'in_progress' | 'completed' | 'failed' | 'cancelled';
+  summary?: string;
+  error?: string;
+};
+
+/** A failed compaction's error is shown as one line, never the provider's whole body. */
+const MAX_COMPACTION_ERROR_CHARS = 500;
+
+/**
+ * The message id of an OpenCode compaction that has finished. OpenCode reports
+ * compaction as an extension on `session_info_update`, not as an ACP update of
+ * its own: `_meta["opencode/compaction"]` with `status` started then completed.
+ * A slash command ends the turn with no reply, so without this the chat would
+ * say the agent sent nothing.
+ */
+function completedCompactionOf(update: Json): string | undefined {
+  if (update.sessionUpdate !== 'session_info_update') return undefined;
+  const meta = update._meta;
+  if (!isObject(meta)) return undefined;
+  const compaction = meta['opencode/compaction'];
+  if (!isObject(compaction) || compaction.status !== 'completed') return undefined;
+  const messageId = str(compaction.messageId);
+  return messageId && messageId.length <= 200 ? messageId : undefined;
+}
+
+/** The compaction a `compaction_update` reports, from an agent that was offered `session.compaction`. */
+function compactionUpdateOf(update: Json): CompactionMark | undefined {
+  if (update.sessionUpdate !== 'compaction_update') return undefined;
+  const messageId = str(update.compactionId);
+  if (!messageId || messageId.length > 200) return undefined;
+  const status = update.status;
+  if (status !== 'in_progress' && status !== 'completed' && status !== 'failed' && status !== 'cancelled') {
+    return undefined;
+  }
+  const summary = textOfBlocks(update.summary);
+  const error = str(update.error);
+  return {
+    messageId,
+    status,
+    ...(summary ? { summary } : {}),
+    ...(error ? { error: error.slice(0, MAX_COMPACTION_ERROR_CHARS) } : {}),
+  };
+}
+
+/** A streamed piece of a compaction's summary. */
+function compactionChunkOf(update: Json): { messageId: string; text: string } | undefined {
+  if (update.sessionUpdate !== 'compaction_summary_chunk') return undefined;
+  const messageId = str(update.compactionId);
+  const text = textOf(update.content);
+  return messageId && messageId.length <= 200 && text ? { messageId, text } : undefined;
+}
+
+/** The text of a list of content blocks, when it holds any. */
+function textOfBlocks(value: unknown): string | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const text = value
+    .flatMap((block) => (isObject(block) && block.type === 'text' ? [str(block.text) ?? ''] : []))
+    .join('');
+  return text.trim() ? text : undefined;
+}
+
+/**
+ * Marks where the agent compacted its context with a row of its own, so the
+ * divider stays where it happened. A replay carries the same message id, so a
+ * compaction is shown once; a later update fills in its status and summary.
+ */
+function withCompactionRow(messages: ChatMessage[], mark: CompactionMark, ctx: AcpReducerContext): ChatMessage[] {
+  const index = messages.findIndex((message) => message.compaction?.messageId === mark.messageId);
+  if (index >= 0) {
+    return messages.map((message, i) =>
+      i === index ? { ...message, compaction: { ...message.compaction, ...mark } } : message,
+    );
+  }
+  return [
+    ...messages,
+    { id: ctx.createId('msg'), role: 'agent', content: '', ...messageTime(ctx), isComplete: true, compaction: mark },
+  ];
+}
+
+/** Adds a streamed piece of the summary to its compaction row, opening one if it comes first. */
+function withCompactionSummary(
+  messages: ChatMessage[],
+  messageId: string,
+  text: string,
+  ctx: AcpReducerContext,
+): ChatMessage[] {
+  const index = messages.findIndex((message) => message.compaction?.messageId === messageId);
+  if (index < 0) return withCompactionRow(messages, { messageId, status: 'in_progress', summary: text }, ctx);
+  return messages.map((message, i) => {
+    if (i !== index || !message.compaction) return message;
+    return {
+      ...message,
+      compaction: { ...message.compaction, summary: `${message.compaction.summary ?? ''}${text}` },
+    };
+  });
+}
+
+/** The goal line an OpenCode goal update says, or undefined when it says nothing usable. */
+function openCodeGoalNote(goal: unknown): ChatMessage['note'] | undefined {
+  if (goal === null) return { key: 'goal:cleared', text: 'Goal cleared' };
+  if (!isObject(goal)) return undefined;
+  const id = str(goal.id);
+  const objective = str(goal.objective);
+  if (!id || !objective) return undefined;
+  const status = str(goal.status) ?? 'active';
+  const rounds = typeof goal.rounds === 'number' ? goal.rounds : undefined;
+  const maxRounds = typeof goal.maxRounds === 'number' ? goal.maxRounds : undefined;
+  const name = escapeVisible(objective.trim().slice(0, 160));
+  const round = rounds !== undefined && maxRounds ? ` (round ${rounds}/${maxRounds})` : '';
+  const word =
+    status === 'paused' ? 'Goal paused' : status === 'complete' || status === 'achieved' ? 'Goal achieved' : status === 'blocked' ? 'Goal blocked' : 'Goal';
+  const updated = typeof goal.updatedAt === 'number' ? goal.updatedAt : 0;
+  return { key: `goal:${id}:${status}:${rounds ?? ''}:${updated}`, text: `${word}: ${name}${round}` };
+}
+
+/** The goal line Qwen's snapshot and projected card say, or undefined when they say nothing. */
+function qwenGoalNote(state: unknown, card: unknown): ChatMessage['note'] | undefined {
+  const goal = isObject(state) ? state.goal : undefined;
+  const objective = isObject(goal) ? str(goal.objective) : undefined;
+  const kind = isObject(card) ? str(card.kind) : undefined;
+  if (kind === 'cleared') return { key: 'goal:cleared', text: 'Goal cleared' };
+  if (!objective) return undefined;
+  const name = escapeVisible(objective.trim().slice(0, 160));
+  const word =
+    kind === 'achieved'
+      ? 'Goal achieved'
+      : kind === 'paused'
+        ? 'Goal paused'
+        : kind === 'blocked' || kind === 'usage_limited'
+          ? 'Goal blocked'
+          : 'Goal';
+  const id = isObject(goal) ? str(goal.goalId) : undefined;
+  const revision = isObject(goal) && typeof goal.revision === 'number' ? goal.revision : undefined;
+  // Without an id or revision two different goals would share a key and collapse into one row.
+  if (!id && revision === undefined) return undefined;
+  return { key: `goal:${id ?? ''}:${revision ?? ''}:${kind ?? ''}`, text: `${word}: ${name}` };
+}
+
+/**
+ * The note an update carries in its `_meta`, for the agents that report state changes
+ * that are not a message: OpenCode's goal, Qwen's goal and stop hooks. Empty chunks
+ * carry these, so they are read before the empty-chunk rule drops them.
+ */
+function noteOf(update: Json): ChatMessage['note'] | undefined {
+  const meta = update._meta;
+  if (!isObject(meta)) return undefined;
+  if ('opencode/goal' in meta) return openCodeGoalNote(meta['opencode/goal']);
+  if (isObject(meta.goalState) || isObject(meta.goalStatus)) {
+    return qwenGoalNote(meta.goalState, meta.goalStatus);
+  }
+  if (meta.source === 'stop_hook_notice') {
+    const reason = str(meta.stopReason);
+    return reason
+      ? { key: `stop-hook:${reason.slice(0, 80)}`, text: `Turn stopped by a hook: ${escapeVisible(reason.slice(0, 200))}` }
+      : { key: 'stop-hook', text: 'Turn stopped by a hook.' };
+  }
+  const loop = meta.stopHookLoop;
+  if (isObject(loop)) {
+    const count = typeof loop.iterationCount === 'number' ? loop.iterationCount : undefined;
+    const reasons = Array.isArray(loop.reasons)
+      ? loop.reasons.filter((reason): reason is string => typeof reason === 'string').join(', ')
+      : '';
+    if (count === undefined && !reasons) return undefined;
+    return {
+      key: `stop-hook-loop:${count ?? ''}:${reasons.slice(0, 80)}`,
+      text: `The stop hook ended the turn${count === undefined ? '' : ` after ${count} rounds`}${
+        reasons ? `: ${escapeVisible(reasons.slice(0, 200))}` : ''
+      }.`,
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Shows a note as Zorvo's own row, once. A note that arrives after the turn ended
+ * explains the silence, so it also takes back the empty-command mark.
+ */
+function withNote(messages: ChatMessage[], note: NonNullable<ChatMessage['note']>, ctx: AcpReducerContext): ChatMessage[] {
+  if (messages.some((message) => message.note?.key === note.key)) return messages;
+  const cleared = messages.map((message) => {
+    if (!message.emptyCommandReply) return message;
+    const { emptyCommandReply: _cleared, ...rest } = message;
+    return rest as ChatMessage;
+  });
+  return [
+    ...cleared,
+    { id: ctx.createId('msg'), role: 'agent', content: '', ...messageTime(ctx), isComplete: true, note },
+  ];
+}
+
 /** Applies one `session/update` payload. Unknown or malformed updates leave `messages` as is. */
 export function applyAcpUpdate(
   messages: ChatMessage[],
@@ -309,8 +505,12 @@ export function applyAcpUpdate(
   switch (update.sessionUpdate) {
     case 'agent_message_chunk': {
       // Agents send stray empty chunks (Qwen Code does after a turn); they must not open a blank reply.
+      // Some carry a goal or a stop-hook note in `_meta`, which is read before the chunk is dropped.
       const chunk = textOf(update.content);
-      if (!chunk) return messages;
+      if (!chunk) {
+        const note = noteOf(update);
+        return note ? withNote(messages, note, ctx) : messages;
+      }
       return (
         filedInTurn(messages, parentToolIdOf(update._meta), (reply, id) => withChildText(reply, id, chunk)) ??
         withOpenReply(messages, ctx, (reply) => appendText(reply, chunk))
@@ -330,6 +530,21 @@ export function applyAcpUpdate(
       return updateToolCall(messages, update);
     case 'plan':
       return withOpenReply(messages, ctx, (reply) => ({ ...reply, plan: toPlan(update.entries) }));
+    case 'session_info_update': {
+      const messageId = completedCompactionOf(update);
+      if (messageId) return withCompactionRow(messages, { messageId, status: 'completed' }, ctx);
+      // OpenCode reports its goal on this update type too, with no title.
+      const note = noteOf(update);
+      return note ? withNote(messages, note, ctx) : messages;
+    }
+    case 'compaction_update': {
+      const mark = compactionUpdateOf(update);
+      return mark ? withCompactionRow(messages, mark, ctx) : messages;
+    }
+    case 'compaction_summary_chunk': {
+      const chunk = compactionChunkOf(update);
+      return chunk ? withCompactionSummary(messages, chunk.messageId, chunk.text, ctx) : messages;
+    }
     default:
       return messages;
   }
@@ -551,7 +766,7 @@ export function closeTurn(messages: ChatMessage[], now: number = Date.now(), sto
     const card = isPendingRequest(message.actionCard)
       ? { ...message.actionCard, status: 'rejected' as const }
       : message.actionCard;
-    const isLastReply = index === lastIndex && message.role === 'agent';
+    const isLastReply = index === lastIndex && message.role === 'agent' && !message.compaction && !message.note;
     if (card === message.actionCard && !isLastReply) return message;
     // The turn's end, once: a turn closed again (Stop, then its turn end) keeps the first time, and a
     // replayed reply, whose times are not known, gets none.

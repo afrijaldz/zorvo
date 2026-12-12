@@ -8,7 +8,7 @@ fn a_permission_request_can_only_be_answered_by_its_own_session() {
     let manager = AcpManager::new(Box::new(|_| {}));
     manager.routes.lock().unwrap().permissions.insert(
         json!("req-7").to_string(),
-        ("s-owner".to_string(), Instant::now()),
+        vec![("s-owner".to_string(), Instant::now())],
     );
 
     let wrong = manager.respond_permission("s-other", &json!("req-7"), Some("allow_once"), None);
@@ -21,6 +21,28 @@ fn a_permission_request_can_only_be_answered_by_its_own_session() {
     let owner = manager.respond_permission("s-owner", &json!("req-7"), Some("allow_once"), None);
     assert!(owner.is_err());
     assert!(!owner.unwrap_err().contains("another session"));
+}
+
+/// Two agent processes may both number their first request "0": each session answers only its own.
+#[test]
+fn two_sessions_may_share_a_request_id() {
+    let manager = AcpManager::new(Box::new(|_| {}));
+    manager.routes.lock().unwrap().permissions.insert(
+        json!("0").to_string(),
+        vec![
+            ("s-a".to_string(), Instant::now()),
+            ("s-b".to_string(), Instant::now()),
+        ],
+    );
+
+    for session in ["s-a", "s-b"] {
+        let answer = manager.respond_permission(session, &json!("0"), Some("allow_once"), None);
+        assert!(answer.is_err());
+        assert!(!answer.unwrap_err().contains("another session"));
+    }
+    // Neither answer left the process (no connection), so both owners stay for a retry.
+    let left = manager.routes.lock().unwrap().permissions.clone();
+    assert_eq!(left.get(&json!("0").to_string()).map(Vec::len), Some(2));
 }
 
 fn credits_error() -> Value {

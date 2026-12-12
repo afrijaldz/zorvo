@@ -601,6 +601,38 @@ describe("loadTranscript", () => {
   });
 });
 
+describe("a saved compaction", () => {
+  const row = { id: "a-c", role: "agent", content: "", timestamp: 1_000, isComplete: true, compaction: { messageId: "msg-c" } };
+
+  it("keeps a compaction that names its message", () => {
+    expect(normalizeTranscript([row])[0].compaction).toEqual({ messageId: "msg-c" });
+  });
+
+  it("drops a compaction mark that names no message", () => {
+    const [message] = normalizeTranscript([{ ...row, compaction: { messageId: 9 } }]);
+
+    expect("compaction" in message).toBe(false);
+  });
+
+  it("keeps a note and drops one without text", () => {
+    const [kept, dropped] = normalizeTranscript([
+      { ...row, id: "a-n", note: { key: "goal:g", text: "Goal: ship it" } },
+      { ...row, id: "a-d", note: { key: "goal:g" } },
+    ]);
+
+    expect(kept.note).toEqual({ key: "goal:g", text: "Goal: ship it" });
+    expect("note" in dropped).toBe(false);
+  });
+
+  it("settles a compaction that was still running when the transcript was saved", () => {
+    const [message] = normalizeTranscript([
+      { ...row, compaction: { messageId: "msg-c", status: "in_progress", summary: "half" } },
+    ]);
+
+    expect(message.compaction).toEqual({ messageId: "msg-c", status: "cancelled", summary: "half" });
+  });
+});
+
 describe("a saved turn-end time", () => {
   const reply = { id: "a", role: "agent", content: "Done.", timestamp: 1_000, isComplete: true };
 

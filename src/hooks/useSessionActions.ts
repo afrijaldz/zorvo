@@ -13,6 +13,8 @@ export interface SessionActionsDeps {
   setActiveSessionId: Dispatch<SetStateAction<string>>;
   patchSession: (sessionId: string, patch: Partial<Session>) => void;
   updateState: (updater: (prev: PersistedState) => PersistedState) => void;
+  /** Writes the state now, so a transcript is only deleted after its session is durably gone. */
+  saveNow: () => Promise<void>;
   updateMessages: (sessionId: string, updater: (prev: ChatMessage[]) => ChatMessage[]) => void;
   removeTranscript: (sessionId: string) => void;
   navigation: Pick<NavigationHistory, 'remove'>;
@@ -65,7 +67,12 @@ export function useSessionActions(deps: SessionActionsDeps): SessionActions {
     if (session?.privateMode) void invoke('private_forget_session', { sessionId }).catch(() => {});
     deps.navigation.remove(sessionId);
     deps.updateState((prev) => removeSessionFrom(prev, sessionId));
-    deps.removeTranscript(sessionId);
+    // Only once the session is durably gone: if the state write fails, the session
+    // stays listed with its history rather than becoming an empty chat.
+    void deps.saveNow().then(
+      () => deps.removeTranscript(sessionId),
+      () => undefined,
+    );
     if (session) {
       void removeSessionWorktree(session, sessions, stopped, (path) => {
         deps.closeTerminals?.(path);
@@ -84,7 +91,12 @@ export function useSessionActions(deps: SessionActionsDeps): SessionActions {
   const discardSession = (sessionId: string) => {
     deps.navigation.remove(sessionId);
     deps.updateState((prev) => removeSessionFrom(prev, sessionId));
-    deps.removeTranscript(sessionId);
+    // Only once the session is durably gone: if the state write fails, the session
+    // stays listed with its history rather than becoming an empty chat.
+    void deps.saveNow().then(
+      () => deps.removeTranscript(sessionId),
+      () => undefined,
+    );
   };
 
   const renameSession = (sessionId: string, name: string) => patchSession(sessionId, { name, namedByUser: true });
@@ -126,7 +138,6 @@ export function useSessionActions(deps: SessionActionsDeps): SessionActions {
       const stopped = stopAgent(session);
       if (session.privateMode) void invoke('private_forget_session', { sessionId: session.id }).catch(() => {});
       deps.navigation.remove(session.id);
-      deps.removeTranscript(session.id);
       if (session.worktree?.path) {
         const entry = stoppedByWorktree.get(session.worktree.path);
         if (entry) entry.stopped.push(stopped);
@@ -135,6 +146,11 @@ export function useSessionActions(deps: SessionActionsDeps): SessionActions {
     }
 
     deps.updateState((prev) => targets.reduce((acc, s) => removeSessionFrom(acc, s.id), prev));
+    // Only once the sessions are durably gone: a failed state write keeps their history.
+    void deps.saveNow().then(
+      () => targets.forEach((session) => deps.removeTranscript(session.id)),
+      () => undefined,
+    );
 
     for (const { session, stopped } of stoppedByWorktree.values()) {
       const allStopped = Promise.all(stopped).then((results) => results.every(Boolean));

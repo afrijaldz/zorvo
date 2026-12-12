@@ -466,6 +466,55 @@ function withValidArtifactCard(message: ChatMessage): ChatMessage {
   return card === null ? (rest as ChatMessage) : { ...rest, artifactCard: card };
 }
 
+/** A compaction mark keeps its message id and a usable status, summary and error, else the message goes on without it. */
+function withValidCompaction(message: ChatMessage): ChatMessage {
+  if (!('compaction' in message)) return message;
+  const { compaction, ...rest } = message;
+  const messageId = isObject(compaction) ? compaction.messageId : undefined;
+  if (typeof messageId !== 'string' || messageId === '' || messageId.length > 200) {
+    return rest as ChatMessage;
+  }
+  const status = isObject(compaction) ? compaction.status : undefined;
+  const known =
+    status === undefined ||
+    status === 'in_progress' ||
+    status === 'completed' ||
+    status === 'failed' ||
+    status === 'cancelled';
+  const summary = isObject(compaction) && typeof compaction.summary === 'string' ? compaction.summary : undefined;
+  const error = isObject(compaction) && typeof compaction.error === 'string' ? compaction.error.slice(0, 500) : undefined;
+  // Nothing is compacting after a restart: a row saved mid-compaction reads cancelled.
+  const settled = status === 'in_progress' ? 'cancelled' : status;
+  return {
+    ...rest,
+    compaction: {
+      messageId,
+      ...(known && settled !== undefined ? { status: settled } : {}),
+      ...(summary ? { summary } : {}),
+      ...(error ? { error } : {}),
+    },
+  };
+}
+
+/** A note keeps its key and text, and a warning tone; anything else drops the note. */
+function withValidNote(message: ChatMessage): ChatMessage {
+  if (!('note' in message)) return message;
+  const { note, ...rest } = message;
+  if (!isObject(note)) return rest as ChatMessage;
+  const { key, text } = note as { key?: unknown; text?: unknown; tone?: unknown };
+  if (typeof key !== 'string' || key === '' || typeof text !== 'string' || text === '') {
+    return rest as ChatMessage;
+  }
+  return {
+    ...rest,
+    note: {
+      key: key.slice(0, 200),
+      text: text.slice(0, 2000),
+      ...(note.tone === 'warning' ? { tone: 'warning' as const } : {}),
+    },
+  };
+}
+
 const MAX_REPORTED_WORKERS = 50;
 
 /** A worker report mark keeps its well-formed entries (the first of a repeated handle, at most 50); a mark left with none is dropped. */
@@ -614,9 +663,9 @@ export function normalizeTranscript(raw: unknown): ChatMessage[] {
   return raw.flatMap((entry): ChatMessage[] => {
     if (!isMessage(entry)) return [];
     const raw = withOnlyTools(entry);
-    const message = withValidNextStep(withValidArtifactCard(
+    const message = withValidNote(withValidCompaction(withValidNextStep(withValidArtifactCard(
       withValidSubagentFields(withValidVerification(withValidDelegationReport(withReadableDiffs(withValidEndTime(raw))))),
-    ));
+    ))));
     if (!('parts' in message)) return [message];
     const { parts, ...rest } = message;
     const isWellFormed = Array.isArray(parts) && parts.length > 0 && parts.every(isMessagePart);

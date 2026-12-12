@@ -228,7 +228,7 @@ struct Routes {
     prewarming: HashSet<PoolKey>,
     /// Permission request id (as JSON text) -> the app session it was asked for, and when.
     /// A session may only answer its own request, even when it shares a connection.
-    permissions: HashMap<String, (String, Instant)>,
+    permissions: HashMap<String, Vec<(String, Instant)>>,
 }
 
 /// A session already taken off the routes by `AcpManager::detach`: its open
@@ -507,6 +507,16 @@ impl AcpManager {
                     conn.kill();
                 }
                 if is_empty {
+                    // Clear the flag while the pool is locked: a park that lands after this
+                    // sees `active` false and starts its own reaper, so nothing idles past the TTL.
+                    let Ok(guard) = routes.lock() else {
+                        break;
+                    };
+                    if !guard.pool.is_empty() {
+                        drop(guard);
+                        continue;
+                    }
+                    active.store(false, Ordering::SeqCst);
                     break;
                 }
             }
@@ -544,14 +554,18 @@ impl AcpManager {
                             private: launch.private,
                             mcp_servers: launch.mcp_servers.clone(),
                         };
-                        self.register(
+                        if !self.register(
                             app_session_id,
-                            connection,
+                            &connection,
                             connection_key,
                             &started,
                             traits,
                             cwd,
-                        );
+                        ) {
+                            self.set_opening(connection_key, app_session_id, false);
+                            self.end_unused_connection(connection_key, &connection);
+                            return Err("The session was stopped while it opened.".to_string());
+                        }
                         self.set_opening(connection_key, app_session_id, false);
                         return Ok(started);
                     }
@@ -631,14 +645,18 @@ impl AcpManager {
             private: launch.private,
             mcp_servers: launch.mcp_servers.clone(),
         };
-        self.register(
+        if !self.register(
             app_session_id,
-            connection,
+            &connection,
             connection_key,
             &started,
             traits,
             cwd,
-        );
+        ) {
+            self.set_opening(connection_key, app_session_id, false);
+            self.end_unused_connection(connection_key, &connection);
+            return Err("The session was stopped while it opened.".to_string());
+        }
         self.set_opening(connection_key, app_session_id, false);
         Ok(started)
     }
@@ -761,30 +779,51 @@ impl AcpManager {
         // A native fork lives in its source's process.
         self.tell_process(new_app_id, connection.pid());
         let private = traits.private;
-        let response = connection
-            .request_raw_with(
-                "session/fork",
-                json!({ "sessionId": acp_id, "cwd": cwd, "mcpServers": all_servers(&traits.mcp_servers, &mcp_servers) }),
-                SESSION_REQUEST_TIMEOUT,
-                self.route_on_answer(connection_key, new_app_id, None, false, false),
-            )?
-            // A private source's fork runs on NEAR AI too: its credit and key
-            // refusals read as `PRIVATE_CREDITS:` like an open's.
-            .map_err(|error| {
-                private
-                    .then(|| private_credits_error(&error))
-                    .flatten()
-                    .unwrap_or_else(|| format!("session/fork failed: {}", error_message(&error)))
-            })?;
-        let started = started_session(response, capabilities)?;
-        self.register(
+        // Marked opening so a stop during the fork keeps it from registering.
+        self.set_opening(connection_key, new_app_id, true);
+        let forked = (|| -> Result<StartedSession, String> {
+            let response = connection
+                .request_raw_with(
+                    "session/fork",
+                    json!({ "sessionId": acp_id, "cwd": cwd, "mcpServers": all_servers(&traits.mcp_servers, &mcp_servers) }),
+                    SESSION_REQUEST_TIMEOUT,
+                    self.route_on_answer(connection_key, new_app_id, None, false, false),
+                )?
+                // A private source's fork runs on NEAR AI too: its credit and key
+                // refusals read as `PRIVATE_CREDITS:` like an open's.
+                .map_err(|error| {
+                    private
+                        .then(|| private_credits_error(&error))
+                        .flatten()
+                        .unwrap_or_else(|| format!("session/fork failed: {}", error_message(&error)))
+                })?;
+            started_session(response, capabilities)
+        })();
+        let started = match forked {
+            Ok(started) => started,
+            Err(error) => {
+                self.set_opening(connection_key, new_app_id, false);
+                return Err(error);
+            }
+        };
+        let registered = self.register(
             new_app_id,
-            connection,
+            &connection,
             connection_key,
             &started,
             traits,
             cwd,
         );
+        self.set_opening(connection_key, new_app_id, false);
+        if !registered {
+            // The fork already exists in the agent: end its turn so it does not run unowned.
+            let _ = connection.notify(
+                "session/cancel",
+                json!({ "sessionId": started.acp_session_id }),
+            );
+            self.end_unused_connection(connection_key, &connection);
+            return Err("The session was stopped while it forked.".to_string());
+        }
         Ok(started)
     }
 
@@ -865,20 +904,36 @@ impl AcpManager {
         // Checked before the connection is looked up, so bad input is refused on its own terms.
         let response = permission_response(option_id, answers)?;
         // A session answers only the requests asked for it, even when the connection is shared.
-        if let Ok(mut routes) = self.routes.lock() {
-            let key = request_id.to_string();
+        // Request ids are per agent process, so two agents may both use "0": each id keeps every
+        // owner that asked with it, and two owners are therefore on different connections, so an
+        // answer never goes twice to one agent. The owner is dropped only once the answer is sent,
+        // so a failed write can be tried again.
+        let key = request_id.to_string();
+        let mut owned = false;
+        if let Ok(routes) = self.routes.lock() {
             match routes.permissions.get(&key) {
-                Some((owner, _)) if owner != app_session_id => {
-                    return Err("That request belongs to another session".to_string());
+                Some(owners) if owners.iter().any(|(owner, _)| owner == app_session_id) => {
+                    owned = true;
                 }
-                Some(_) => {
-                    routes.permissions.remove(&key);
-                }
+                Some(_) => return Err("That request belongs to another session".to_string()),
                 None => {}
             }
         }
         let (connection, _) = self.connection_for(app_session_id)?;
-        connection.respond(request_id, response)
+        connection.respond(request_id, response)?;
+        if owned {
+            if let Ok(mut routes) = self.routes.lock() {
+                let mut remove_key = false;
+                if let Some(owners) = routes.permissions.get_mut(&key) {
+                    owners.retain(|(owner, _)| owner != app_session_id);
+                    remove_key = owners.is_empty();
+                }
+                if remove_key {
+                    routes.permissions.remove(&key);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn set_mode(&self, app_session_id: &str, mode_id: &str) -> Result<(), String> {
@@ -1102,9 +1157,16 @@ impl AcpManager {
             .replaying
             .retain(|_, routed| routed != app_session_id);
         // Requests still unanswered never reach the agent: its session is going away.
-        routes
-            .permissions
-            .retain(|_, (owner, _)| owner != app_session_id);
+        routes.permissions.retain(|_, owners| {
+            owners.retain(|(owner, _)| owner != app_session_id);
+            !owners.is_empty()
+        });
+        // A shared connection stays alive for its other sessions, and a parked one is reused:
+        // in both, the turn this session was running is ended now.
+        let cancel = entry
+            .as_ref()
+            .filter(|entry| entry.connection.is_alive())
+            .map(|entry| (Arc::clone(&entry.connection), entry.acp_session_id.clone()));
         let unused = entry.filter(|entry| {
             !routes
                 .sessions
@@ -1138,6 +1200,10 @@ impl AcpManager {
             None => Vec::new(),
         };
         drop(routes);
+        if let Some((connection, acp_session_id)) = cancel {
+            // The agent may still be working: end that turn now, so a reused process starts idle.
+            let _ = connection.notify("session/cancel", json!({ "sessionId": acp_session_id }));
+        }
         if parked_any {
             self.ensure_reaper();
         }
@@ -1150,13 +1216,21 @@ impl AcpManager {
     fn register(
         &self,
         app_session_id: &str,
-        connection: Arc<AcpConnection>,
+        connection: &Arc<AcpConnection>,
         key: u64,
         started: &StartedSession,
         traits: EntryTraits,
         cwd: &str,
-    ) {
+    ) -> bool {
         if let Ok(mut routes) = self.routes.lock() {
+            // A session stopped while it opened: the answer must not bring it back.
+            if !routes
+                .opening
+                .get(&key)
+                .is_some_and(|set| set.contains(app_session_id))
+            {
+                return false;
+            }
             routes.by_acp_id.insert(
                 (key, started.acp_session_id.clone()),
                 app_session_id.to_string(),
@@ -1164,7 +1238,7 @@ impl AcpManager {
             routes.sessions.insert(
                 app_session_id.to_string(),
                 SessionEntry {
-                    connection,
+                    connection: Arc::clone(connection),
                     connection_key: key,
                     acp_session_id: started.acp_session_id.clone(),
                     agent_capabilities: started.agent_capabilities.clone(),
@@ -1177,6 +1251,25 @@ impl AcpManager {
                     mcp_servers: traits.mcp_servers,
                 },
             );
+            return true;
+        }
+        false
+    }
+
+    /// Ends a connection that a stopped open leaves with no session of its own.
+    fn end_unused_connection(&self, connection_key: u64, connection: &Arc<AcpConnection>) {
+        // Recover a poisoned lock rather than guessing: the state it guards is still readable.
+        let routes = self
+            .routes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let shared = routes
+            .sessions
+            .values()
+            .any(|entry| entry.connection_key == connection_key);
+        drop(routes);
+        if !shared {
+            connection.kill();
         }
     }
 

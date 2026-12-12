@@ -601,6 +601,20 @@ describe("loadTranscript", () => {
   });
 });
 
+describe("a saved compaction", () => {
+  const row = { id: "a-c", role: "agent", content: "", timestamp: 1_000, isComplete: true, compaction: { messageId: "msg-c" } };
+
+  it("keeps a compaction that names its message", () => {
+    expect(normalizeTranscript([row])[0].compaction).toEqual({ messageId: "msg-c" });
+  });
+
+  it("drops a compaction mark that names no message", () => {
+    const [message] = normalizeTranscript([{ ...row, compaction: { messageId: 9 } }]);
+
+    expect("compaction" in message).toBe(false);
+  });
+});
+
 describe("a saved turn-end time", () => {
   const reply = { id: "a", role: "agent", content: "Done.", timestamp: 1_000, isComplete: true };
 

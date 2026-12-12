@@ -30,6 +30,7 @@ import { ArtifactCardRow } from "./ArtifactCardRow";
 import type { ArtifactCard } from "../../types";
 import { cardIdOf } from "../../lib/artifacts";
 import { ContinuedFromLine, type ContinuedFromView } from "./ContinuedFromLine";
+import { CompactedLine } from "./CompactedLine";
 import type { SwitchTarget } from "../../lib/agent-switch";
 import { NextStepBox, type NextStepView } from "./NextStepBox";
 
@@ -150,6 +151,20 @@ export const MessageRow = memo(function MessageRow({
   // Older transcripts have no parts; render them with the same tool rows as a
   // reply saved with parts, without rewriting the saved data.
   const parts = useMemo(() => partsOf(message), [message]);
+
+  // A compaction is a divider, not a reply: no header, no text and no actions.
+  if (message.compaction) {
+    return (
+      <div
+        id={`message-${message.id}`}
+        tabIndex={-1}
+        data-testid={`chat-message-${message.id}`}
+        className="focus-ring flex w-full max-w-chat mx-auto"
+      >
+        <CompactedLine />
+      </div>
+    );
+  }
 
   // Your message sits in a bubble on the right; the agent's reply sits on the background.
   // Only the text can be selected, to copy or to reply to; its buttons cannot.

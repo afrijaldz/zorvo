@@ -699,6 +699,54 @@ describe("when a turn ends", () => {
   });
 });
 
+describe("OpenCode's compaction", () => {
+  const compaction = (status: string, messageId: unknown = "msg-c") => ({
+    sessionUpdate: "session_info_update",
+    _meta: { "opencode/compaction": { status, messageId, reason: "manual" } },
+  });
+
+  it("adds one divider row when a compaction completes", () => {
+    const result = applyAcpUpdate([], compaction("completed"), ctx());
+
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({
+      role: "agent",
+      content: "",
+      isComplete: true,
+      compaction: { messageId: "msg-c" },
+    });
+  });
+
+  it("ignores a compaction that is only starting, or that names no message", () => {
+    const base: ChatMessage[] = [{ id: "u", role: "user", content: "/compact", timestamp: 1 }];
+
+    expect(applyAcpUpdate(base, compaction("started"), ctx())).toBe(base);
+    expect(applyAcpUpdate(base, compaction("completed", null), ctx())).toBe(base);
+    expect(
+      applyAcpUpdate(base, { sessionUpdate: "session_info_update", _meta: { "opencode/compaction": { status: "completed" } } }, ctx()),
+    ).toBe(base);
+  });
+
+  it("keeps one row per compaction when a replay repeats it", () => {
+    const c = ctx();
+    const once = applyAcpUpdate([], compaction("completed"), c);
+    const again = applyAcpUpdate(once, compaction("completed"), c);
+
+    expect(again).toHaveLength(1);
+  });
+
+  it("does not make the divider the turn's reply", () => {
+    const c = ctx();
+    const user: ChatMessage = { id: "u", role: "user", content: "/compact", timestamp: 1 };
+    const marked = applyAcpUpdate(applyAcpUpdate([user], compaction("started"), c), compaction("completed"), c);
+
+    const closed = closeTurn(marked, 5, "end_turn");
+
+    expect(closed[closed.length - 1].endedNormally).toBeUndefined();
+    expect(closed[closed.length - 1].completedAt).toBeUndefined();
+  });
+});
+
 describe("a permission request's tool call", () => {
   const request = (toolCall: Record<string, unknown>) => ({ requestId: 1, toolCall, options: [] });
 

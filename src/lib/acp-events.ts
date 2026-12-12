@@ -299,6 +299,36 @@ function toPlan(entries: unknown): PlanEntry[] {
   });
 }
 
+/**
+ * The message id of an OpenCode compaction that has finished. OpenCode reports
+ * compaction as an extension on `session_info_update`, not as an ACP update of
+ * its own: `_meta["opencode/compaction"]` with `status` started then completed.
+ * A slash command ends the turn with no reply, so without this the chat would
+ * say the agent sent nothing.
+ */
+function completedCompactionOf(update: Json): string | undefined {
+  if (update.sessionUpdate !== 'session_info_update') return undefined;
+  const meta = update._meta;
+  if (!isObject(meta)) return undefined;
+  const compaction = meta['opencode/compaction'];
+  if (!isObject(compaction) || compaction.status !== 'completed') return undefined;
+  const messageId = str(compaction.messageId);
+  return messageId && messageId.length <= 200 ? messageId : undefined;
+}
+
+/**
+ * Marks where the agent compacted its context with a row of its own, so the
+ * divider stays where it happened. A replay carries the same message id, so a
+ * compaction is shown once.
+ */
+function withCompactionRow(messages: ChatMessage[], messageId: string, ctx: AcpReducerContext): ChatMessage[] {
+  if (messages.some((message) => message.compaction?.messageId === messageId)) return messages;
+  return [
+    ...messages,
+    { id: ctx.createId('msg'), role: 'agent', content: '', ...messageTime(ctx), isComplete: true, compaction: { messageId } },
+  ];
+}
+
 /** Applies one `session/update` payload. Unknown or malformed updates leave `messages` as is. */
 export function applyAcpUpdate(
   messages: ChatMessage[],
@@ -330,6 +360,10 @@ export function applyAcpUpdate(
       return updateToolCall(messages, update);
     case 'plan':
       return withOpenReply(messages, ctx, (reply) => ({ ...reply, plan: toPlan(update.entries) }));
+    case 'session_info_update': {
+      const messageId = completedCompactionOf(update);
+      return messageId ? withCompactionRow(messages, messageId, ctx) : messages;
+    }
     default:
       return messages;
   }
@@ -551,7 +585,7 @@ export function closeTurn(messages: ChatMessage[], now: number = Date.now(), sto
     const card = isPendingRequest(message.actionCard)
       ? { ...message.actionCard, status: 'rejected' as const }
       : message.actionCard;
-    const isLastReply = index === lastIndex && message.role === 'agent';
+    const isLastReply = index === lastIndex && message.role === 'agent' && !message.compaction;
     if (card === message.actionCard && !isLastReply) return message;
     // The turn's end, once: a turn closed again (Stop, then its turn end) keeps the first time, and a
     // replayed reply, whose times are not known, gets none.

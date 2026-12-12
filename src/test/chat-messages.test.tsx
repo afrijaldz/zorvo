@@ -102,6 +102,21 @@ describe("messages, as drawn", () => {
       "OpenCode may still be working on this in the background. New output will appear here.",
     );
   });
+
+  it("draws a compaction as a quiet divider, with no reply header or actions", () => {
+    const row = renderRow({
+      id: "a-9",
+      role: "agent",
+      content: "",
+      timestamp: HOUR_AGO,
+      isComplete: true,
+      compaction: { messageId: "msg-c" },
+    });
+
+    expect(within(row).getByRole("note")).toHaveTextContent("Context compacted");
+    expect(within(row).queryByText("Claude Code")).toBeNull();
+    expect(within(row).queryByRole("button", { name: "Copy message" })).toBeNull();
+  });
 });
 
 describe("the Reply toolbar, as drawn", () => {

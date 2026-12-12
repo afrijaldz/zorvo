@@ -80,6 +80,20 @@ describe("MAX_HANDOFF_CHARS", () => {
   });
 });
 
+describe("buildForkHandoff and a compaction divider", () => {
+  it("leaves the divider out, so no empty Agent section is written", () => {
+    const withDivider: ChatMessage[] = [
+      messages[0],
+      { id: "msg-c", role: "agent", content: "", timestamp: CREATED_AT - 40_000, isComplete: true, compaction: { messageId: "msg-c" } },
+      messages[1],
+    ];
+
+    const doc = buildForkHandoff(withDivider, "msg-2", meta);
+
+    expect(doc.match(/^### Agent$/gm)).toHaveLength(1);
+  });
+});
+
 describe("buildForkHandoff header", () => {
   it("starts with the handoff heading and lists every meta field", () => {
     const doc = buildForkHandoff(messages, "msg-2", meta);

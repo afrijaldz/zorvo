@@ -466,6 +466,16 @@ function withValidArtifactCard(message: ChatMessage): ChatMessage {
   return card === null ? (rest as ChatMessage) : { ...rest, artifactCard: card };
 }
 
+/** A compaction mark keeps its message id when it is a usable string, else the message goes on without it. */
+function withValidCompaction(message: ChatMessage): ChatMessage {
+  if (!('compaction' in message)) return message;
+  const { compaction, ...rest } = message;
+  const messageId = isObject(compaction) ? compaction.messageId : undefined;
+  return typeof messageId === 'string' && messageId !== '' && messageId.length <= 200
+    ? { ...rest, compaction: { messageId } }
+    : (rest as ChatMessage);
+}
+
 const MAX_REPORTED_WORKERS = 50;
 
 /** A worker report mark keeps its well-formed entries (the first of a repeated handle, at most 50); a mark left with none is dropped. */
@@ -614,9 +624,9 @@ export function normalizeTranscript(raw: unknown): ChatMessage[] {
   return raw.flatMap((entry): ChatMessage[] => {
     if (!isMessage(entry)) return [];
     const raw = withOnlyTools(entry);
-    const message = withValidNextStep(withValidArtifactCard(
+    const message = withValidCompaction(withValidNextStep(withValidArtifactCard(
       withValidSubagentFields(withValidVerification(withValidDelegationReport(withReadableDiffs(withValidEndTime(raw))))),
-    ));
+    )));
     if (!('parts' in message)) return [message];
     const { parts, ...rest } = message;
     const isWellFormed = Array.isArray(parts) && parts.length > 0 && parts.every(isMessagePart);

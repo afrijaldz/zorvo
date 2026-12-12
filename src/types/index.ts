@@ -511,6 +511,8 @@ export interface ChatMessage {
   endedNormally?: true;
   /** Set on a slash-command user message whose turn ended with `end_turn` and no agent output. */
   emptyCommandReply?: true;
+  /** Where the agent compacted its context: Zorvo's own divider row, named by the agent's message id. */
+  compaction?: { messageId: string };
   /** Git tree snapshot captured right before this user message's turn, for optional file restore on rewind. */
   checkpoint?: string;
 }

@@ -4,6 +4,10 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ## [Unreleased]
 
+### Fixed
+
+- **`/compact` in OpenCode now says what happened.** OpenCode reports a finished compaction as an extension on `session_info_update` and ends the command's turn with no reply, so the chat used to answer every `/compact` with "OpenCode may still be working on this in the background". A finished compaction now leaves a quiet "Context compacted" divider where it happened, that divider is kept in the transcript and in a `session/load` replay, and the empty-command note is no longer added.
+
 ## [0.25.3] - 2026-12-06
 
 ### Fixed

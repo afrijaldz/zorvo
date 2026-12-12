@@ -228,7 +228,7 @@ struct Routes {
     prewarming: HashSet<PoolKey>,
     /// Permission request id (as JSON text) -> the app session it was asked for, and when.
     /// A session may only answer its own request, even when it shares a connection.
-    permissions: HashMap<String, (String, Instant)>,
+    permissions: HashMap<String, Vec<(String, Instant)>>,
 }
 
 /// A session already taken off the routes by `AcpManager::detach`: its open
@@ -865,16 +865,26 @@ impl AcpManager {
         // Checked before the connection is looked up, so bad input is refused on its own terms.
         let response = permission_response(option_id, answers)?;
         // A session answers only the requests asked for it, even when the connection is shared.
+        // Request ids are per agent process, so two agents may both use "0": each id keeps every
+        // owner that asked with it, and the answering session takes only its own entry.
         if let Ok(mut routes) = self.routes.lock() {
             let key = request_id.to_string();
-            match routes.permissions.get(&key) {
-                Some((owner, _)) if owner != app_session_id => {
-                    return Err("That request belongs to another session".to_string());
+            let mut refused = false;
+            let mut remove_key = false;
+            if let Some(owners) = routes.permissions.get_mut(&key) {
+                match owners.iter().position(|(owner, _)| owner == app_session_id) {
+                    Some(index) => {
+                        owners.remove(index);
+                        remove_key = owners.is_empty();
+                    }
+                    None => refused = true,
                 }
-                Some(_) => {
-                    routes.permissions.remove(&key);
-                }
-                None => {}
+            }
+            if remove_key {
+                routes.permissions.remove(&key);
+            }
+            if refused {
+                return Err("That request belongs to another session".to_string());
             }
         }
         let (connection, _) = self.connection_for(app_session_id)?;
@@ -1102,9 +1112,10 @@ impl AcpManager {
             .replaying
             .retain(|_, routed| routed != app_session_id);
         // Requests still unanswered never reach the agent: its session is going away.
-        routes
-            .permissions
-            .retain(|_, (owner, _)| owner != app_session_id);
+        routes.permissions.retain(|_, owners| {
+            owners.retain(|(owner, _)| owner != app_session_id);
+            !owners.is_empty()
+        });
         let unused = entry.filter(|entry| {
             !routes
                 .sessions

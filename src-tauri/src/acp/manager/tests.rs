@@ -40,7 +40,9 @@ fn two_sessions_may_share_a_request_id() {
         assert!(answer.is_err());
         assert!(!answer.unwrap_err().contains("another session"));
     }
-    assert!(manager.routes.lock().unwrap().permissions.is_empty());
+    // Neither answer left the process (no connection), so both owners stay for a retry.
+    let left = manager.routes.lock().unwrap().permissions.clone();
+    assert_eq!(left.get(&json!("0").to_string()).map(Vec::len), Some(2));
 }
 
 fn credits_error() -> Value {

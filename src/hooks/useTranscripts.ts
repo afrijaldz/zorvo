@@ -24,6 +24,8 @@ const TRANSCRIPT_MAX_SAVE_INTERVAL_MS = 10_000;
  * the size. Not zero: the write reads the transcript after React has applied the change.
  */
 const TRANSCRIPT_SOON_SAVE_MS = 100;
+/** How many deleted session ids stay guarded against a late update or save. */
+const MAX_REMOVED_TRANSCRIPTS = 500;
 
 /** How long to wait before the next write of a transcript whose last write was `bytes` long. */
 export function transcriptSaveInterval(bytes: number | undefined): number {
@@ -62,6 +64,7 @@ export function useTranscripts(onError: (message: string) => void): TranscriptsH
   const onErrorRef = useLatest(onError);
   const requestedRef = useRef(new Set<string>());
   // Sessions whose transcript was deleted: a late update or a queued save must not bring it back.
+  // Session ids are made once and never reused in a run, so an id here is gone for good.
   const removedRef = useRef(new Set<string>());
   // Sessions whose file is being read: saving now would overwrite their history.
   const loadingRef = useRef(new Set<string>());
@@ -247,6 +250,11 @@ export function useTranscripts(onError: (message: string) => void): TranscriptsH
   const removeTranscript = useCallback(
     (sessionId: string) => {
       removedRef.current.add(sessionId);
+      // Bounded: ids are never reused, and the set should not grow with every deleted session.
+      if (removedRef.current.size > MAX_REMOVED_TRANSCRIPTS) {
+        const oldest = removedRef.current.values().next().value;
+        if (oldest !== undefined) removedRef.current.delete(oldest);
+      }
       clearTimeout(timersRef.current.get(sessionId));
       timersRef.current.delete(sessionId);
       dueRef.current.delete(sessionId);

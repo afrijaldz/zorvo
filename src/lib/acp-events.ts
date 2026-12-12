@@ -438,7 +438,9 @@ function qwenGoalNote(state: unknown, card: unknown): ChatMessage['note'] | unde
           : 'Goal';
   const id = isObject(goal) ? str(goal.goalId) : undefined;
   const revision = isObject(goal) && typeof goal.revision === 'number' ? goal.revision : undefined;
-  return { key: `goal:${id ?? name}:${revision ?? kind ?? ''}`, text: `${word}: ${name}` };
+  // Without an id or revision two different goals would share a key and collapse into one row.
+  if (!id && revision === undefined) return undefined;
+  return { key: `goal:${id ?? ''}:${revision ?? ''}:${kind ?? ''}`, text: `${word}: ${name}` };
 }
 
 /**

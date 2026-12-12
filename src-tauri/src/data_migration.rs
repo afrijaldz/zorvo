@@ -78,6 +78,7 @@ fn merge_state(current: &[u8], legacy: &[u8]) -> Option<Vec<u8>> {
         })
         .cloned()
         .collect();
+    // Sessions are kept oldest first, so the legacy ones go before the new ones.
     sessions.extend(new_sessions);
     merged["sessions"] = Value::Array(sessions);
 

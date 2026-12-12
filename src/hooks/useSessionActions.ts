@@ -67,7 +67,8 @@ export function useSessionActions(deps: SessionActionsDeps): SessionActions {
     if (session?.privateMode) void invoke('private_forget_session', { sessionId }).catch(() => {});
     deps.navigation.remove(sessionId);
     deps.updateState((prev) => removeSessionFrom(prev, sessionId));
-    // Only once the session is durably gone: a failed state write keeps its history.
+    // Only once the session is durably gone: if the state write fails, the session
+    // stays listed with its history rather than becoming an empty chat.
     void deps.saveNow().then(
       () => deps.removeTranscript(sessionId),
       () => undefined,
@@ -90,7 +91,8 @@ export function useSessionActions(deps: SessionActionsDeps): SessionActions {
   const discardSession = (sessionId: string) => {
     deps.navigation.remove(sessionId);
     deps.updateState((prev) => removeSessionFrom(prev, sessionId));
-    // Only once the session is durably gone: a failed state write keeps its history.
+    // Only once the session is durably gone: if the state write fails, the session
+    // stays listed with its history rather than becoming an empty chat.
     void deps.saveNow().then(
       () => deps.removeTranscript(sessionId),
       () => undefined,

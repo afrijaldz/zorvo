@@ -117,6 +117,35 @@ describe("messages, as drawn", () => {
     expect(within(row).queryByText("Claude Code")).toBeNull();
     expect(within(row).queryByRole("button", { name: "Copy message" })).toBeNull();
   });
+
+  it("opens a compaction's summary under its line", () => {
+    const row = renderRow({
+      id: "a-10",
+      role: "agent",
+      content: "",
+      timestamp: HOUR_AGO,
+      isComplete: true,
+      compaction: { messageId: "msg-c", status: "completed", summary: "## Objective\n\nKeep the parser." },
+    });
+
+    expect(within(row).getByRole("note")).toHaveTextContent("Context compacted");
+    expect(within(row).getByText("Summary")).toBeInTheDocument();
+    expect(within(row).getByText("Objective")).toBeInTheDocument();
+  });
+
+  it("draws a note as a quiet line, never a reply", () => {
+    const row = renderRow({
+      id: "a-11",
+      role: "agent",
+      content: "",
+      timestamp: HOUR_AGO,
+      isComplete: true,
+      note: { key: "goal:g", text: "Goal: ship it" },
+    });
+
+    expect(within(row).getByRole("note")).toHaveTextContent("Goal: ship it");
+    expect(within(row).queryByText("Claude Code")).toBeNull();
+  });
 });
 
 describe("the Reply toolbar, as drawn", () => {

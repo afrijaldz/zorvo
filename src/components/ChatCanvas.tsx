@@ -42,7 +42,7 @@ function hasSomethingToShow(msg: ChatMessage): boolean {
   if (msg.role === "user") return true;
   return Boolean(
     msg.content.trim() || msg.thinking || msg.plan?.length || msg.tools?.length || msg.actionCard || msg.elicitation || msg.artifactCard ||
-      msg.compaction || msg.parts?.some((part) => part.kind === "visual"),
+      msg.compaction || msg.note || msg.parts?.some((part) => part.kind === "visual"),
   );
 }
 

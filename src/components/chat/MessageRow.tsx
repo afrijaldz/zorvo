@@ -31,6 +31,7 @@ import type { ArtifactCard } from "../../types";
 import { cardIdOf } from "../../lib/artifacts";
 import { ContinuedFromLine, type ContinuedFromView } from "./ContinuedFromLine";
 import { CompactedLine } from "./CompactedLine";
+import { AgentNoteLine } from "./AgentNoteLine";
 import type { SwitchTarget } from "../../lib/agent-switch";
 import { NextStepBox, type NextStepView } from "./NextStepBox";
 
@@ -161,7 +162,25 @@ export const MessageRow = memo(function MessageRow({
         data-testid={`chat-message-${message.id}`}
         className="focus-ring flex w-full max-w-chat mx-auto"
       >
-        <CompactedLine />
+        <CompactedLine
+          status={message.compaction.status}
+          summary={message.compaction.summary}
+          error={message.compaction.error}
+        />
+      </div>
+    );
+  }
+
+  // A note is Zorvo's own line about the agent, never a reply.
+  if (message.note) {
+    return (
+      <div
+        id={`message-${message.id}`}
+        tabIndex={-1}
+        data-testid={`chat-message-${message.id}`}
+        className="focus-ring flex w-full max-w-chat mx-auto"
+      >
+        <AgentNoteLine text={message.note.text} tone={message.note.tone} />
       </div>
     );
   }

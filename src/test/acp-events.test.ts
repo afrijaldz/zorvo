@@ -763,6 +763,120 @@ describe("OpenCode's compaction", () => {
   });
 });
 
+describe("a compaction update", () => {
+  const update = (status: string, extra: Record<string, unknown> = {}) => ({
+    sessionUpdate: "compaction_update",
+    compactionId: "msg-c",
+    status,
+    ...extra,
+  });
+  const chunk = (text: string) => ({
+    sessionUpdate: "compaction_summary_chunk",
+    compactionId: "msg-c",
+    content: { type: "text", text },
+  });
+
+  it("opens a row while it runs and fills in the streamed summary", () => {
+    const c = ctx();
+    let messages = applyAcpUpdate([], update("in_progress"), c);
+    messages = applyAcpUpdate(messages, chunk("## Obj"), c);
+    messages = applyAcpUpdate(messages, chunk("ective"), c);
+    messages = applyAcpUpdate(messages, update("completed"), c);
+
+    expect(messages).toHaveLength(1);
+    expect(messages[0].compaction).toEqual({ messageId: "msg-c", status: "completed", summary: "## Objective" });
+  });
+
+  it("uses the final summary the agent sends, over the streamed one", () => {
+    const c = ctx();
+    let messages = applyAcpUpdate([], chunk("streamed"), c);
+    messages = applyAcpUpdate(messages, update("completed", { summary: [{ type: "text", text: "final" }] }), c);
+
+    expect(messages[0].compaction?.summary).toBe("final");
+  });
+
+  it("keeps the agent's error when a compaction fails", () => {
+    const [message] = applyAcpUpdate([], update("failed", { error: "Compaction failed" }), ctx());
+
+    expect(message.compaction).toMatchObject({ status: "failed", error: "Compaction failed" });
+  });
+});
+
+describe("the notes an agent sends in _meta", () => {
+  it("shows an OpenCode goal and takes back the empty-command mark", () => {
+    const user: ChatMessage = { id: "u", role: "user", content: "/goal set ship it", timestamp: 1, emptyCommandReply: true };
+    const messages = applyAcpUpdate(
+      [user],
+      {
+        sessionUpdate: "session_info_update",
+        _meta: { "opencode/goal": { id: "g", objective: "ship it", status: "active", rounds: 0, maxRounds: 50, updatedAt: 5 } },
+      },
+      ctx(),
+    );
+
+    expect(messages).toHaveLength(2);
+    expect(messages[0].emptyCommandReply).toBeUndefined();
+    expect(messages[1].note?.text).toBe("Goal: ship it (round 0/50)");
+  });
+
+  it("shows an OpenCode goal that was cleared", () => {
+    const [message] = applyAcpUpdate(
+      [],
+      { sessionUpdate: "session_info_update", _meta: { "opencode/goal": null } },
+      ctx(),
+    );
+
+    expect(message.note?.text).toBe("Goal cleared");
+  });
+
+  it("shows a Qwen goal that arrives as an empty chunk", () => {
+    const [message] = applyAcpUpdate(
+      [],
+      {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "" },
+        _meta: {
+          goalState: {
+            v: 1,
+            goal: { goalId: "g", revision: 2, objective: "ship it", status: "active", turnCount: 1 },
+            activity: "running",
+          },
+          goalStatus: { kind: "set" },
+        },
+      },
+      ctx(),
+    );
+
+    expect(message.note?.text).toBe("Goal: ship it");
+  });
+
+  it("shows a hook that ended the turn", () => {
+    const [message] = applyAcpUpdate(
+      [],
+      {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "" },
+        _meta: { source: "stop_hook_notice", stopReason: "no progress" },
+      },
+      ctx(),
+    );
+
+    expect(message.note?.text).toBe("Turn stopped by a hook: no progress");
+  });
+
+  it("shows one row for a repeated note", () => {
+    const c = ctx();
+    const goal = {
+      sessionUpdate: "session_info_update",
+      _meta: { "opencode/goal": { id: "g", objective: "ship it", status: "active", rounds: 0, maxRounds: 50, updatedAt: 5 } },
+    };
+    const once = applyAcpUpdate([], goal, c);
+    const again = applyAcpUpdate(once, goal, c);
+
+    expect(again).toHaveLength(1);
+  });
+});
+
 describe("a permission request's tool call", () => {
   const request = (toolCall: Record<string, unknown>) => ({ requestId: 1, toolCall, options: [] });
 

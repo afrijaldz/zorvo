@@ -171,7 +171,24 @@ describe("useAcpEngine with a slash command", () => {
 
     expect(engine.messages()).toHaveLength(2);
     expect(engine.messages()[0].emptyCommandReply).toBeUndefined();
-    expect(engine.messages()[1].compaction).toEqual({ messageId: "msg-c" });
+    expect(engine.messages()[1].compaction).toEqual({ messageId: "msg-c", status: "completed" });
+  });
+
+  it("takes back the empty-command note when a goal arrives after the turn ended", async () => {
+    const engine = renderEngine();
+    await engine.start({ text: "/goal set ship it" });
+    await engine.endTurn();
+    expect(engine.messages()[0].emptyCommandReply).toBe(true);
+
+    await engine.emitUpdate({
+      sessionUpdate: "session_info_update",
+      _meta: { "opencode/goal": { id: "g", objective: "ship it", status: "active", rounds: 0, maxRounds: 50, updatedAt: 7 } },
+    });
+    // A turn end flushes the batched update, as the next event would in the app.
+    await engine.endTurn();
+
+    expect(engine.messages()[0].emptyCommandReply).toBeUndefined();
+    expect(engine.messages()[1].note?.text).toBe("Goal: ship it (round 0/50)");
   });
 
   it("still shows the compaction a titled update carries", async () => {
@@ -186,7 +203,7 @@ describe("useAcpEngine with a slash command", () => {
 
     expect(engine.messages()).toHaveLength(2);
     expect(engine.messages()[0].emptyCommandReply).toBeUndefined();
-    expect(engine.messages()[1].compaction).toEqual({ messageId: "msg-c" });
+    expect(engine.messages()[1].compaction).toEqual({ messageId: "msg-c", status: "completed" });
   });
 
   it("does not mark a cancelled, failed, or plain-text empty turn", async () => {

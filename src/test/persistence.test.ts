@@ -613,6 +613,16 @@ describe("a saved compaction", () => {
 
     expect("compaction" in message).toBe(false);
   });
+
+  it("keeps a note and drops one without text", () => {
+    const [kept, dropped] = normalizeTranscript([
+      { ...row, id: "a-n", note: { key: "goal:g", text: "Goal: ship it" } },
+      { ...row, id: "a-d", note: { key: "goal:g" } },
+    ]);
+
+    expect(kept.note).toEqual({ key: "goal:g", text: "Goal: ship it" });
+    expect("note" in dropped).toBe(false);
+  });
 });
 
 describe("a saved turn-end time", () => {

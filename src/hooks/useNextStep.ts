@@ -57,10 +57,10 @@ function withAnswer(messages: ChatMessage[], messageId: string, label: string, a
  */
 export function useNextStep(args: NextStepArgs): NextStepView | null {
   const { session, messages, isBusy, isWaiting, canResume, blockedReason, pullRequest, tasks, send, updateMessages, openUrl, openPreview } = args;
-  // A compaction divider may stand after the turn's reply: the box belongs under the reply, not under it.
+  // A compaction divider or a note may stand after the turn's reply: the box belongs under the reply.
   let last: ChatMessage | undefined;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i].compaction) continue;
+    if (messages[i].compaction || messages[i].note) continue;
     last = messages[i];
     break;
   }

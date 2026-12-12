@@ -6213,7 +6213,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zorvo"
-version = "0.25.3"
+version = "0.25.4"
 dependencies = [
  "ammonia",
  "base64 0.23.1",

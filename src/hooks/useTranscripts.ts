@@ -24,7 +24,12 @@ const TRANSCRIPT_MAX_SAVE_INTERVAL_MS = 10_000;
  * the size. Not zero: the write reads the transcript after React has applied the change.
  */
 const TRANSCRIPT_SOON_SAVE_MS = 100;
-/** How long a deleted session's id stays guarded against its late events and saves. */
+/**
+ * How long a deleted session's id stays guarded against its late events and saves. A save is due
+ * at most `TRANSCRIPT_MAX_SAVE_INTERVAL_MS` (10 s) after the change that scheduled it, and a late
+ * update can only come from an event already in flight, so an hour is far past any write that can
+ * still arrive. The entry exists only to close the window between a delete and those last events.
+ */
 const REMOVED_TRANSCRIPT_TTL_MS = 60 * 60_000;
 
 /** How long to wait before the next write of a transcript whose last write was `bytes` long. */

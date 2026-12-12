@@ -31,6 +31,23 @@ describe("transcriptSaveInterval", () => {
 describe("useTranscripts", () => {
   afterEach(() => vi.restoreAllMocks());
 
+  it("does not recreate a deleted transcript from a late update", async () => {
+    const spy = vi.spyOn(tauriInternals(), "invoke");
+    const { result } = renderHook(() => useTranscripts(vi.fn()));
+
+    act(() => result.current.removeTranscript("s-1"));
+    // A late update for the deleted session must not schedule a save.
+    act(() => result.current.updateMessages("s-1", (prev) => [...prev, live]));
+    await act(async () => {
+      await result.current.flush();
+    });
+
+    const saves = spy.mock.calls.filter(
+      ([cmd, args]) => cmd === "save_transcript" && (args as { sessionId?: string }).sessionId === "s-1",
+    );
+    expect(saves).toHaveLength(0);
+  });
+
   it("never saves over a transcript it could not read", async () => {
     const real = tauriInternals().invoke;
     const spy = vi

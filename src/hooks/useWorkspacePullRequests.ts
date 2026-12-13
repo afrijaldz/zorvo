@@ -76,6 +76,20 @@ export function useWorkspacePullRequests(
     });
   }, []);
 
+  /** Keeps what a folder showed but marks it as not refreshed, so a stale row never reads as current. */
+  const markStale = useCallback((path: string) => {
+    setFolders((current) => {
+      const folder = current.get(path);
+      if (!folder || folder.pullRequests.every((pullRequest) => pullRequest.stale)) return current;
+      const next = new Map(current);
+      next.set(path, {
+        ...folder,
+        pullRequests: folder.pullRequests.map((pullRequest) => ({ ...pullRequest, stale: true })),
+      });
+      return next;
+    });
+  }, []);
+
   const read = useCallback(
     (path: string) => {
       if (inFlight.current.has(path)) return;
@@ -87,14 +101,15 @@ export function useWorkspacePullRequests(
           if (!isMounted.current) return;
           setFolder(path, answer ? { branch: answer.branch, pullRequests: answer.pullRequests } : null);
         } catch {
-          // Quiet: what was shown stays, and the next tick or focus reads it again.
+          // Quiet: what was shown stays, marked as not refreshed, and the next tick or focus reads it again.
           if (!isMounted.current) return;
+          markStale(path);
         } finally {
           inFlight.current.delete(path);
         }
       });
     },
-    [setFolder],
+    [markStale, setFolder],
   );
 
   /** Reads each of `folders` whose last read is older than `age`, or that was never read. */

@@ -80,7 +80,8 @@ describe("usePullRequest after a failure", () => {
     await act(async () => {
       window.dispatchEvent(new Event("focus"));
     });
-    expect(result.current).toEqual(OPEN);
+    // The last pull request stays, marked as not refreshed.
+    expect(result.current).toMatchObject({ ...OPEN, stale: true });
 
     fail = false;
     spy.mockImplementation((cmd) =>
@@ -113,8 +114,8 @@ describe("usePullRequest when reads keep failing", () => {
         window.dispatchEvent(new Event("focus"));
       });
     }
-    // A failed refresh keeps what the last read said, rather than blanking the row.
-    expect(result.current).toEqual(OPEN);
+    // A failed refresh keeps what the last read said, marked as not refreshed rather than blank.
+    expect(result.current).toMatchObject({ ...OPEN, stale: true });
   });
 });
 

@@ -160,9 +160,19 @@ describe("useWorkspacePullRequests", () => {
         window.dispatchEvent(new Event("focus"));
       });
       await settle();
-      // A failed refresh keeps what the last read said, rather than blanking the row.
+      // A failed refresh keeps what the last read said, marked as not refreshed rather than blank.
       expect(result.current.get("/w/a")?.pullRequests[0]?.number, `after failure ${failure}`).toBe(250);
+      expect(result.current.get("/w/a")?.pullRequests[0]?.stale, `after failure ${failure}`).toBe(true);
     }
+
+    isFailing = false;
+    time += FOCUS_REFRESH_MS;
+    vi.setSystemTime(time);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await settle();
+    expect(result.current.get("/w/a")?.pullRequests[0]?.stale).toBeUndefined();
   });
 
   it("reads the live folder immediately when liveRefreshKey changes for the same session, but not on session switch", async () => {

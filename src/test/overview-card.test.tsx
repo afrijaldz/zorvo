@@ -244,6 +244,18 @@ describe("OverviewCard", () => {
     expect(failed.querySelector("span")).not.toHaveClass("motion-safe:animate-pulse");
   });
 
+  it("says a status kept through a failed read is not refreshed", () => {
+    const { card } = show({
+      pullRequests: [
+        { ...pullRequest(369, "Read from before"), stale: true, checks: { passing: 9, failing: 0, pending: 0, skipped: 0 } },
+      ],
+    });
+    const listed = section(card, /^Pull request/);
+
+    expect(within(listed).getByText("· not refreshed")).toBeTruthy();
+    expect(within(listed).getByRole("button", { name: /not refreshed/ })).toBeTruthy();
+  });
+
   it("renders nothing when collapsed instead of a floating pill", () => {
     render(
       <OverviewCard

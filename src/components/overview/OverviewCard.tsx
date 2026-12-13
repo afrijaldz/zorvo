@@ -520,6 +520,7 @@ function PullRequestRow({ pullRequest, onOpenUrl }: { pullRequest: PullRequestSt
           </span>
         </>
       )}
+      {pullRequest.stale && <span className="shrink-0 text-fg-subtle">· not refreshed</span>}
     </span>
   );
   return (

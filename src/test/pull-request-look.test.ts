@@ -70,6 +70,10 @@ describe("what the row says", () => {
     expect(pullRequestLine(pr({ checks: { passing: 8, failing: 1, pending: 0, skipped: 1 } }))).toBe(
       "Open · 1 of 9 checks failing · 1 skipped",
     );
+    // A status kept through a failed read says it is not current.
+    expect(pullRequestLine(pr({ checks: { passing: 9, failing: 0, pending: 0, skipped: 0 }, stale: true }))).toBe(
+      "Open · checks passing · not refreshed",
+    );
     expect(pullRequestLine(pr({ isDraft: true }))).toBe("Draft");
     expect(pullRequestLine(pr({ state: "merged", checks: { passing: 4, failing: 0, pending: 0, skipped: 0 } }))).toBe("Merged");
   });

@@ -13,6 +13,8 @@ export interface PullRequestStatus {
   checks: { passing: number; failing: number; pending: number; skipped: number };
   /** GitHub's `mergeStateStatus` (`CLEAN`, `BLOCKED`, `DIRTY`, …), when gh gave one. */
   mergeState?: string;
+  /** True when the last read failed: this is the last known status, not a current one. */
+  stale?: boolean;
 }
 
 /** How often an open session's pull request is read again while the window shows it. */
@@ -48,8 +50,13 @@ export function usePullRequest(
           setState({ path, pullRequest: pullRequest ?? null });
         })
         .catch(() => {
-          // A background read never interrupts; the last pull request stays, and the next
-          // tick or focus tries again. An answer older than a newer read counts for nothing.
+          // A background read never interrupts: the last pull request stays, marked as not refreshed,
+          // and the next tick or focus tries again. An answer older than a newer read counts for nothing.
+          setState((current) =>
+            current && current.path === path && current.pullRequest && !current.pullRequest.stale
+              ? { path, pullRequest: { ...current.pullRequest, stale: true } }
+              : current,
+          );
         });
     };
     load();

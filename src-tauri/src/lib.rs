@@ -590,6 +590,8 @@ pub fn run() {
             app.manage(start_agent_tools(app.handle(), &data_dir));
             let computer_use_dir = data_dir.clone();
             let (store, migration) = data_migration::open_store(data_dir);
+            // Scratch files a crashed save left behind can be a whole transcript each; no transcript is touched.
+            store.clean_stale_transcripts(std::time::Duration::from_secs(24 * 60 * 60));
             app.manage(store);
             app.manage(browser_commands::BrowserPermissions::default());
             app.manage(Arc::new(browser::history::BrowserHistory::new(

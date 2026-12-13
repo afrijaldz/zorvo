@@ -120,12 +120,13 @@ fn is_word_document(path: &Path) -> bool {
 /// A Word document as HTML through the system converter; one it cannot read stays binary.
 #[cfg(target_os = "macos")]
 fn docx_content(path: &Path, size: u64) -> Result<FileContent, String> {
-    use std::io::Read;
     use std::process::Stdio;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
     /// How long the converter may take on one document.
     const DOCX_TIMEOUT: Duration = Duration::from_secs(10);
+    static NEXT: AtomicU64 = AtomicU64::new(0);
 
     if size > MAX_DOCX_BYTES {
         return Ok(FileContent::TooLarge {
@@ -133,39 +134,32 @@ fn docx_content(path: &Path, size: u64) -> Result<FileContent, String> {
             limit: MAX_DOCX_BYTES,
         });
     }
-    let mut child = crate::spawn::command("textutil")
+    // The converter writes to a scratch file, not a pipe: a child stopped at the deadline cannot
+    // leave a reader blocked on a pipe a grandchild still holds, and the size is known before
+    // anything is read.
+    let scratch = std::env::temp_dir().join(format!(
+        "zorvo-docx-{}-{}.html",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = match std::fs::File::create(&scratch) {
+        Ok(file) => file,
+        Err(e) => return Err(format!("Cannot read the document: {e}")),
+    };
+    let mut child = match crate::spawn::command("textutil")
         .args(["-convert", "html", "-stdout"])
         .arg(path)
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(Stdio::from(written))
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("Cannot read the document: {e}"))?;
-    let Some(mut stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        return Ok(FileContent::Binary { size });
-    };
-
-    // Drain everything, so the converter never blocks on a full pipe, but keep only a byte past
-    // the cap: a small document that expands hugely cannot fill memory.
-    let reader = std::thread::spawn(move || {
-        let mut kept = Vec::new();
-        let mut buffer = [0u8; 8 * 1024];
-        loop {
-            match stdout.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(read) => {
-                    if kept.len() as u64 <= MAX_DOCX_HTML_BYTES {
-                        let room = (MAX_DOCX_HTML_BYTES + 1) - kept.len() as u64;
-                        let keep = (read as u64).min(room) as usize;
-                        kept.extend_from_slice(&buffer[..keep]);
-                    }
-                }
-                Err(_) => break,
-            }
+    {
+        Ok(child) => child,
+        Err(e) => {
+            let _ = std::fs::remove_file(&scratch);
+            return Err(format!("Cannot read the document: {e}"));
         }
-        kept
-    });
+    };
 
     let deadline = Instant::now() + DOCX_TIMEOUT;
     let status = loop {
@@ -174,32 +168,42 @@ fn docx_content(path: &Path, size: u64) -> Result<FileContent, String> {
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                // The reader is not joined: a converter child that inherited the pipe could hold it
-                // open past the kill, and joining would defeat the deadline. It ends on its own.
+                let _ = std::fs::remove_file(&scratch);
                 return Err("The document could not be read in time.".to_string());
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
+                let _ = std::fs::remove_file(&scratch);
                 return Err(format!("Cannot read the document: {e}"));
             }
         }
     };
-    let bytes = reader.join().unwrap_or_default();
-    if !status.success() {
-        return Ok(FileContent::Binary { size });
-    }
-    if bytes.len() as u64 > MAX_DOCX_HTML_BYTES {
-        return Ok(FileContent::TooLarge {
-            size: bytes.len() as u64,
+
+    let produced = std::fs::metadata(&scratch).map(|m| m.len()).unwrap_or(0);
+    let content = if !status.success() {
+        Ok(FileContent::Binary { size })
+    } else if produced > MAX_DOCX_HTML_BYTES {
+        Ok(FileContent::TooLarge {
+            size: produced,
             limit: MAX_DOCX_HTML_BYTES,
-        });
-    }
-    match String::from_utf8(bytes) {
-        Ok(html) => Ok(FileContent::Document { html, size }),
-        Err(_) => Ok(FileContent::Binary { size }),
-    }
+        })
+    } else {
+        match std::fs::read(&scratch) {
+            Ok(bytes) if bytes.len() as u64 > MAX_DOCX_HTML_BYTES => Ok(FileContent::TooLarge {
+                size: bytes.len() as u64,
+                limit: MAX_DOCX_HTML_BYTES,
+            }),
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(html) => Ok(FileContent::Document { html, size }),
+                Err(_) => Ok(FileContent::Binary { size }),
+            },
+            Err(_) => Ok(FileContent::Binary { size }),
+        }
+    };
+    let _ = std::fs::remove_file(&scratch);
+    content
 }
 
 #[cfg(not(target_os = "macos"))]

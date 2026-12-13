@@ -312,6 +312,7 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 
 /// The proxy's TLS config: the OS root store through rustls-platform-verifier and the ring
 /// provider ureq already uses, so the release build keeps one native crypto stack.
+#[allow(deprecated)] // ring offers no post-quantum key exchange; the provider is still the right one here.
 fn tls_config() -> io::Result<rustls::ClientConfig> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     Ok(rustls::ClientConfig::builder_with_provider(provider)

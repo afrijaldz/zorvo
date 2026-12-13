@@ -15,8 +15,8 @@ const answer = (
   number: number,
   {
     state = "open",
-    checks = { passing: 0, failing: 0, pending: 0 },
-  }: { state?: string; checks?: { passing: number; failing: number; pending: number } } = {},
+    checks = { passing: 0, failing: 0, pending: 0, skipped: 0 },
+  }: { state?: string; checks?: { passing: number; failing: number; pending: number; skipped: number } } = {},
 ) => ({
   branch: "main",
   pullRequests: [{ branch: "feat/row", number, title: "Row", url: "u", state, isDraft: false, checks }],
@@ -140,7 +140,7 @@ describe("useWorkspacePullRequests", () => {
     expect(asked).toEqual(["/w/a", "/w/a"]);
   });
 
-  it("keeps the last answer through a failure and drops it after three in a row", async () => {
+  it("keeps the last answer through a failure, however many in a row", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     let time = 1_000_000;
     vi.setSystemTime(time);
@@ -153,15 +153,26 @@ describe("useWorkspacePullRequests", () => {
     await settle();
     isFailing = true;
 
-    for (let failure = 1; failure <= 3; failure++) {
+    for (let failure = 1; failure <= 5; failure++) {
       time += FOCUS_REFRESH_MS;
       vi.setSystemTime(time);
       act(() => {
         window.dispatchEvent(new Event("focus"));
       });
       await settle();
-      expect(result.current.has("/w/a"), `after failure ${failure}`).toBe(failure < 3);
+      // A failed refresh keeps what the last read said, marked as not refreshed rather than blank.
+      expect(result.current.get("/w/a")?.pullRequests[0]?.number, `after failure ${failure}`).toBe(250);
+      expect(result.current.get("/w/a")?.pullRequests[0]?.stale, `after failure ${failure}`).toBe(true);
     }
+
+    isFailing = false;
+    time += FOCUS_REFRESH_MS;
+    vi.setSystemTime(time);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await settle();
+    expect(result.current.get("/w/a")?.pullRequests[0]?.stale).toBeUndefined();
   });
 
   it("reads the live folder immediately when liveRefreshKey changes for the same session, but not on session switch", async () => {
@@ -208,7 +219,7 @@ describe("useWorkspacePullRequests", () => {
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
 
     let pending = 1;
-    const asked = fakeBackend(async () => answer(376, { checks: { passing: pending ? 7 : 8, failing: 0, pending } }));
+    const asked = fakeBackend(async () => answer(376, { checks: { passing: pending ? 7 : 8, failing: 0, pending, skipped: 0 } }));
     const { result } = renderHook(() => useWorkspacePullRequests(["/w/a", "/w/b"], true, [], { liveFolder: "/w/a" }));
     await settle();
     expect(result.current.get("/w/a")?.pullRequests[0].checks.pending).toBe(1);
@@ -263,7 +274,7 @@ describe("useWorkspacePullRequests", () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
 
-    const asked = fakeBackend(async () => answer(372, { state: "merged", checks: { passing: 7, failing: 0, pending: 1 } }));
+    const asked = fakeBackend(async () => answer(372, { state: "merged", checks: { passing: 7, failing: 0, pending: 1, skipped: 0 } }));
     renderHook(() => useWorkspacePullRequests(["/w/a"], true, [], { liveFolder: "/w/a" }));
     await settle();
     expect(asked).toHaveLength(1);

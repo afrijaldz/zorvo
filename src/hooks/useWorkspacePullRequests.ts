@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import type { FolderPullRequests } from '../lib/pull-request-look';
-import { MAX_FAILED_READS, type PullRequestStatus } from './usePullRequest';
+import { type PullRequestStatus } from './usePullRequest';
 
 /** A focus or visibility return reads a folder again once its last read is this old. */
-export const FOCUS_REFRESH_MS = 15_000;
+export const FOCUS_REFRESH_MS = 5_000;
 /** A turn end reads a folder again once its last read is this old: an agent may have pushed or opened one. */
 export const TURN_REFRESH_MS = 5_000;
 /** The folder of the session on screen is read this often while an open PR has running checks. */
 export const PENDING_REFRESH_MS = 10_000;
 /** The folder of the session on screen is read this often while focused and idle. */
-export const LIVE_REFRESH_MS = 30_000;
+export const LIVE_REFRESH_MS = 10_000;
 /** Tolerance for browser timer coalescing so a slightly early interval tick is never skipped. */
 const TIMER_JITTER_MS = 1_000;
 
@@ -43,8 +43,8 @@ function hasPendingChecks(folder: FolderPullRequests | undefined): boolean {
  * Nothing is read while `isEnabled` is false (gh missing or signed out), and the backend runs nothing
  * for a folder without a github.com remote. Reads go one at a time, with `liveFolder` prioritized.
  *
- * A failed read is quiet and keeps what was shown; after `MAX_FAILED_READS` failures in a row the
- * folder's pull requests are dropped, so old checks never stay on screen as if current.
+ * A failed read is quiet and keeps what was shown, so a blip in `gh` (a timeout, a rate limit, a
+ * signed-out minute) does not blank the row; the next tick, focus or turn end tries again.
  */
 export function useWorkspacePullRequests(
   paths: readonly string[],
@@ -55,7 +55,6 @@ export function useWorkspacePullRequests(
   const [folders, setFolders] = useState<ReadonlyMap<string, FolderPullRequests>>(NONE);
   const readAt = useRef(new Map<string, number>());
   const inFlight = useRef(new Set<string>());
-  const failures = useRef(new Map<string, number>());
   const queue = useRef<Promise<void>>(Promise.resolve());
   const isMounted = useRef(true);
   const pathsKey = [...new Set(paths)].sort().join('\n');
@@ -77,6 +76,20 @@ export function useWorkspacePullRequests(
     });
   }, []);
 
+  /** Keeps what a folder showed but marks it as not refreshed, so a stale row never reads as current. */
+  const markStale = useCallback((path: string) => {
+    setFolders((current) => {
+      const folder = current.get(path);
+      if (!folder || folder.pullRequests.every((pullRequest) => pullRequest.stale)) return current;
+      const next = new Map(current);
+      next.set(path, {
+        ...folder,
+        pullRequests: folder.pullRequests.map((pullRequest) => ({ ...pullRequest, stale: true })),
+      });
+      return next;
+    });
+  }, []);
+
   const read = useCallback(
     (path: string) => {
       if (inFlight.current.has(path)) return;
@@ -86,19 +99,17 @@ export function useWorkspacePullRequests(
         try {
           const answer = await invoke<Answer | null>('workspace_pull_requests', { path });
           if (!isMounted.current) return;
-          failures.current.delete(path);
           setFolder(path, answer ? { branch: answer.branch, pullRequests: answer.pullRequests } : null);
         } catch {
+          // Quiet: what was shown stays, marked as not refreshed, and the next tick or focus reads it again.
           if (!isMounted.current) return;
-          const failed = (failures.current.get(path) ?? 0) + 1;
-          failures.current.set(path, failed);
-          if (failed >= MAX_FAILED_READS) setFolder(path, null);
+          markStale(path);
         } finally {
           inFlight.current.delete(path);
         }
       });
     },
-    [setFolder],
+    [markStale, setFolder],
   );
 
   /** Reads each of `folders` whose last read is older than `age`, or that was never read. */

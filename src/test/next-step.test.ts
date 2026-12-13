@@ -5,7 +5,7 @@ import type { ChatMessage, ToolExecution } from '../types';
 /** A turn that changed files: Zorvo may offer every action the facts allow. */
 const CHANGED = { turnChanged: true };
 
-const green = { passing: 9, failing: 0, pending: 0 };
+const green = { passing: 9, failing: 0, pending: 0, skipped: 0 };
 const pr = (over: Partial<NonNullable<NextStepFacts['pr']>> = {}): NonNullable<NextStepFacts['pr']> => ({
   number: 325,
   url: 'https://github.com/o/r/pull/325',
@@ -33,13 +33,13 @@ describe('offeredActions', () => {
   });
 
   it('offers auto-merge, not Merge, while checks still run', () => {
-    const offered = offeredActions({ pr: pr({ checks: { passing: 4, failing: 0, pending: 5 }, mergeState: 'BLOCKED' }) }, CHANGED);
+    const offered = offeredActions({ pr: pr({ checks: { passing: 4, failing: 0, pending: 5, skipped: 0 }, mergeState: 'BLOCKED' }) }, CHANGED);
     expect(offered).toContain('auto_merge');
     expect(offered).not.toContain('merge');
   });
 
   it('offers neither for a blocked PR or a failing check', () => {
-    for (const facts of [{ pr: pr({ mergeState: 'BLOCKED' }) }, { pr: pr({ checks: { passing: 8, failing: 1, pending: 0 } }) }, { pr: pr({ mergeState: 'DIRTY' }) }]) {
+    for (const facts of [{ pr: pr({ mergeState: 'BLOCKED' }) }, { pr: pr({ checks: { passing: 8, failing: 1, pending: 0, skipped: 0 } }) }, { pr: pr({ mergeState: 'DIRTY' }) }]) {
       const offered = offeredActions(facts, CHANGED);
       expect(offered).not.toContain('merge');
       expect(offered).not.toContain('auto_merge');
@@ -66,7 +66,7 @@ describe('offeredActions', () => {
   it('offers no action that sends a message after a turn that changed no file', () => {
     const facts: NextStepFacts = { changes: { files: 57, added: 5934, removed: 0 }, ahead: 2, pr: pr() };
     expect(offeredActions(facts, { turnChanged: false })).toEqual(['open_pr']);
-    expect(offeredActions({ pr: pr({ checks: { passing: 4, failing: 0, pending: 5 }, mergeState: 'BLOCKED' }) }, { turnChanged: false })).toEqual(['open_pr']);
+    expect(offeredActions({ pr: pr({ checks: { passing: 4, failing: 0, pending: 5, skipped: 0 }, mergeState: 'BLOCKED' }) }, { turnChanged: false })).toEqual(['open_pr']);
   });
 
   it("still offers the agent's pick after such a turn, when the facts allow it", () => {

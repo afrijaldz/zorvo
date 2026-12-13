@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
-import { MAX_FAILED_READS, usePullRequest, type PullRequestStatus } from "../hooks/usePullRequest";
+import { usePullRequest, type PullRequestStatus } from "../hooks/usePullRequest";
 
 type TauriInternals = { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
 
@@ -15,7 +15,7 @@ const OPEN: PullRequestStatus = {
   url: "https://github.com/o/r/pull/12",
   state: "open",
   isDraft: false,
-  checks: { passing: 2, failing: 0, pending: 0 },
+  checks: { passing: 2, failing: 0, pending: 0, skipped: 0 },
 };
 
 describe("usePullRequest", () => {
@@ -80,12 +80,13 @@ describe("usePullRequest after a failure", () => {
     await act(async () => {
       window.dispatchEvent(new Event("focus"));
     });
-    expect(result.current).toEqual(OPEN);
+    // The last pull request stays, marked as not refreshed.
+    expect(result.current).toMatchObject({ ...OPEN, stale: true });
 
     fail = false;
     spy.mockImplementation((cmd) =>
       cmd === "session_pull_request"
-        ? Promise.resolve({ ...OPEN, state: "merged", checks: { passing: 3, failing: 0, pending: 0 } })
+        ? Promise.resolve({ ...OPEN, state: "merged", checks: { passing: 3, failing: 0, pending: 0, skipped: 0 } })
         : Promise.resolve(undefined),
     );
     await act(async () => {
@@ -93,14 +94,15 @@ describe("usePullRequest after a failure", () => {
     });
     await waitFor(() => expect(result.current?.state).toBe("merged"));
     expect(result.current?.checks.passing).toBe(3);
+    // A fresh read replaces the status, so the stale mark is gone.
+    expect(result.current?.stale).toBeUndefined();
   });
 });
 
 describe("usePullRequest when reads keep failing", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it("stops showing a pull request it can no longer read, without a notice", async () => {
-    // Signed out of gh, the last checks seen would otherwise stay shown forever.
+  it("keeps the last pull request it read, without a notice", async () => {
     let fail = false;
     vi.spyOn(tauriInternals(), "invoke").mockImplementation((cmd) =>
       cmd === "session_pull_request" ? (fail ? Promise.reject("gh: not logged in") : Promise.resolve(OPEN)) : Promise.resolve(undefined),
@@ -109,18 +111,13 @@ describe("usePullRequest when reads keep failing", () => {
     await waitFor(() => expect(result.current).toEqual(OPEN));
 
     fail = true;
-    for (let i = 1; i < MAX_FAILED_READS; i += 1) {
+    for (let i = 0; i < 5; i += 1) {
       await act(async () => {
         window.dispatchEvent(new Event("focus"));
       });
     }
-    // One slow read, or a few, is a blip: the last pull request stays.
-    expect(result.current).toEqual(OPEN);
-
-    await act(async () => {
-      window.dispatchEvent(new Event("focus"));
-    });
-    expect(result.current).toBeNull();
+    // A failed refresh keeps what the last read said, marked as not refreshed rather than blank.
+    expect(result.current).toMatchObject({ ...OPEN, stale: true });
   });
 });
 

@@ -26,7 +26,7 @@ interface NextStepBoxProps {
   view: NextStepView | null | undefined;
 }
 
-function checksLine(checks: { passing: number; failing: number; pending: number }): string | null {
+function checksLine(checks: { passing: number; failing: number; pending: number; skipped: number }): string | null {
   const total = checks.passing + checks.failing + checks.pending;
   if (total === 0) return null;
   if (checks.failing > 0) return `${checks.failing} ${checks.failing === 1 ? "check" : "checks"} failed`;

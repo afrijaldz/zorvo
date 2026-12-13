@@ -16,7 +16,7 @@ export interface NextStepFacts {
     number: number;
     url: string;
     state: string;
-    checks: { passing: number; failing: number; pending: number };
+    checks: { passing: number; failing: number; pending: number; skipped: number };
     mergeState?: string;
   };
   /** A dev server the agent started. */

@@ -51,7 +51,7 @@ const pullRequest = (number: number, title: string): Overview["pullRequests"][nu
   url: `https://github.com/o/r/pull/${number}`,
   state: "open",
   isDraft: false,
-  checks: { passing: 5, failing: 0, pending: 0 },
+  checks: { passing: 5, failing: 0, pending: 0, skipped: 0 },
 });
 
 const section = (card: HTMLElement, name: string | RegExp) => within(card).getByRole("region", { name });
@@ -227,9 +227,9 @@ describe("OverviewCard", () => {
   it("renders inline semantic checks status on open pull request rows", () => {
     const { card } = show({
       pullRequests: [
-        { ...pullRequest(368, "Fix notifications"), checks: { passing: 8, failing: 1, pending: 0 } },
-        { ...pullRequest(367, "Add folder menu"), checks: { passing: 6, failing: 0, pending: 2 } },
-        { ...pullRequest(366, "Narrow chat column"), checks: { passing: 9, failing: 0, pending: 0 } },
+        { ...pullRequest(368, "Fix notifications"), checks: { passing: 8, failing: 1, pending: 0, skipped: 0 } },
+        { ...pullRequest(367, "Add folder menu"), checks: { passing: 6, failing: 0, pending: 2, skipped: 0 } },
+        { ...pullRequest(366, "Narrow chat column"), checks: { passing: 9, failing: 0, pending: 0, skipped: 0 } },
       ],
     });
     const listed = section(card, /^Pull requests/);
@@ -242,6 +242,18 @@ describe("OverviewCard", () => {
     expect(running.querySelector("span")).toHaveClass("bg-status-attention", "motion-safe:animate-pulse");
     expect(failed.querySelector("span")).toHaveClass("bg-danger");
     expect(failed.querySelector("span")).not.toHaveClass("motion-safe:animate-pulse");
+  });
+
+  it("says a status kept through a failed read is not refreshed", () => {
+    const { card } = show({
+      pullRequests: [
+        { ...pullRequest(369, "Read from before"), stale: true, checks: { passing: 9, failing: 0, pending: 0, skipped: 0 } },
+      ],
+    });
+    const listed = section(card, /^Pull request/);
+
+    expect(within(listed).getByText("· not refreshed")).toBeTruthy();
+    expect(within(listed).getByRole("button", { name: /not refreshed/ })).toBeTruthy();
   });
 
   it("renders nothing when collapsed instead of a floating pill", () => {

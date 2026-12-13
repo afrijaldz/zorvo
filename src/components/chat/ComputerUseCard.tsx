@@ -114,6 +114,7 @@ export function ComputerUseCard({ card, request, agentName, onChoose, disabled =
       return next;
     });
   const hasTicks = ticked.size > 0;
+  const anyTickable = request.apps.some(canTick);
   return (
     <div
       data-testid={`action-card-${card.id}`}
@@ -150,7 +151,7 @@ export function ComputerUseCard({ card, request, agentName, onChoose, disabled =
           <p className="text-ui-sm text-fg-muted">{COMPUTER_USE_CARD_COPY.data(agentName)}</p>
           <div className="flex flex-wrap items-center justify-end gap-2">
             <p id={hintId} role="status" className="mr-auto text-ui-sm text-fg-muted">
-              {hasTicks ? "" : COMPUTER_USE_CARD_COPY.noneTicked}
+              {hasTicks ? "" : anyTickable ? COMPUTER_USE_CARD_COPY.noneTicked : COMPUTER_USE_CARD_COPY.noneUsable}
             </p>
             <Button variant="ghost" tone="secondary" disabled={disabled} onClick={() => onChoose?.(COMPUTER_USE_DENY)}>
               {COMPUTER_USE_CARD_COPY.deny}

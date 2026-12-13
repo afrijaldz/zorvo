@@ -68,7 +68,7 @@ describe("SessionRow", () => {
       url: "https://github.com/o/r/pull/244",
       state: "open",
       isDraft: false,
-      checks: { passing: 3, failing: 2, pending: 0 },
+      checks: { passing: 3, failing: 2, pending: 0, skipped: 0 },
     };
     const pullRequestOf = (target: Session) => (target.id === "s-pr" ? pullRequest : null);
 

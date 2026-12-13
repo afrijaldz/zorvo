@@ -25,6 +25,7 @@ export const COMPUTER_USE_CARD_COPY = {
   denied: 'Denied',
   notAnswered: 'Not answered',
   noneTicked: 'Tick at least one app to allow.',
+  noneUsable: 'None of these apps can be used by an agent. Deny this request.',
   notSetUp: 'Computer use is not set up on this Mac. Finish it in Settings, under Agents.',
 } as const;
 

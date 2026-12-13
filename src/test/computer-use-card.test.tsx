@@ -126,6 +126,16 @@ describe("the computer-use card", () => {
     expect(allow).toHaveAccessibleDescription("Tick at least one app to allow.");
   });
 
+  it("says when none of the apps can be used at all", () => {
+    const event = parseComputerUseRequest({ ...PAYLOAD, apps: [PAYLOAD.apps[3], PAYLOAD.apps[4]] });
+    if (!event) throw new Error("the payload must parse");
+    render(<ActionCard card={computerUseCard(event, "Qwen Code", 1)} agentName="Qwen Code" />);
+
+    const allow = screen.getByRole("button", { name: "Allow for this session" });
+    expect(allow).toBeDisabled();
+    expect(allow).toHaveAccessibleDescription("None of these apps can be used by an agent. Deny this request.");
+  });
+
   it("never counts a key the user could not tick, whatever the answer says", () => {
     const answers = { "app-1": "on", "app-4": "on", "app-5": "on", "app-9": "on" };
     expect(allowedKeys(card(), answers)).toEqual(["app-1"]);

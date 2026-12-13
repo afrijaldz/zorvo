@@ -66,7 +66,7 @@ describe("NextStepBox", () => {
   });
 
   it("disables the message buttons when Send is blocked, and says why", () => {
-    const pr = { number: 325, url: "https://github.com/o/r/pull/325", state: "open", checks: { passing: 4, failing: 0, pending: 5 } };
+    const pr = { number: 325, url: "https://github.com/o/r/pull/325", state: "open", checks: { passing: 4, failing: 0, pending: 5, skipped: 0 } };
     const { view } = active({ facts: { ...FACTS, pr }, blockedReason: "Sign in to Claude Code to send." });
     render(<NextStepBox step={STEP} agentName="Claude Code" view={view} />);
     expect((screen.getByRole("button", { name: "Commit" }) as HTMLButtonElement).disabled).toBe(true);
@@ -94,7 +94,7 @@ describe("NextStepBox", () => {
   });
 
   it("names the checks of a pull request", () => {
-    const pr = { number: 326, url: "u", state: "open", checks: { passing: 4, failing: 0, pending: 5 } };
+    const pr = { number: 326, url: "u", state: "open", checks: { passing: 4, failing: 0, pending: 5, skipped: 0 } };
     const { view } = active({ facts: { pr } });
     render(<NextStepBox agentName="Claude Code" view={view} />);
     expect(screen.getByText("PR #326 · Open")).toBeTruthy();

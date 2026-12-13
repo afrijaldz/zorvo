@@ -19,6 +19,16 @@ const TRANSCRIPT_SAVE_INTERVAL_MS = 1000;
 const TRANSCRIPT_WRITE_BYTES_PER_SECOND = 128 * 1024;
 /** The longest wait, so a crash loses at most this much of a long session's stream. */
 const TRANSCRIPT_MAX_SAVE_INTERVAL_MS = 10_000;
+
+/** What to say when a transcript write fails: a full disk gets what to do, anything else the reason. */
+export function transcriptSaveFailure(error: unknown): string {
+  const reason = errorMessage(error);
+  if (/no space left on device|no storage space|not enough space|os error 28/i.test(reason)) {
+    return 'Zorvo could not save this conversation: your disk is full. Free up space, then send another message to try again.';
+  }
+  return `Failed to save the conversation: ${reason}`;
+}
+
 /**
  * How soon `saveSoon` writes: a turn that ended or a question to the user is kept at once, whatever
  * the size. Not zero: the write reads the transcript after React has applied the change.
@@ -101,6 +111,9 @@ export function useTranscripts(onError: (message: string) => void): TranscriptsH
   const writeCountRef = useRef(new Map<string, number>());
   // The size of each session's last write, in bytes, which spaces out its next one.
   const writtenSizeRef = useRef(new Map<string, number>());
+  // The last failed-save message reported for each session: the same message is not repeated, but a
+  // different failure (a full disk, then a permission error) is said at once.
+  const reportedRef = useRef(new Map<string, string>());
 
   /** Writes the transcript now (never an unreadable one) and rejects when the write fails. */
   const write = useCallback(
@@ -115,8 +128,12 @@ export function useTranscripts(onError: (message: string) => void): TranscriptsH
       const settle = (written: boolean) => {
         writesRef.current.delete(writing);
         if (writeCountRef.current.get(sessionId) !== count) return;
-        if (written) unwrittenRef.current.delete(sessionId);
-        else unwrittenRef.current.add(sessionId);
+        if (written) {
+          unwrittenRef.current.delete(sessionId);
+          reportedRef.current.delete(sessionId);
+        } else {
+          unwrittenRef.current.add(sessionId);
+        }
       };
       writing.then(() => settle(true), () => settle(false));
       return writing;
@@ -132,7 +149,10 @@ export function useTranscripts(onError: (message: string) => void): TranscriptsH
         return;
       }
       write(sessionId).catch((error) => {
-        onErrorRef.current(`Failed to save the conversation: ${String(error)}`);
+        const message = transcriptSaveFailure(error);
+        if (reportedRef.current.get(sessionId) === message) return;
+        reportedRef.current.set(sessionId, message);
+        onErrorRef.current(message);
       });
     },
     // scheduleSaveRef is a ref declared below (save and scheduleSave call each other): stable, and not readable here.
@@ -214,7 +234,7 @@ export function useTranscripts(onError: (message: string) => void): TranscriptsH
   useEffect(() => {
     const onPageHide = () => {
       flush().catch((error) => {
-        onErrorRef.current(`Failed to save the conversation: ${errorMessage(error)}`);
+        onErrorRef.current(transcriptSaveFailure(error));
       });
     };
     window.addEventListener('pagehide', onPageHide);

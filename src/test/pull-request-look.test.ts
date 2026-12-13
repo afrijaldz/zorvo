@@ -25,7 +25,7 @@ function pr(overrides: Partial<PullRequestStatus> = {}): PullRequestStatus {
     url: "https://github.com/o/r/pull/250",
     state: "open",
     isDraft: false,
-    checks: { passing: 0, failing: 0, pending: 0 },
+    checks: { passing: 0, failing: 0, pending: 0, skipped: 0 },
     ...overrides,
   };
 }
@@ -34,8 +34,8 @@ describe("pullRequestLook", () => {
   it("reads each state as the artboard draws it", () => {
     expect(pullRequestLook(pr())).toBe("open");
     expect(pullRequestLook(pr({ isDraft: true }))).toBe("draft");
-    expect(pullRequestLook(pr({ checks: { passing: 3, failing: 2, pending: 0 } }))).toBe("failing");
-    expect(pullRequestLook(pr({ state: "merged", checks: { passing: 0, failing: 1, pending: 0 } }))).toBe("merged");
+    expect(pullRequestLook(pr({ checks: { passing: 3, failing: 2, pending: 0, skipped: 0 } }))).toBe("failing");
+    expect(pullRequestLook(pr({ state: "merged", checks: { passing: 0, failing: 1, pending: 0, skipped: 0 } }))).toBe("merged");
     expect(pullRequestLook(pr({ state: "closed", isDraft: true }))).toBe("closed");
   });
 
@@ -53,36 +53,52 @@ describe("pullRequestLook", () => {
 describe("what the row says", () => {
   it("names the number and the state for a screen reader", () => {
     expect(pullRequestLabel(pr())).toBe("Pull request 250, open");
-    expect(pullRequestLabel(pr({ number: 244, checks: { passing: 3, failing: 2, pending: 0 } }))).toBe(
+    expect(pullRequestLabel(pr({ number: 244, checks: { passing: 3, failing: 2, pending: 0, skipped: 0 } }))).toBe(
       "Pull request 244, open, checks failing",
     );
     expect(pullRequestLabel(pr({ state: "merged" }))).toBe("Pull request 250, merged");
   });
 
   it("puts the state and the checks in one line", () => {
-    expect(pullRequestLine(pr({ checks: { passing: 3, failing: 2, pending: 0 } }))).toBe("Open · 2 of 5 checks failing");
-    expect(pullRequestLine(pr({ checks: { passing: 1, failing: 0, pending: 2 } }))).toBe("Open · 2 of 3 checks running");
-    expect(pullRequestLine(pr({ checks: { passing: 4, failing: 0, pending: 0 } }))).toBe("Open · checks passing");
+    expect(pullRequestLine(pr({ checks: { passing: 3, failing: 2, pending: 0, skipped: 0 } }))).toBe("Open · 2 of 5 checks failing");
+    expect(pullRequestLine(pr({ checks: { passing: 1, failing: 0, pending: 2, skipped: 0 } }))).toBe("Open · 2 of 3 checks running");
+    expect(pullRequestLine(pr({ checks: { passing: 4, failing: 0, pending: 0, skipped: 0 } }))).toBe("Open · checks passing");
+    // A check that did not run is said apart, as GitHub lists it, and is not counted as passed.
+    expect(pullRequestLine(pr({ checks: { passing: 9, failing: 0, pending: 0, skipped: 1 } }))).toBe(
+      "Open · checks passing · 1 skipped",
+    );
+    expect(pullRequestLine(pr({ checks: { passing: 8, failing: 1, pending: 0, skipped: 1 } }))).toBe(
+      "Open · 1 of 9 checks failing · 1 skipped",
+    );
+    // A status kept through a failed read says it is not current.
+    expect(pullRequestLine(pr({ checks: { passing: 9, failing: 0, pending: 0, skipped: 0 }, stale: true }))).toBe(
+      "Open · checks passing · not refreshed",
+    );
     expect(pullRequestLine(pr({ isDraft: true }))).toBe("Draft");
-    expect(pullRequestLine(pr({ state: "merged", checks: { passing: 4, failing: 0, pending: 0 } }))).toBe("Merged");
+    expect(pullRequestLine(pr({ state: "merged", checks: { passing: 4, failing: 0, pending: 0, skipped: 0 } }))).toBe("Merged");
   });
 
   it("summarizes open PR checks with a semantic tone and compact counts", () => {
     expect(pullRequestStateWord(pr({ isDraft: true }))).toBe("Draft");
     expect(pullRequestStateWord(pr())).toBe("Open");
-    expect(pullRequestChecksSummary(pr({ checks: { passing: 8, failing: 1, pending: 0 } }))).toEqual({
+    expect(pullRequestChecksSummary(pr({ checks: { passing: 8, failing: 1, pending: 0, skipped: 0 } }))).toEqual({
       tone: "failing",
       label: "1/9 failed",
     });
-    expect(pullRequestChecksSummary(pr({ checks: { passing: 6, failing: 0, pending: 2 } }))).toEqual({
+    expect(pullRequestChecksSummary(pr({ checks: { passing: 6, failing: 0, pending: 2, skipped: 0 } }))).toEqual({
       tone: "running",
       label: "2/8 running",
     });
-    expect(pullRequestChecksSummary(pr({ checks: { passing: 9, failing: 0, pending: 0 } }))).toEqual({
+    expect(pullRequestChecksSummary(pr({ checks: { passing: 9, failing: 0, pending: 0, skipped: 0 } }))).toEqual({
       tone: "passing",
       label: "9/9 passed",
     });
-    expect(pullRequestChecksSummary(pr({ state: "merged", checks: { passing: 9, failing: 0, pending: 0 } }))).toBeNull();
+    // A skipped check is not counted in the total, so the row matches GitHub's "9 passed".
+    expect(pullRequestChecksSummary(pr({ checks: { passing: 9, failing: 0, pending: 0, skipped: 1 } }))).toEqual({
+      tone: "passing",
+      label: "9/9 passed",
+    });
+    expect(pullRequestChecksSummary(pr({ state: "merged", checks: { passing: 9, failing: 0, pending: 0, skipped: 0 } }))).toBeNull();
     expect(pullRequestChecksSummary(pr())).toBeNull();
   });
 });

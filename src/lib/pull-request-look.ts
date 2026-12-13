@@ -63,12 +63,16 @@ export function pullRequestChecksSummary(pullRequest: PullRequestStatus): PullRe
 export function pullRequestLine(pullRequest: PullRequestStatus): string {
   const look = pullRequestLook(pullRequest);
   const state = pullRequestStateWord(pullRequest);
-  const { passing, failing, pending } = pullRequest.checks;
+  const { passing, failing, pending, skipped } = pullRequest.checks;
   const total = passing + failing + pending;
-  if (total === 0 || look === 'merged' || look === 'closed') return state;
-  if (failing > 0) return `${state} · ${failing} of ${total} checks failing`;
-  if (pending > 0) return `${state} · ${pending} of ${total} checks running`;
-  return `${state} · checks passing`;
+  // A status kept through a failed read says so, so it never reads as the current one.
+  const stale = pullRequest.stale ? ' · not refreshed' : '';
+  if (total === 0 || look === 'merged' || look === 'closed') return `${state}${stale}`;
+  // GitHub lists a check that did not run apart from the rest; say so without counting it as passed.
+  const apart = skipped > 0 ? ` · ${skipped} skipped` : '';
+  if (failing > 0) return `${state} · ${failing} of ${total} checks failing${apart}${stale}`;
+  if (pending > 0) return `${state} · ${pending} of ${total} checks running${apart}${stale}`;
+  return `${state} · checks passing${apart}${stale}`;
 }
 
 /** What the sidebar knows about one folder: its checked-out branch and its newest pull requests. */

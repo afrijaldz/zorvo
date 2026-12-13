@@ -41,6 +41,19 @@ describe("Composer attachments", () => {
     expect(screen.queryByRole("img", { name: "shot.png" })).toBeNull();
   });
 
+  it("keeps a file chip plain until the message is sent", async () => {
+    const onAttach = vi.fn().mockResolvedValue(["/Users/me/notes.md"]);
+    render(<ComposerDock onSendMessage={vi.fn()} onAttach={onAttach} attachAsFiles />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Add attachment" }));
+    });
+
+    expect(await screen.findByText("notes.md")).toBeTruthy();
+    // The file is not in the session's transcript yet, so the viewer does not offer it.
+    expect(screen.queryByRole("button", { name: "Open notes.md" })).toBeNull();
+  });
+
   it("can send attachments without text", async () => {
     const onSendMessage = vi.fn();
     const ref = createRef<ComposerHandle>();

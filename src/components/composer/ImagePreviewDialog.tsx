@@ -25,6 +25,8 @@ export function ImagePreviewDialog({ path, bytes, onClose }: ImagePreviewDialogP
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  // Whether the press that may end as a click began on the overlay, not inside the dialog.
+  const pressedOnOverlay = useRef(false);
   const preview = useAttachmentPreview(path);
   const [size, setSize] = useState<{ width: number; height: number } | null>(null);
   const name = fileNameOf(path);
@@ -46,7 +48,16 @@ export function ImagePreviewDialog({ path, bytes, onClose }: ImagePreviewDialogP
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-overlay px-4"
-      onClick={onClose}
+      // A selection that starts in the dialog and ends here still fires a click on this overlay: only
+      // a press that began on it closes the preview.
+      onMouseDown={(event) => {
+        pressedOnOverlay.current = event.target === event.currentTarget;
+      }}
+      onClick={(event) => {
+        const startedHere = pressedOnOverlay.current;
+        pressedOnOverlay.current = false;
+        if (startedHere && event.target === event.currentTarget) onClose();
+      }}
     >
       <div
         ref={dialogRef}

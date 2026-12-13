@@ -4,6 +4,7 @@ pub mod app_update;
 pub mod appearance;
 pub mod artifacts;
 pub mod attachment_paths;
+pub mod attachment_view;
 pub mod attachments;
 pub mod background_processes;
 pub mod branch_state;
@@ -589,6 +590,8 @@ pub fn run() {
             app.manage(start_agent_tools(app.handle(), &data_dir));
             let computer_use_dir = data_dir.clone();
             let (store, migration) = data_migration::open_store(data_dir);
+            // Scratch files a crashed save left behind can be a whole transcript each; no transcript is touched.
+            store.clean_stale_transcripts(std::time::Duration::from_secs(24 * 60 * 60));
             app.manage(store);
             app.manage(browser_commands::BrowserPermissions::default());
             app.manage(Arc::new(browser::history::BrowserHistory::new(
@@ -812,6 +815,8 @@ pub fn run() {
             file_preview::read_workspace_preview,
             files::remember_workspace,
             attachments::attachment_preview,
+            attachment_view::read_attachment_file,
+            attachment_view::read_attachment_preview,
             pasted_images::save_pasted_image,
             workspace_files::workspace_files,
             git_info::workspace_details,

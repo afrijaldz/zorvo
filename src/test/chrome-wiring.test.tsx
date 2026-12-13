@@ -346,7 +346,7 @@ describe("Window chrome wiring", () => {
             url: "https://github.com/o/r/pull/7",
             state: "open",
             isDraft: false,
-            checks: { passing: 3, failing: 0, pending: 0 },
+            checks: { passing: 3, failing: 0, pending: 0, skipped: 0 },
           })
         : fakeTauriInvoke(cmd, args)
     );

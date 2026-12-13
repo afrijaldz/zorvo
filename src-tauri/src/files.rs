@@ -55,17 +55,22 @@ pub enum FileContent {
 /// pipe or a socket is refused from its metadata, since opening a pipe with no writer would block.
 pub fn read_view_file(root: &str, relative: &str) -> Result<FileContent, String> {
     let (_, target) = resolve_inside_root(root, relative)?;
-    let metadata =
-        std::fs::metadata(&target).map_err(|e| format!("Cannot read {relative:?}: {e}"))?;
+    view_content(&target, relative)
+}
+
+/// How the viewer shows `target`, a regular file, with `label` naming it in any error: its kind
+/// from the first bytes, and the cap that kind is read under.
+pub fn view_content(target: &Path, label: &str) -> Result<FileContent, String> {
+    let metadata = std::fs::metadata(target).map_err(|e| format!("Cannot read {label:?}: {e}"))?;
     if !metadata.is_file() {
-        return Err(format!("{relative:?} is not a file"));
+        return Err(format!("{label:?} is not a file"));
     }
     let size = metadata.len();
-    if let Some(mime) = crate::media::video_type(&target) {
+    if let Some(mime) = crate::media::video_type(target) {
         return Ok(FileContent::Video { mime, size });
     }
     // Only the first bytes: a large screenshot or PDF is told apart without being read.
-    if let Some(mime) = crate::file_preview::viewable_type(&target)? {
+    if let Some(mime) = crate::file_preview::viewable_type(target)? {
         return Ok(if size > MAX_PREVIEW_BYTES {
             FileContent::PreviewTooLarge {
                 mime,
@@ -82,7 +87,7 @@ pub fn read_view_file(root: &str, relative: &str) -> Result<FileContent, String>
             limit: MAX_VIEW_BYTES,
         });
     }
-    let bytes = std::fs::read(&target).map_err(|e| format!("Cannot read {relative:?}: {e}"))?;
+    let bytes = std::fs::read(target).map_err(|e| format!("Cannot read {label:?}: {e}"))?;
     let size = bytes.len() as u64;
     if bytes[..bytes.len().min(BINARY_SNIFF_BYTES)].contains(&0) {
         return Ok(FileContent::Binary { size });

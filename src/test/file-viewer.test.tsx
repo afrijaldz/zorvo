@@ -49,6 +49,45 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("FileViewer — Markdown preview", () => {
+  it("opens a Markdown file as its page, and switches to raw and back", async () => {
+    fileResult = () => Promise.resolve({ kind: "text", text: "# Agents\n\nSome **bold** text.\n", size: 30 });
+    await renderViewer({ relativePath: "docs/AGENTS.md" });
+
+    const view = screen.getByRole("group", { name: "File view" });
+    expect(within(view).getByRole("button", { name: "Preview" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("heading", { level: 1, name: "Agents" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Contents of AGENTS.md" })).toBeNull();
+
+    fireEvent.click(within(view).getByRole("button", { name: "Raw" }));
+    expect(screen.getByRole("region", { name: "Contents of AGENTS.md" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Raw" })).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    expect(screen.getByRole("heading", { level: 1, name: "Agents" })).toBeInTheDocument();
+  });
+
+  it("keeps any other file raw, with no preview switch", async () => {
+    await renderViewer();
+
+    expect(screen.queryByRole("group", { name: "File view" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Contents of a.ts" })).toBeInTheDocument();
+  });
+
+  it("starts in preview again when another Markdown file opens", async () => {
+    fileResult = () => Promise.resolve({ kind: "text", text: "# One\n", size: 5 });
+    const { rerender, props } = await renderViewer({ relativePath: "one.md" });
+    fireEvent.click(screen.getByRole("button", { name: "Raw" }));
+    expect(screen.getByRole("region", { name: "Contents of one.md" })).toBeInTheDocument();
+
+    await act(async () => {
+      rerender(<FileViewer {...props} relativePath="two.md" />);
+    });
+    expect(await screen.findByRole("heading", { level: 1, name: "One" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Preview" })).toHaveAttribute("aria-pressed", "true");
+  });
+});
+
 describe("FileViewer — header", () => {
   it("goes back to the tree from its Files button", async () => {
     const { props } = await renderViewer();

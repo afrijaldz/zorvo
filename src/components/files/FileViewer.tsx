@@ -3,6 +3,8 @@ import { POPOVER_PANEL_STYLE } from "../ui/Popover";
 import { Check, ChevronLeft, Copy, ExternalLink, Plus } from "lucide-react";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
+import { SEGMENTED_TRACK, segmentedItem } from "../ui/segmented-style";
+import { MarkdownRenderer } from "../MarkdownRenderer";
 import { useFileContent } from "../../hooks/useFileContent";
 import { useLatest } from "../../hooks/useLatest";
 import { useChangedLines } from "../../hooks/useChangedLines";
@@ -45,6 +47,9 @@ const MARKER_COLOR: Record<FileMarker, string> = {
 };
 
 const NO_CHANGES: ReadonlyMap<number, LineChange> = new Map();
+
+/** A file the viewer can show as a rendered page, not only as source. */
+const isMarkdownPath = (path: string) => /\.(md|markdown)$/i.test(path);
 
 /** How long "Path copied" stays after Copy path. */
 const COPIED_MS = 2000;
@@ -203,6 +208,11 @@ export function FileViewer({
   const lines = useMemo(() => (text === null ? [] : splitLines(text)), [text]);
   // Once per text: a re-render (a tick of the copied label, the checkbox) never re-scans the file.
   const tokens = useMemo(() => tokenizeLines(lines, language.fence), [lines, language.fence]);
+  // A Markdown file opens as its page; Raw keeps the numbered source, its line marks and selection a click away.
+  const canPreview = text !== null && isMarkdownPath(relativePath);
+  const [view, setView] = useState<"preview" | "raw">("preview");
+  useEffect(() => setView("preview"), [relativePath]);
+  const isPreview = canPreview && view === "preview";
 
   useEffect(() => {
     if (!isCopied) return;
@@ -285,7 +295,7 @@ export function FileViewer({
           <span className="min-w-0 flex-1 truncate">
             {language.name} · {lines.length} {lines.length === 1 ? "line" : "lines"} · Read only
           </span>
-          {marker && (
+          {marker && !isPreview && (
             <label className="flex shrink-0 items-center gap-1.5 text-fg-secondary">
               <input
                 type="checkbox"
@@ -295,6 +305,26 @@ export function FileViewer({
               />
               Mark changed lines
             </label>
+          )}
+          {canPreview && (
+            <div role="group" aria-label="File view" className={`${SEGMENTED_TRACK} shrink-0`}>
+              <button
+                type="button"
+                aria-pressed={view === "preview"}
+                onClick={() => setView("preview")}
+                className={segmentedItem(view === "preview", "px-2")}
+              >
+                Preview
+              </button>
+              <button
+                type="button"
+                aria-pressed={view === "raw"}
+                onClick={() => setView("raw")}
+                className={segmentedItem(view === "raw", "px-2")}
+              >
+                Raw
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -307,15 +337,21 @@ export function FileViewer({
       {read.status === "failed" && <Unshown failure={read.message} />}
       {read.status === "ready" &&
         (text !== null ? (
-          <FileLines
-            name={name}
-            lines={lines}
-            tokens={tokens}
-            changes={isMarking ? changes : NO_CHANGES}
-            bodyRef={bodyRef}
-            selected={canInsertText ? range : null}
-            overlay={addLines}
-          />
+          isPreview ? (
+            <div className="min-h-0 flex-1 overflow-auto bg-ground px-5 py-4 select-text">
+              <MarkdownRenderer content={text} />
+            </div>
+          ) : (
+            <FileLines
+              name={name}
+              lines={lines}
+              tokens={tokens}
+              changes={isMarking ? changes : NO_CHANGES}
+              bodyRef={bodyRef}
+              selected={canInsertText ? range : null}
+              overlay={addLines}
+            />
+          )
         ) : read.content.kind === "video" ? (
           <FileVideo rootPath={rootPath} relativePath={relativePath} size={read.content.size} version={version} />
         ) : read.content.kind === "preview" ? (

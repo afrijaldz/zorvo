@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { act, renderHook } from "@testing-library/react";
-import { transcriptSaveInterval, useTranscripts } from "../hooks/useTranscripts";
+import { transcriptSaveFailure, transcriptSaveInterval, useTranscripts } from "../hooks/useTranscripts";
 import type { FakeTauriStore } from "./setup";
 import type { ChatMessage } from "../types";
 
@@ -25,6 +25,15 @@ describe("transcriptSaveInterval", () => {
     expect(transcriptSaveInterval(1024 * 1024)).toBe(8000);
     expect(transcriptSaveInterval(7_749_636)).toBe(10_000);
     expect(transcriptSaveInterval(Number.NaN)).toBe(1000);
+  });
+});
+
+describe("transcriptSaveFailure", () => {
+  it("says what to do when the disk is full, and keeps the reason otherwise", () => {
+    expect(transcriptSaveFailure('Failed to write /Users/me/x.tmp: No space left on device (os error 28)')).toBe(
+      "Zorvo could not save this conversation: your disk is full. Free up space, then send another message to try again.",
+    );
+    expect(transcriptSaveFailure("permission denied")).toBe("Failed to save the conversation: permission denied");
   });
 });
 
@@ -342,6 +351,49 @@ describe("useTranscripts flush", () => {
     expect(saves).toHaveLength(2);
     saves[1].resolve();
     await expect(flushing).resolves.toBeUndefined();
+  });
+
+  it("says a failed save once, and again only after a save works", async () => {
+    vi.useFakeTimers();
+    const saves = controlSaves();
+    const onError = vi.fn();
+    const { result } = renderHook(() => useTranscripts(onError));
+    const add = (message: ChatMessage) =>
+      act(() => result.current.updateMessages("s-1", (prev) => [...prev, message]));
+
+    add(live);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    saves[0].reject("No space left on device (os error 28)");
+    await stateOf(Promise.resolve());
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith(expect.stringContaining("your disk is full"));
+
+    // A second failure in a row does not toast again.
+    add({ id: "m-2", role: "user", content: "again", timestamp: 3 });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    saves[1].reject("No space left on device (os error 28)");
+    await stateOf(Promise.resolve());
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    // Once a save works, the next failure is said again.
+    add({ id: "m-3", role: "user", content: "saved", timestamp: 4 });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    saves[2].resolve();
+    await stateOf(Promise.resolve());
+
+    add({ id: "m-4", role: "user", content: "full again", timestamp: 5 });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    saves[3].reject("No space left on device (os error 28)");
+    await stateOf(Promise.resolve());
+    expect(onError).toHaveBeenCalledTimes(2);
   });
 
   it("keeps a failed write marked when an older write of the same transcript ends later", async () => {

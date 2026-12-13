@@ -11,7 +11,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -1042,6 +1042,30 @@ impl AppStore {
         Ok(json.len())
     }
 
+    /// Removes scratch files (`*.json.tmp`) a crashed save left in the transcripts folder. A failed
+    /// write removes its own scratch file, so one this old is from a run that ended mid-write; the
+    /// transcripts themselves are never touched.
+    pub fn clean_stale_transcripts(&self, older_than: Duration) {
+        let Ok(entries) = fs::read_dir(self.transcripts_dir()) else {
+            return;
+        };
+        let Some(cutoff) = SystemTime::now().checked_sub(older_than) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|extension| extension.to_str()) != Some("tmp") {
+                continue;
+            }
+            let is_old = fs::metadata(&path)
+                .and_then(|metadata| metadata.modified())
+                .is_ok_and(|modified| modified < cutoff);
+            if is_old {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+
     /// Deletes a session's transcript. A file that is already gone is success.
     pub fn delete_transcript(&self, session_id: &str) -> Result<(), String> {
         validate_session_id(session_id)?;
@@ -1286,6 +1310,28 @@ mod tests {
             store.attachment_paths("s-1").expect("read again"),
             vec!["/w/b.pdf".to_string()]
         );
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn sweeps_scratch_files_a_crashed_save_left_behind() {
+        let root = std::env::temp_dir().join(format!(
+            "zorvo-store-scratch-{}-{}",
+            std::process::id(),
+            unix_millis_now()
+        ));
+        let store = AppStore::new(root.clone());
+        let dir = root.join("transcripts");
+        fs::create_dir_all(&dir).expect("transcripts folder");
+        fs::write(dir.join("s-1.json"), "[]").expect("transcript");
+        fs::write(dir.join("s-1.123.0.json.tmp"), "[]").expect("scratch");
+        fs::write(dir.join("notes.txt"), "keep").expect("other file");
+
+        store.clean_stale_transcripts(Duration::ZERO);
+
+        assert!(dir.join("s-1.json").exists());
+        assert!(dir.join("notes.txt").exists());
+        assert!(!dir.join("s-1.123.0.json.tmp").exists());
         fs::remove_dir_all(root).ok();
     }
 

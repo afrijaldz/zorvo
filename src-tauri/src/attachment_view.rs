@@ -3,56 +3,103 @@
 //! An attachment reaches the composer from Finder drag and drop, the file picker, or a workspace
 //! file, so it often lies outside every workspace: the Files panel's rules
 //! (`files::resolve_inside_root`, `files::ensure_known_workspace`) would refuse exactly the file
-//! the user wants to look at. What these commands allow is bounded by the contents instead: a
-//! regular file, an image or a PDF told apart by its magic bytes under the preview cap, or UTF-8
-//! text without a NUL near its start under the text cap. The webview still never loads the file
-//! itself: what it can show comes back over IPC, never as an absolute path it chose to serve.
+//! the user wants to look at. These commands read only a path the session's saved transcript lists
+//! as one of its attachments, so the webview can never name a file the user did not send. What a
+//! file may show is still bounded by its contents: a regular file, an image or a PDF told apart by
+//! its magic bytes under the preview cap, or UTF-8 text without a NUL near its start under the text
+//! cap. The webview never loads the file itself: what it can show comes back over IPC.
+//!
+//! A refusal never repeats the path, as with every other path the UI sends.
 
 use std::path::Path;
 
+use serde_json::Value;
 use tauri::ipc::Response;
+use tauri::State;
 
 use crate::files::{view_content, FileContent};
+use crate::store::AppStore;
+
+/// Said when the path is not one of the session's attachments, or its transcript cannot be read.
+const NOT_ATTACHED: &str = "That file is not attached to this session.";
+/// Said when an attached file cannot be read: gone, a folder, or not permitted.
+const READ_FAILED: &str = "That file could not be read.";
+/// Said when an attached image or PDF cannot be read for the preview.
+const SHOW_FAILED: &str = "That file could not be shown.";
 
 /// The path behind `path`, refused when it cannot name one file: empty, a control character, or
 /// relative (the app's own working directory is not what the user meant).
 fn file_path(path: &str) -> Result<&Path, String> {
     if path.is_empty() || path.chars().any(char::is_control) {
-        return Err("That file could not be read.".to_string());
+        return Err(READ_FAILED.to_string());
     }
     let target = Path::new(path);
     if !target.is_absolute() {
-        return Err(format!("Cannot read {path:?}: not an absolute path"));
+        return Err(READ_FAILED.to_string());
     }
     Ok(target)
 }
 
+/// Whether `messages` lists `path` among the attachments the user sent.
+pub fn has_attachment(messages: &[Value], path: &str) -> bool {
+    messages.iter().any(|message| {
+        message
+            .get("attachments")
+            .and_then(Value::as_array)
+            .is_some_and(|paths| paths.iter().any(|sent| sent.as_str() == Some(path)))
+    })
+}
+
+/// Refuses `path` unless the session's transcript lists it as an attachment.
+fn ensure_attached(store: &AppStore, session_id: &str, path: &str) -> Result<(), String> {
+    let messages = store
+        .load_transcript(session_id)
+        .map_err(|_| NOT_ATTACHED.to_string())?;
+    if has_attachment(&messages, path) {
+        Ok(())
+    } else {
+        Err(NOT_ATTACHED.to_string())
+    }
+}
+
 /// An attachment as the viewer shows it: text, or why it is not shown.
 pub fn view_attachment(path: &str) -> Result<FileContent, String> {
-    view_content(file_path(path)?, path)
+    view_content(file_path(path)?, path).map_err(|_| READ_FAILED.to_string())
 }
 
 /// The bytes of an attached image or PDF, under the same cap as a workspace preview.
 pub fn preview_attachment(path: &str) -> Result<Vec<u8>, String> {
     crate::file_preview::preview_bytes_at(file_path(path)?, path)
+        .map_err(|_| SHOW_FAILED.to_string())
 }
 
 /// Reads an attached file for the read-only viewer. The path is absolute and may lie outside every
-/// workspace; the contents decide what is returned.
+/// workspace, but it must be one the session already sent.
 #[tauri::command(async)]
-pub fn read_attachment_file(path: String) -> Result<FileContent, String> {
+pub fn read_attachment_file(
+    store: State<'_, AppStore>,
+    session_id: String,
+    path: String,
+) -> Result<FileContent, String> {
+    ensure_attached(&store, &session_id, &path)?;
     view_attachment(&path)
 }
 
-/// Returns an attached image's or PDF's bytes for the viewer.
+/// Returns an attached image's or PDF's bytes for the viewer, under the same session check.
 #[tauri::command(async)]
-pub fn read_attachment_preview(path: String) -> Result<Response, String> {
+pub fn read_attachment_preview(
+    store: State<'_, AppStore>,
+    session_id: String,
+    path: String,
+) -> Result<Response, String> {
+    ensure_attached(&store, &session_id, &path)?;
     preview_attachment(&path).map(Response::new)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::fs;
     use std::path::PathBuf;
 
@@ -114,14 +161,35 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_relative_path_and_a_missing_file() {
-        assert!(view_attachment("notes.md")
-            .expect_err("relative")
-            .contains("not an absolute path"));
+    fn finds_an_attachment_in_the_sent_messages_only() {
+        let messages = vec![
+            json!({ "role": "user", "attachments": ["/w/a.png", "/w/report.pdf"] }),
+            json!({ "role": "agent", "content": "done" }),
+        ];
 
-        let dir = Temp::new("missing");
+        assert!(has_attachment(&messages, "/w/report.pdf"));
+        assert!(!has_attachment(&messages, "/w/other.pdf"));
+        assert!(!has_attachment(&[], "/w/a.png"));
+        assert!(!has_attachment(&[json!({ "role": "user" })], "/w/a.png"));
+    }
+
+    #[test]
+    fn a_refusal_never_repeats_the_path() {
+        let dir = Temp::new("refusals");
         let gone = dir.0.join("gone.txt");
-        assert!(view_attachment(gone.to_str().unwrap()).is_err());
+
+        assert_eq!(
+            view_attachment(gone.to_str().unwrap()).expect_err("missing"),
+            READ_FAILED
+        );
+        assert_eq!(
+            view_attachment("notes.md").expect_err("relative"),
+            READ_FAILED
+        );
+        assert_eq!(
+            preview_attachment(&dir.write("notes.md", b"just notes")).expect_err("not a picture"),
+            SHOW_FAILED
+        );
     }
 
     #[test]
@@ -133,15 +201,5 @@ mod tests {
             preview_attachment(&path).expect("pdf"),
             b"%PDF-1.7\n1 0 obj"
         );
-    }
-
-    #[test]
-    fn refuses_to_preview_text_as_a_picture() {
-        let dir = Temp::new("not-preview");
-        let path = dir.write("notes.md", b"just notes");
-
-        assert!(preview_attachment(&path)
-            .expect_err("text is not a picture")
-            .contains("not an image or a PDF"));
     }
 }

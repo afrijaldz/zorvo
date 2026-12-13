@@ -46,6 +46,8 @@ import { IconButton } from "../ui/IconButton";
 
 export interface OverviewCardProps {
   overview: Overview;
+  /** The session the card belongs to: its transcript decides which attachments the viewer may read. */
+  sessionId: string;
   agentName: string;
   /** Lines added and removed against HEAD; null outside a repository, undefined while they are read. */
   changes: ChangeCountsOf | null | undefined;
@@ -141,6 +143,10 @@ function TaskRowOf({ task, onOpen }: { task: OverviewTask; onOpen: (tab: TaskTab
   const elapsed = isLive && task.startedAt !== undefined ? formatElapsed(now - task.startedAt) : undefined;
   const Kind = TASK_ICON[task.kind];
   const statusWord = task.state === "failed" ? "Failed" : task.state === "needs-you" ? "Needs you" : task.status === "Quiet" ? "Quiet" : undefined;
+  // A visible status word is read anyway; only a row without one spells the status out for a reader.
+  const spokenStatus = statusWord === undefined ? (
+    <span className="sr-only">{`Subagent, ${task.status.toLowerCase()}.`}</span>
+  ) : null;
   const label = (
     <>
       <TaskState task={task} />
@@ -163,7 +169,7 @@ function TaskRowOf({ task, onOpen }: { task: OverviewTask; onOpen: (tab: TaskTab
       return (
         <div className={STILL_ROW} title={task.detail ? `${task.title}: ${task.detail}` : task.title}>
           {label}
-          <span className="sr-only">{`Subagent, ${task.status.toLowerCase()}.`}</span>
+          {spokenStatus}
         </div>
       );
     }
@@ -179,7 +185,7 @@ function TaskRowOf({ task, onOpen }: { task: OverviewTask; onOpen: (tab: TaskTab
         >
           {label}
           {isOpen ? <ChevronDown aria-hidden="true" className={ICON} /> : <ChevronRight aria-hidden="true" className={ICON} />}
-          <span className="sr-only">{`Subagent, ${task.status.toLowerCase()}.`}</span>
+          {spokenStatus}
         </button>
         {isOpen && (
           <ul
@@ -320,6 +326,7 @@ const PULL_REQUEST_ICON: Record<PullRequestLook, typeof GitPullRequest> = {
 /** The session's overview beside the chat: where it works, what runs, what it read and made, and its pull request. */
 export function OverviewCard({
   overview,
+  sessionId,
   agentName,
   changes,
   folderName,
@@ -476,7 +483,7 @@ export function OverviewCard({
         )}
       </section>
       {previewPath && <ImagePreviewDialog path={previewPath} onClose={() => setPreviewPath(null)} />}
-      {viewPath && <AttachmentViewDialog path={viewPath} onClose={() => setViewPath(null)} />}
+      {viewPath && <AttachmentViewDialog sessionId={sessionId} path={viewPath} onClose={() => setViewPath(null)} />}
     </>
   );
 }

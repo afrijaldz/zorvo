@@ -9,6 +9,8 @@ import { ImagePreview, PdfPreview } from "../files/FilePreview";
 import { IconButton } from "../ui/IconButton";
 
 export interface AttachmentViewDialogProps {
+  /** The session whose transcript lists the file as an attachment. */
+  sessionId: string;
   path: string;
   onClose: () => void;
 }
@@ -39,13 +41,13 @@ function metaLine(content: FileContent | null): string | null {
 }
 
 /** The bytes of an attached image or PDF, read once the dialog is open. */
-function PreviewBody({ path, mime, size, name }: { path: string; mime: PreviewMime; size: number; name: string }) {
+function PreviewBody({ sessionId, path, mime, size, name }: { sessionId: string; path: string; mime: PreviewMime; size: number; name: string }) {
   const [read, setRead] = useState<BytesRead>({ status: "loading" });
 
   useEffect(() => {
     let isCancelled = false;
     setRead({ status: "loading" });
-    readAttachmentPreview(path).then(
+    readAttachmentPreview(sessionId, path).then(
       (bytes) => {
         if (!isCancelled) setRead({ status: "ready", bytes });
       },
@@ -56,7 +58,7 @@ function PreviewBody({ path, mime, size, name }: { path: string; mime: PreviewMi
     return () => {
       isCancelled = true;
     };
-  }, [path]);
+  }, [sessionId, path]);
 
   if (read.status === "loading") return <p className="px-3 py-4 text-ui-sm text-fg-muted">Loading…</p>;
   if (read.status === "failed") {
@@ -98,7 +100,7 @@ function Unshown({ children, path }: { children: string; path: string }) {
   );
 }
 
-function Body({ content, path, name }: { content: FileContent; path: string; name: string }) {
+function Body({ content, sessionId, path, name }: { content: FileContent; sessionId: string; path: string; name: string }) {
   switch (content.kind) {
     case "text":
       return (
@@ -113,7 +115,7 @@ function Body({ content, path, name }: { content: FileContent; path: string; nam
         </pre>
       );
     case "preview":
-      return <PreviewBody path={path} mime={content.mime} size={content.size} name={name} />;
+      return <PreviewBody sessionId={sessionId} path={path} mime={content.mime} size={content.size} name={name} />;
     case "binary":
       return <Unshown path={path}>{`This file is binary (${formatSize(content.size)}), so it is not shown.`}</Unshown>;
     case "tooLarge":
@@ -134,10 +136,12 @@ function Body({ content, path, name }: { content: FileContent; path: string; nam
 }
 
 /** A file attached to a message, read only, over the app, until it is closed. */
-export function AttachmentViewDialog({ path, onClose }: AttachmentViewDialogProps) {
+export function AttachmentViewDialog({ sessionId, path, onClose }: AttachmentViewDialogProps) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  // Whether the press that may end as a click began on the overlay, not inside the dialog.
+  const pressedOnOverlay = useRef(false);
   const [read, setRead] = useState<Read>({ status: "loading" });
   const name = fileNameOf(path);
   const meta = metaLine(read.status === "ready" ? read.content : null);
@@ -158,7 +162,7 @@ export function AttachmentViewDialog({ path, onClose }: AttachmentViewDialogProp
   useEffect(() => {
     let isCancelled = false;
     setRead({ status: "loading" });
-    readAttachmentFile(path).then(
+    readAttachmentFile(sessionId, path).then(
       (content) => {
         if (!isCancelled) setRead({ status: "ready", content });
       },
@@ -169,10 +173,22 @@ export function AttachmentViewDialog({ path, onClose }: AttachmentViewDialogProp
     return () => {
       isCancelled = true;
     };
-  }, [path]);
+  }, [sessionId, path]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay px-4" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-overlay px-4"
+      // A selection that starts in the text and ends here still fires a click on this overlay: only a
+      // press that began on it closes the dialog.
+      onMouseDown={(event) => {
+        pressedOnOverlay.current = event.target === event.currentTarget;
+      }}
+      onClick={(event) => {
+        const startedHere = pressedOnOverlay.current;
+        pressedOnOverlay.current = false;
+        if (startedHere && event.target === event.currentTarget) onClose();
+      }}
+    >
       <div
         ref={dialogRef}
         role="dialog"
@@ -199,7 +215,7 @@ export function AttachmentViewDialog({ path, onClose }: AttachmentViewDialogProp
               {read.message}
             </p>
           )}
-          {read.status === "ready" && <Body content={read.content} path={path} name={name} />}
+          {read.status === "ready" && <Body content={read.content} sessionId={sessionId} path={path} name={name} />}
         </div>
       </div>
     </div>

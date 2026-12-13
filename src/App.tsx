@@ -1811,6 +1811,7 @@ export default function App() {
                     <ChatCanvas
                       conversationId={activeSessionId}
                       visualSessionId={activeSessionId ?? undefined}
+                      sessionId={activeSessionId ?? undefined}
                       messages={currentMessages}
                       nextStep={nextStep}
                       jumpTo={chatJump}
@@ -2204,6 +2205,7 @@ export default function App() {
                   // Its own folds and preview belong to one session.
                   key={activeSession.id}
                   overview={sessionOverview}
+                  sessionId={activeSession.id}
                   agentName={activeAgent?.name ?? "The agent"}
                   changes={isRepository ? diffStats : null}
                   folderName={filesFolder?.name}

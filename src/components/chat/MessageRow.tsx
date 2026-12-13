@@ -79,6 +79,8 @@ export interface MessageRowProps {
   /** True when the message arrived while its chat was on screen: it fades in once. */
   /** The session whose inline visuals this row may read. Absent in a popout, which shows their titles only. */
   visualSessionId?: string;
+  /** The session whose transcript holds the message, so its attachments can be opened. */
+  sessionId?: string;
   appears?: boolean;
   /** True when its permission or input card arrived on screen after the message itself: the card fades in once. */
   cardAppears?: boolean;
@@ -141,6 +143,7 @@ export const MessageRow = memo(function MessageRow({
   privateModel,
   showSubagentSteps = false,
   visualSessionId,
+  sessionId,
   appears = false,
   cardAppears = false,
   nextStep,
@@ -205,7 +208,7 @@ export const MessageRow = memo(function MessageRow({
       {message.plan && message.plan.length > 0 && <PlanUpdatedRow entries={message.plan} />}
       {message.attachments && message.attachments.length > 0 && (
         <div className={parts.length > 0 ? "mb-2" : undefined}>
-          <AttachmentChips paths={message.attachments} />
+          <AttachmentChips paths={message.attachments} sessionId={sessionId} />
         </div>
       )}
       {parts.length > 0 && (

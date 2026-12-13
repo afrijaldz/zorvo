@@ -30,6 +30,7 @@ function show(overview: Partial<Overview> = {}, props: Partial<OverviewCardProps
   render(
     <OverviewCard
       overview={{ ...empty, ...overview }}
+      sessionId="s-1"
       agentName="Claude Code"
       changes={{ added: 42, removed: 11 }}
       folderName="agent-desktop"
@@ -132,7 +133,8 @@ describe("OverviewCard", () => {
     expect(within(running).getByText("No activity for 55 min. Last: run_shell_command")).toBeTruthy();
     // The row cuts both lines to fit: hovering it gives them whole.
     expect(within(running).getByTitle("Explore auth: No activity for 55 min. Last: run_shell_command")).toBeTruthy();
-    expect(within(running).getByText("Subagent, quiet.")).toHaveClass("sr-only");
+    // The visible word is read anyway; the status is not spoken a second time.
+    expect(within(running).queryByText("Subagent, quiet.")).toBeNull();
     expect(within(running).queryByRole("button")).toBeNull();
   });
 
@@ -246,6 +248,7 @@ describe("OverviewCard", () => {
     render(
       <OverviewCard
         overview={{ ...empty, runningCount: 3 }}
+        sessionId="s-1"
         agentName="Claude Code"
         changes={{ added: 42, removed: 11 }}
         isCollapsed
@@ -265,6 +268,7 @@ describe("OverviewCard", () => {
     render(
       <OverviewCard
         overview={{ ...empty, runningCount: 2 }}
+        sessionId="s-1"
         agentName="Claude Code"
         changes={{ added: 5, removed: 1 }}
         isCollapsed={false}
@@ -305,6 +309,7 @@ describe("OverviewCard", () => {
           </button>
           <OverviewCard
             overview={empty}
+            sessionId="s-1"
             agentName="Claude Code"
             changes={{ added: 1, removed: 0 }}
             isCollapsed={isCollapsed}

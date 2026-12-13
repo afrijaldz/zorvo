@@ -9,6 +9,8 @@ export interface AttachmentChipsProps {
   paths: readonly string[];
   /** Shows a remove button on each attachment when given. */
   onRemove?: (path: string) => void;
+  /** The session the message belongs to; absent while composing, so a file chip is plain there. */
+  sessionId?: string;
 }
 
 const REMOVE_PLACEMENTS = {
@@ -71,7 +73,7 @@ function ImageAttachment({
 }
 
 /** Files attached to a message, by name: images as thumbnails, other files as chips. */
-export function AttachmentChips({ paths, onRemove }: AttachmentChipsProps) {
+export function AttachmentChips({ paths, onRemove, sessionId }: AttachmentChipsProps) {
   const [openPath, setOpenPath] = useState<string | null>(null);
   const [viewPath, setViewPath] = useState<string | null>(null);
 
@@ -83,29 +85,42 @@ export function AttachmentChips({ paths, onRemove }: AttachmentChipsProps) {
             return <ImageAttachment key={path} path={path} onRemove={onRemove} onOpen={setOpenPath} />;
           }
           const name = fileNameOf(path);
+          const body = (
+            <>
+              <FileText size={11} className="text-fg-subtle" />
+              <span className="max-w-48 truncate">{name}</span>
+            </>
+          );
           return (
             <li
               key={path}
               title={path}
               className="flex items-center gap-1 rounded-md bg-chip px-2 py-0.5 text-caption text-fg-secondary"
             >
-              <button
-                type="button"
-                aria-label={`Open ${name}`}
-                aria-haspopup="dialog"
-                onClick={() => setViewPath(path)}
-                className="focus-ring flex min-w-0 items-center gap-1 rounded-sm"
-              >
-                <FileText size={11} className="text-fg-subtle" />
-                <span className="max-w-48 truncate">{name}</span>
-              </button>
+              {sessionId ? (
+                <button
+                  type="button"
+                  aria-label={`Open ${name}`}
+                  aria-haspopup="dialog"
+                  onClick={() => setViewPath(path)}
+                  className="focus-ring flex min-w-0 items-center gap-1 rounded-sm"
+                >
+                  {body}
+                </button>
+              ) : (
+                // Still being written: the file is not in the session's transcript yet, so the viewer
+                // would refuse it.
+                <span className="flex min-w-0 items-center gap-1">{body}</span>
+              )}
               {onRemove && <RemoveButton name={name} onRemove={() => onRemove(path)} />}
             </li>
           );
         })}
       </ul>
       {openPath && <ImagePreviewDialog path={openPath} onClose={() => setOpenPath(null)} />}
-      {viewPath && <AttachmentViewDialog path={viewPath} onClose={() => setViewPath(null)} />}
+      {viewPath && sessionId && (
+        <AttachmentViewDialog sessionId={sessionId} path={viewPath} onClose={() => setViewPath(null)} />
+      )}
     </>
   );
 }

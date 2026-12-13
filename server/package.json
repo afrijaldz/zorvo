@@ -10,16 +10,16 @@
   },
   "devDependencies": {
     "@cloudflare/vitest-pool-workers": "0.22.0",
-    "@cloudflare/workers-types": "5.20261121.1",
+    "@cloudflare/workers-types": "5.20261203.1",
     "@near-js/crypto": "2.5.1",
     "@near-js/types": "2.5.1",
     "@near-js/utils": "2.5.1",
     "@noble/curves": "2.4.0",
     "@noble/hashes": "2.4.0",
-    "@types/node": "26.6.6",
+    "@types/node": "26.6.11",
     "borsh": "2.0.0",
     "typescript": "6.0.3",
     "vitest": "4.1.12",
-    "wrangler": "4.166.0"
+    "wrangler": "4.171.0"
   }
 }

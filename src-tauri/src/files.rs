@@ -120,9 +120,10 @@ fn is_word_document(path: &Path) -> bool {
 /// A Word document as HTML through the system converter; one it cannot read stays binary.
 #[cfg(target_os = "macos")]
 fn docx_content(path: &Path, size: u64) -> Result<FileContent, String> {
+    use std::os::unix::fs::OpenOptionsExt;
     use std::process::Stdio;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     /// How long the converter may take on one document.
     const DOCX_TIMEOUT: Duration = Duration::from_secs(10);
@@ -136,13 +137,23 @@ fn docx_content(path: &Path, size: u64) -> Result<FileContent, String> {
     }
     // The converter writes to a scratch file, not a pipe: a child stopped at the deadline cannot
     // leave a reader blocked on a pipe a grandchild still holds, and the size is known before
-    // anything is read.
+    // anything is read. A fresh name and `create_new` refuse to follow a planted symlink or
+    // overwrite a leftover file.
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
     let scratch = std::env::temp_dir().join(format!(
-        "zorvo-docx-{}-{}.html",
+        "zorvo-docx-{}-{}-{nanos}.html",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    let written = match std::fs::File::create(&scratch) {
+    let written = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&scratch)
+    {
         Ok(file) => file,
         Err(e) => return Err(format!("Cannot read the document: {e}")),
     };

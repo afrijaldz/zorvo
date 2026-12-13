@@ -20,6 +20,12 @@ pub const MAX_ENTRIES: usize = 2000;
 /// The largest file the viewer reads; a larger one is refused from its size, before it is read.
 pub const MAX_VIEW_BYTES: u64 = 1_048_576;
 
+/// The largest Word document converted for the preview.
+pub const MAX_DOCX_BYTES: u64 = 25 * 1024 * 1024;
+
+/// The most HTML the converter may produce for a document preview.
+pub const MAX_DOCX_HTML_BYTES: u64 = 2 * 1024 * 1024;
+
 /// How much of a file's start is searched for a NUL byte to tell it is binary.
 pub const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 
@@ -49,6 +55,8 @@ pub enum FileContent {
         size: u64,
         limit: u64,
     },
+    /// A Word document, converted to HTML by the system's `textutil` and shown in a sandboxed frame.
+    Document { html: String, size: u64 },
 }
 
 /// Reads `relative` inside `root` for the viewer. Only a regular file is read: a folder, a named
@@ -66,6 +74,9 @@ pub fn view_content(target: &Path, label: &str) -> Result<FileContent, String> {
         return Err(format!("{label:?} is not a file"));
     }
     let size = metadata.len();
+    if is_word_document(target) {
+        return docx_content(target, size);
+    }
     if let Some(mime) = crate::media::video_type(target) {
         return Ok(FileContent::Video { mime, size });
     }
@@ -96,6 +107,49 @@ pub fn view_content(target: &Path, label: &str) -> Result<FileContent, String> {
         Ok(text) => Ok(FileContent::Text { text, size }),
         Err(_) => Ok(FileContent::Binary { size }),
     }
+}
+
+fn is_word_document(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("docx") || extension.eq_ignore_ascii_case("doc")
+        })
+}
+
+/// A Word document as HTML through the system converter; one it cannot read stays binary.
+#[cfg(target_os = "macos")]
+fn docx_content(path: &Path, size: u64) -> Result<FileContent, String> {
+    if size > MAX_DOCX_BYTES {
+        return Ok(FileContent::TooLarge {
+            size,
+            limit: MAX_DOCX_BYTES,
+        });
+    }
+    let output = crate::spawn::command("textutil")
+        .args(["-convert", "html", "-stdout"])
+        .arg(path)
+        .output()
+        .map_err(|e| format!("Cannot read the document: {e}"))?;
+    if !output.status.success() {
+        return Ok(FileContent::Binary { size });
+    }
+    let produced = output.stdout.len() as u64;
+    if produced > MAX_DOCX_HTML_BYTES {
+        return Ok(FileContent::TooLarge {
+            size: produced,
+            limit: MAX_DOCX_HTML_BYTES,
+        });
+    }
+    Ok(FileContent::Document {
+        html: String::from_utf8_lossy(&output.stdout).into_owned(),
+        size,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn docx_content(_path: &Path, size: u64) -> Result<FileContent, String> {
+    Ok(FileContent::Binary { size })
 }
 
 /// One child of a listed directory, as the Files panel shows it.
@@ -666,6 +720,29 @@ mod tests {
         fs::write(ws.path.join("sibling.txt"), "x").expect("write");
         let err = read_view_file(&inner, "../sibling.txt").expect_err("must reject ..");
         assert!(err.contains("outside"), "unexpected error: {err}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reads_a_docx_as_html() {
+        let ws = TempWorkspace::new("docx");
+        let source = ws.path.join("note.html");
+        fs::write(&source, "<html><body><p>Hello from Word</p></body></html>").expect("write");
+        let status = crate::spawn::command("textutil")
+            .args(["-convert", "docx", "-output"])
+            .arg(ws.path.join("note.docx"))
+            .arg(&source)
+            .status()
+            .expect("run textutil");
+        assert!(status.success());
+
+        match read_view_file(ws.root(), "note.docx").expect("read") {
+            FileContent::Document { html, size } => {
+                assert!(html.contains("Hello from Word"), "{html}");
+                assert!(size > 0);
+            }
+            other => panic!("expected a document, got {other:?}"),
+        }
     }
 
     #[test]

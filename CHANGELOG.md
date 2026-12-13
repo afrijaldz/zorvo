@@ -8,6 +8,7 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 - **The session's output is called Output.** The overview card's Artifacts section is now **Output**, listing the pages and files the agents in this session made.
 - **Markdown files open as a page.** The Files viewer renders a `.md`/`.markdown` file (GitHub-flavored, no raw HTML) instead of showing only its source, and a **Preview / Raw** switch brings the numbered source back — with its changed-line marks and Add lines — when it is needed.
+- **More files open as a page.** JSON and YAML as a foldable tree, CSV and TSV as a table, HTML and SVG in a sandboxed frame that runs no scripts, and Word documents through the system converter — each with Preview / Raw where there is a source.
 - **PR checks read like GitHub's.** A skipped or neutral check is counted apart from the passed ones and named in the row's tooltip, so a row no longer says "10/10 passed" when GitHub shows 9 passed and 1 skipped.
 - **A PR status stays put, and says so.** A failed `gh` read keeps the last status, marked "not refreshed" instead of blanking the row, and the session's folder is read every 10 seconds while focused (5 seconds after a focus return).
 - **A full disk says so, once.** A failed transcript save no longer shows an internal path and a scratch file name: a full disk now says the conversation is not saved and what to do, and the message is not repeated on every write until a save works. Scratch files a crashed save left behind are swept at start.

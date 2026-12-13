@@ -5,6 +5,12 @@ import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import { SEGMENTED_TRACK, segmentedItem } from "../ui/segmented-style";
 import { MarkdownRenderer } from "../MarkdownRenderer";
+import { JsonTree } from "./JsonTree";
+import { DelimitedTable } from "./DelimitedTable";
+import { SandboxedHtml } from "./SandboxedHtml";
+import { previewKindOf } from "../../lib/file-preview-kind";
+import { parseDelimited } from "../../lib/delimited";
+import { parse as parseYaml } from "yaml";
 import { useFileContent } from "../../hooks/useFileContent";
 import { useLatest } from "../../hooks/useLatest";
 import { useChangedLines } from "../../hooks/useChangedLines";
@@ -47,9 +53,6 @@ const MARKER_COLOR: Record<FileMarker, string> = {
 };
 
 const NO_CHANGES: ReadonlyMap<number, LineChange> = new Map();
-
-/** A file the viewer can show as a rendered page, not only as source. */
-const isMarkdownPath = (path: string) => /\.(md|markdown)$/i.test(path);
 
 /** How long "Path copied" stays after Copy path. */
 const COPIED_MS = 2000;
@@ -208,11 +211,29 @@ export function FileViewer({
   const lines = useMemo(() => (text === null ? [] : splitLines(text)), [text]);
   // Once per text: a re-render (a tick of the copied label, the checkbox) never re-scans the file.
   const tokens = useMemo(() => tokenizeLines(lines, language.fence), [lines, language.fence]);
-  // A Markdown file opens as its page; Raw keeps the numbered source, its line marks and selection a click away.
-  const canPreview = text !== null && isMarkdownPath(relativePath);
+  // A file with a preview opens as its page; Raw keeps the numbered source, its line marks and selection a click away.
+  const kind = previewKindOf(relativePath);
+  const canPreview = text !== null && kind !== null && kind !== "docx";
   const [view, setView] = useState<"preview" | "raw">("preview");
   useEffect(() => setView("preview"), [relativePath]);
   const isPreview = canPreview && view === "preview";
+  // Parsed only while the preview is on, so a huge or broken file does not slow Raw.
+  const parsed = useMemo<{ value: unknown } | { error: string } | null>(() => {
+    if (!isPreview || text === null || (kind !== "json" && kind !== "yaml")) return null;
+    try {
+      return { value: kind === "json" ? (JSON.parse(text) as unknown) : parseYaml(text) };
+    } catch (error) {
+      return { error: errorMessage(error) };
+    }
+  }, [isPreview, kind, text]);
+  const tableRows = useMemo(
+    () =>
+      isPreview && kind === "csv" && text !== null
+        ? parseDelimited(text, /\.tsv$/i.test(relativePath) ? "\t" : ",")
+        : null,
+    [isPreview, kind, text, relativePath],
+  );
+  const document = read.status === "ready" && read.content.kind === "document" ? read.content : null;
 
   useEffect(() => {
     if (!isCopied) return;
@@ -273,6 +294,26 @@ export function FileViewer({
     );
   }, [canInsertText, range, relativePath, lines, language.fence, clearSelection, insertTextRef]);
 
+  const previewBody: ReactNode = !isPreview ? null : kind === "markdown" ? (
+    <div className="min-h-0 flex-1 overflow-auto bg-ground px-5 py-4 select-text">
+      <MarkdownRenderer content={text ?? ""} />
+    </div>
+  ) : kind === "json" || kind === "yaml" ? (
+    <div className="min-h-0 flex-1 overflow-auto bg-ground">
+      {parsed && "error" in parsed ? (
+        <p role="alert" className="px-4 py-3 text-ui-sm text-danger">
+          {`This ${kind === "json" ? "JSON" : "YAML"} could not be read: ${parsed.error}`}
+        </p>
+      ) : parsed ? (
+        <JsonTree value={parsed.value} />
+      ) : null}
+    </div>
+  ) : kind === "csv" ? (
+    <div className="flex min-h-0 flex-1 flex-col bg-ground">{tableRows && <DelimitedTable rows={tableRows} />}</div>
+  ) : kind === "html" || kind === "svg" ? (
+    <SandboxedHtml html={text ?? ""} title={name} isSvg={kind === "svg"} />
+  ) : null;
+
   return (
     <section aria-label="File viewer" className="flex h-full min-h-0 flex-1 flex-col">
       <div className="flex h-11 shrink-0 items-center gap-1.5 border-b border-border px-2">
@@ -290,10 +331,12 @@ export function FileViewer({
           {isCopied ? <Check size={14} /> : <Copy size={14} />}
         </IconButton>
       </div>
-      {text !== null && (
+      {(text !== null || document !== null) && (
         <div className="flex h-8 shrink-0 items-center gap-2 border-b border-border pr-3 pl-4 text-caption text-fg-subtle">
           <span className="min-w-0 flex-1 truncate">
-            {language.name} · {lines.length} {lines.length === 1 ? "line" : "lines"} · Read only
+            {document
+              ? `Word document · ${formatSize(document.size)} · Read only`
+              : `${language.name} · ${lines.length} ${lines.length === 1 ? "line" : "lines"} · Read only`}
           </span>
           {marker && !isPreview && (
             <label className="flex shrink-0 items-center gap-1.5 text-fg-secondary">
@@ -338,9 +381,7 @@ export function FileViewer({
       {read.status === "ready" &&
         (text !== null ? (
           isPreview ? (
-            <div className="min-h-0 flex-1 overflow-auto bg-ground px-5 py-4 select-text">
-              <MarkdownRenderer content={text} />
-            </div>
+            previewBody
           ) : (
             <FileLines
               name={name}
@@ -362,6 +403,8 @@ export function FileViewer({
             size={read.content.size}
             version={version}
           />
+        ) : read.content.kind === "document" ? (
+          <SandboxedHtml html={read.content.html} title={name} />
         ) : (
           <Unshown content={read.content} />
         ))}

@@ -5,6 +5,7 @@ export type FileContent =
   | { kind: "tooLarge"; size: number; limit: number }
   | { kind: "preview"; mime: PreviewMime; size: number }
   | { kind: "video"; mime: "video/mp4" | "video/quicktime"; size: number }
+  | { kind: "document"; html: string; size: number }
   | { kind: "previewTooLarge"; mime: PreviewMime; size: number; limit: number };
 
 /** The types the viewer can show; the backend tells them by the file's header, never its name. */
@@ -47,6 +48,9 @@ export function parseFileContent(value: unknown): FileContent {
       isNumber(candidate.limit)
     ) {
       return { kind: "previewTooLarge", mime: candidate.mime, size: candidate.size, limit: candidate.limit };
+    }
+    if (candidate.kind === "document" && typeof candidate.html === "string" && isNumber(candidate.size)) {
+      return { kind: "document", html: candidate.html, size: candidate.size };
     }
   }
   throw new Error("Unexpected file contents from the backend");

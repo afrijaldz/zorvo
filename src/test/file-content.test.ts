@@ -18,6 +18,14 @@ describe("parseFileContent", () => {
     expect(parseFileContent({ kind: "tooLarge", size: 3, limit: 2 })).toEqual({ kind: "tooLarge", size: 3, limit: 2 });
   });
 
+  it("reads a Word document as HTML", () => {
+    expect(parseFileContent({ kind: "document", html: "<p>Hi</p>", size: 4 })).toEqual({
+      kind: "document",
+      html: "<p>Hi</p>",
+      size: 4,
+    });
+  });
+
   it("refuses anything else", () => {
     expect(() => parseFileContent({ kind: "text" })).toThrow();
     expect(() => parseFileContent({ kind: "image", size: 1 })).toThrow();

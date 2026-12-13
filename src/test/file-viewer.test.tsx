@@ -88,6 +88,74 @@ describe("FileViewer — Markdown preview", () => {
   });
 });
 
+describe("FileViewer — more previews", () => {
+  it("shows a JSON file as a tree, and its source on Raw", async () => {
+    fileResult = () => Promise.resolve({ kind: "text", text: '{"name":"Zorvo","checks":{"passing":2}}\n', size: 40 });
+    await renderViewer({ relativePath: "data.json" });
+
+    expect(screen.getByText('"Zorvo"')).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "File view" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Raw" }));
+    expect(screen.getByRole("region", { name: "Contents of data.json" })).toBeInTheDocument();
+  });
+
+  it("says a broken JSON file cannot be read, and keeps Raw a click away", async () => {
+    fileResult = () => Promise.resolve({ kind: "text", text: "{ nope", size: 6 });
+    await renderViewer({ relativePath: "broken.json" });
+
+    expect(screen.getByRole("alert")).toHaveTextContent(/could not be read/);
+    expect(screen.getByRole("button", { name: "Raw" })).toBeInTheDocument();
+  });
+
+  it("shows a YAML file as a tree", async () => {
+    fileResult = () => Promise.resolve({ kind: "text", text: "name: Zorvo\nchecks:\n  passing: 2\n", size: 30 });
+    await renderViewer({ relativePath: "config.yaml" });
+
+    expect(screen.getByText('"Zorvo"')).toBeInTheDocument();
+    expect(screen.getByText(/passing/)).toBeInTheDocument();
+  });
+
+  it("shows CSV rows as a table, and TSV by its tab", async () => {
+    fileResult = () => Promise.resolve({ kind: "text", text: "name,qty\nApple,3\nPear,5\n", size: 26 });
+    await renderViewer({ relativePath: "stock.csv" });
+
+    expect(screen.getByRole("table")).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "name" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "Apple" })).toBeInTheDocument();
+
+    fileResult = () => Promise.resolve({ kind: "text", text: "name\tqty\nKiwi\t7\n", size: 16 });
+    await act(async () => {
+      render(<FileViewer rootPath={ROOT} relativePath="stock.tsv" version={0} onBack={vi.fn()} onInsertPath={vi.fn()} />);
+    });
+    expect(screen.getByRole("cell", { name: "Kiwi" })).toBeInTheDocument();
+  });
+
+  it("draws HTML and SVG in a sandboxed frame with no scripts", async () => {
+    fileResult = () => Promise.resolve({ kind: "text", text: "<h1>Hello</h1>", size: 14 });
+    await renderViewer({ relativePath: "page.html" });
+
+    const html = screen.getByTitle("Preview of page.html");
+    expect(html.tagName).toBe("IFRAME");
+    expect(html).toHaveAttribute("sandbox", "");
+    expect(html.getAttribute("srcdoc")).toContain("<h1>Hello</h1>");
+
+    fileResult = () => Promise.resolve({ kind: "text", text: '<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>', size: 60 });
+    await act(async () => {
+      render(<FileViewer rootPath={ROOT} relativePath="icon.svg" version={0} onBack={vi.fn()} onInsertPath={vi.fn()} />);
+    });
+    expect(screen.getByTitle("Preview of icon.svg")).toHaveAttribute("sandbox", "");
+  });
+
+  it("shows a Word document in the same sandboxed frame", async () => {
+    fileResult = () => Promise.resolve({ kind: "document", html: "<p>Hello from Word</p>", size: 2048 });
+    await renderViewer({ relativePath: "note.docx" });
+
+    expect(screen.getByTitle("Preview of note.docx")).toHaveAttribute("sandbox", "");
+    expect(screen.getByText("Word document · 2 KB · Read only")).toBeInTheDocument();
+  });
+});
+
 describe("FileViewer — header", () => {
   it("goes back to the tree from its Files button", async () => {
     const { props } = await renderViewer();

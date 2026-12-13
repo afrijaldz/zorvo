@@ -120,29 +120,84 @@ fn is_word_document(path: &Path) -> bool {
 /// A Word document as HTML through the system converter; one it cannot read stays binary.
 #[cfg(target_os = "macos")]
 fn docx_content(path: &Path, size: u64) -> Result<FileContent, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    /// How long the converter may take on one document.
+    const DOCX_TIMEOUT: Duration = Duration::from_secs(10);
+
     if size > MAX_DOCX_BYTES {
         return Ok(FileContent::TooLarge {
             size,
             limit: MAX_DOCX_BYTES,
         });
     }
-    let output = crate::spawn::command("textutil")
+    let mut child = crate::spawn::command("textutil")
         .args(["-convert", "html", "-stdout"])
         .arg(path)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .map_err(|e| format!("Cannot read the document: {e}"))?;
-    if !output.status.success() {
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        return Ok(FileContent::Binary { size });
+    };
+
+    // Drain everything, so the converter never blocks on a full pipe, but keep only a byte past
+    // the cap: a small document that expands hugely cannot fill memory.
+    let reader = std::thread::spawn(move || {
+        let mut kept = Vec::new();
+        let mut buffer = [0u8; 8 * 1024];
+        loop {
+            match stdout.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => {
+                    if kept.len() as u64 <= MAX_DOCX_HTML_BYTES {
+                        let room = (MAX_DOCX_HTML_BYTES + 1) - kept.len() as u64;
+                        let keep = (read as u64).min(room) as usize;
+                        kept.extend_from_slice(&buffer[..keep]);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        kept
+    });
+
+    let deadline = Instant::now() + DOCX_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err("The document could not be read in time.".to_string());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = reader.join();
+                return Err(format!("Cannot read the document: {e}"));
+            }
+        }
+    };
+    let bytes = reader.join().unwrap_or_default();
+    if !status.success() {
         return Ok(FileContent::Binary { size });
     }
-    let produced = output.stdout.len() as u64;
-    if produced > MAX_DOCX_HTML_BYTES {
+    if bytes.len() as u64 > MAX_DOCX_HTML_BYTES {
         return Ok(FileContent::TooLarge {
-            size: produced,
+            size: bytes.len() as u64,
             limit: MAX_DOCX_HTML_BYTES,
         });
     }
     Ok(FileContent::Document {
-        html: String::from_utf8_lossy(&output.stdout).into_owned(),
+        html: String::from_utf8_lossy(&bytes).into_owned(),
         size,
     })
 }

@@ -338,7 +338,7 @@ export function FileViewer({
               ? `Word document · ${formatSize(document.size)} · Read only`
               : `${language.name} · ${lines.length} ${lines.length === 1 ? "line" : "lines"} · Read only`}
           </span>
-          {marker && !isPreview && (
+          {marker && text !== null && !isPreview && (
             <label className="flex shrink-0 items-center gap-1.5 text-fg-secondary">
               <input
                 type="checkbox"

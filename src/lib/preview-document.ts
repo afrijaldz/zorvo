@@ -3,6 +3,9 @@
  * inside a frame, so its text would sit on the app's dark ground; the CSS system colours give it
  * a paper and ink that follow the user's appearance (`Canvas`/`CanvasText`), without a raw colour.
  * A page's own background and colours still win where it sets them.
+ *
+ * The markup is the file's own, spliced as text: draw the result only in `SandboxedHtml`'s
+ * `sandbox=""` frame, where scripts, forms and remote loads are off. Do not render it unsandboxed.
  */
 const PAPER = "<style>html,body{background:Canvas;color:CanvasText;margin:0}</style>";
 

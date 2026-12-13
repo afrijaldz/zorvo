@@ -154,6 +154,21 @@ describe("FileViewer — more previews", () => {
     expect(screen.getByTitle("Preview of note.docx")).toHaveAttribute("sandbox", "");
     expect(screen.getByText("Word document · 2 KB · Read only")).toBeInTheDocument();
   });
+
+  it("shows no changed-line switch on a Word document", async () => {
+    fileResult = () => Promise.resolve({ kind: "document", html: "<p>Hi</p>", size: 2048 });
+    await renderViewer({ relativePath: "note.docx", marker: "modified" });
+
+    expect(screen.queryByText("Mark changed lines")).toBeNull();
+  });
+
+  it("stops a huge JSON tree at the node budget", async () => {
+    const items = Array.from({ length: 2_100 }, (_, index) => index);
+    fileResult = () => Promise.resolve({ kind: "text", text: JSON.stringify(items), size: 10_000 });
+    await renderViewer({ relativePath: "big.json" });
+
+    expect(screen.getByText("… more entries are not shown.")).toBeInTheDocument();
+  });
 });
 
 describe("FileViewer — header", () => {

@@ -4,6 +4,8 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-14
+
 ### Fixed
 
 - **The session's output is called Output.** The overview card's Artifacts section is now **Output**, listing the pages and files the agents in this session made.
@@ -728,7 +730,8 @@ Tagged but never published; its fix shipped in 0.11.2.
 
 - Approval safety, terminal handling, the stream parser and working folders. ([#1])
 
-[Unreleased]: https://github.com/zakyirsyaad/zorvo/compare/v0.25.4...HEAD
+[Unreleased]: https://github.com/zakyirsyaad/zorvo/compare/v0.26.0...HEAD
+[0.26.0]: https://github.com/zakyirsyaad/zorvo/compare/v0.25.4...v0.26.0
 [0.25.4]: https://github.com/zakyirsyaad/zorvo/compare/v0.25.3...v0.25.4
 [0.25.3]: https://github.com/zakyirsyaad/zorvo/compare/v0.25.2...v0.25.3
 [0.25.2]: https://github.com/zakyirsyaad/zorvo/compare/v0.25.1...v0.25.2

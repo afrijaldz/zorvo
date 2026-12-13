@@ -509,7 +509,16 @@ struct CachedState {
     state: PersistedState,
 }
 
-fn state_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+/// A session's attachment paths and the stamp of the transcript they came from, so a change made
+/// outside `save_transcript` is noticed instead of served stale.
+struct CachedAttachments {
+    stamp: Option<(SystemTime, u64)>,
+    paths: Vec<String>,
+}
+
+/// A file's `(modified, len)`, or None when it is gone: enough to tell a rewrite from the copy a
+/// cache holds.
+fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
     let meta = fs::metadata(path).ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }
@@ -539,7 +548,7 @@ pub struct AppStore {
     /// The attachment paths each session's transcript lists, so opening a file chip or a Sources row
     /// does not read and parse the whole transcript again. Filled by `save_transcript` and on the
     /// first `attachment_paths`, dropped when that session's transcript is deleted.
-    attachments: Mutex<HashMap<String, Vec<String>>>,
+    attachments: Mutex<HashMap<String, CachedAttachments>>,
     /// The worktrees folder of the pre-rename data dir, whose worktrees saved
     /// sessions still use in place and may need to remove.
     legacy_worktrees_root: Option<PathBuf>,
@@ -858,7 +867,7 @@ impl AppStore {
     /// because the agent processes behind them are gone.
     pub fn load_state(&self) -> Result<PersistedState, String> {
         let path = self.root.join(STATE_FILE);
-        if let Some((modified, len)) = state_stamp(&path) {
+        if let Some((modified, len)) = file_stamp(&path) {
             if let Ok(guard) = self.state_cache.lock() {
                 if let Some(cached) = guard.as_ref() {
                     if cached.modified == modified && cached.len == len {
@@ -891,7 +900,7 @@ impl AppStore {
         };
 
         let normalized = normalize_sessions(state);
-        if let Some((modified, len)) = state_stamp(&path) {
+        if let Some((modified, len)) = file_stamp(&path) {
             if let Ok(mut guard) = self.state_cache.lock() {
                 *guard = Some(CachedState {
                     modified,
@@ -923,7 +932,7 @@ impl AppStore {
             json.as_bytes(),
         )?;
         if let Ok(mut guard) = self.state_cache.lock() {
-            *guard = state_stamp(&state_path).map(|(modified, len)| CachedState {
+            *guard = file_stamp(&state_path).map(|(modified, len)| CachedState {
                 modified,
                 len,
                 state: normalize_sessions(state.clone()),
@@ -956,16 +965,17 @@ impl AppStore {
             .map_err(|e| format!("Failed to parse transcript '{}': {}", session_id, e))
     }
 
-    /// The paths `session_id`'s transcript lists among the user's attachments, from the cache or one
-    /// read of the transcript.
+    /// The paths `session_id`'s transcript lists among the user's attachments, from the cache while
+    /// the file has not changed since it was read.
     pub fn attachment_paths(&self, session_id: &str) -> Result<Vec<String>, String> {
         validate_session_id(session_id)?;
-        if let Some(cached) = self
-            .attachments
-            .lock()
-            .ok()
-            .and_then(|cache| cache.get(session_id).cloned())
-        {
+        let stamp = file_stamp(&self.transcript_path(session_id));
+        if let Some(cached) = self.attachments.lock().ok().and_then(|cache| {
+            cache
+                .get(session_id)
+                .filter(|cached| cached.stamp == stamp)
+                .map(|cached| cached.paths.clone())
+        }) {
             return Ok(cached);
         }
         let messages = self.load_transcript(session_id)?;
@@ -974,10 +984,11 @@ impl AppStore {
         Ok(paths)
     }
 
-    /// Keeps `paths` as what `session_id`'s transcript lists, for the next read.
+    /// Keeps `paths` as what `session_id`'s transcript lists, with the file as it is now.
     fn remember_attachments(&self, session_id: &str, paths: Vec<String>) {
+        let stamp = file_stamp(&self.transcript_path(session_id));
         if let Ok(mut cache) = self.attachments.lock() {
-            cache.insert(session_id.to_string(), paths);
+            cache.insert(session_id.to_string(), CachedAttachments { stamp, paths });
         }
     }
 
@@ -1240,6 +1251,39 @@ mod tests {
 
         store.delete_transcript("s-1").expect("delete");
         assert!(store.attachment_paths("s-1").expect("gone").is_empty());
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_transcript_rewritten_on_disk_is_read_again() {
+        let root = std::env::temp_dir().join(format!(
+            "zorvo-store-attachment-stale-{}-{}",
+            std::process::id(),
+            unix_millis_now()
+        ));
+        let store = AppStore::new(root.clone());
+        store
+            .save_transcript(
+                "s-1",
+                &[serde_json::json!({ "role": "user", "attachments": ["/w/a.png"] })],
+            )
+            .expect("save");
+        assert_eq!(
+            store.attachment_paths("s-1").expect("paths"),
+            vec!["/w/a.png".to_string()]
+        );
+
+        // A writer outside save_transcript (a migration, a manual fix) replaces the file.
+        fs::write(
+            root.join("transcripts").join("s-1.json"),
+            r#"[{"role":"user","attachments":["/w/b.pdf"]}]"#,
+        )
+        .expect("rewrite");
+
+        assert_eq!(
+            store.attachment_paths("s-1").expect("read again"),
+            vec!["/w/b.pdf".to_string()]
+        );
         fs::remove_dir_all(root).ok();
     }
 

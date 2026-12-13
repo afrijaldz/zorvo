@@ -40,19 +40,10 @@ fn file_path(path: &str) -> Result<&Path, String> {
     Ok(target)
 }
 
-/// Whether `sent` and `path` name the same file: equal as paths (a trailing slash or a repeated
-/// separator does not matter), or the same file once both resolve.
+/// Whether `sent` and `path` name the same path: a trailing slash or a repeated separator does not
+/// matter, and nothing is resolved, so a symlink the user sent authorizes only its own path.
 fn same_file(sent: &str, path: &str) -> bool {
-    if Path::new(sent) == Path::new(path) {
-        return true;
-    }
-    match (
-        Path::new(sent).canonicalize(),
-        Path::new(path).canonicalize(),
-    ) {
-        (Ok(sent), Ok(path)) => sent == path,
-        _ => false,
-    }
+    Path::new(sent) == Path::new(path)
 }
 
 /// Whether `paths`, the session's attachments, lists `path`.
@@ -188,8 +179,9 @@ mod tests {
     }
 
     #[test]
-    fn matches_a_trailing_slash_and_the_same_file_behind_a_link() {
+    fn matches_a_trailing_slash_but_not_another_alias() {
         assert!(same_file("/w/report.pdf", "/w/report.pdf/"));
+        assert!(same_file("/w//report.pdf", "/w/report.pdf"));
         assert!(!same_file("/w/report.pdf", "/w/other.pdf"));
 
         let dir = Temp::new("same-file");
@@ -198,7 +190,8 @@ mod tests {
         {
             let link = dir.0.join("latest.pdf");
             std::os::unix::fs::symlink(&file, &link).expect("symlink");
-            assert!(same_file(&file, link.to_str().unwrap()));
+            // The user sent the link; its target is another path and stays unread.
+            assert!(!same_file(&file, link.to_str().unwrap()));
         }
     }
 

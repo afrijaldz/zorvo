@@ -21,7 +21,7 @@ tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2.8.1"
 # The artifact page's own webview is made with wry directly, so Tauri gives it no IPC.
 # Keep this at the version Tauri uses: one wry in Cargo.lock (a test checks).
-wry = { version = "=0.57.3", default-features = false }
+wry = { version = "=0.58.2", default-features = false }
 tauri-plugin-notification = "=2.8.1"
 # Not the default features: `zip` only serves Windows .zip bundles and Linux AppImage, and it pins
 # zip 4 (RUSTSEC-2026-0367/0368/0369, no 4.x fix), which would keep `cargo audit` red. `system-proxy`

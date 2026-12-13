@@ -122,7 +122,8 @@ describe("The inspector in the app", () => {
     expect(inspector()?.style.width).toBe("380px");
 
     await click(await screen.findByRole("button", { name: /^README\.md/ }));
-    expect(await screen.findByRole("region", { name: "Contents of README.md" })).toHaveTextContent("# Zorvo");
+    // A Markdown file opens as its rendered page; the inspector widens just as before.
+    expect(await screen.findByRole("heading", { level: 1, name: "Zorvo" })).toBeInTheDocument();
     expect(inspector()?.style.width).toBe("560px");
     expect(callsTo(spy, "open_path")).toHaveLength(0);
 

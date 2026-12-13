@@ -3,6 +3,14 @@ import { POPOVER_PANEL_STYLE } from "../ui/Popover";
 import { Check, ChevronLeft, Copy, ExternalLink, Plus } from "lucide-react";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
+import { SEGMENTED_TRACK, segmentedItem } from "../ui/segmented-style";
+import { MarkdownRenderer } from "../MarkdownRenderer";
+import { JsonTree } from "./JsonTree";
+import { DelimitedTable } from "./DelimitedTable";
+import { SandboxedHtml } from "./SandboxedHtml";
+import { previewKindOf } from "../../lib/file-preview-kind";
+import { parseDelimited } from "../../lib/delimited";
+import { parse as parseYaml } from "yaml";
 import { useFileContent } from "../../hooks/useFileContent";
 import { useLatest } from "../../hooks/useLatest";
 import { useChangedLines } from "../../hooks/useChangedLines";
@@ -203,6 +211,29 @@ export function FileViewer({
   const lines = useMemo(() => (text === null ? [] : splitLines(text)), [text]);
   // Once per text: a re-render (a tick of the copied label, the checkbox) never re-scans the file.
   const tokens = useMemo(() => tokenizeLines(lines, language.fence), [lines, language.fence]);
+  // A file with a preview opens as its page; Raw keeps the numbered source, its line marks and selection a click away.
+  const kind = previewKindOf(relativePath);
+  const canPreview = text !== null && kind !== null && kind !== "docx";
+  const [view, setView] = useState<"preview" | "raw">("preview");
+  useEffect(() => setView("preview"), [relativePath]);
+  const isPreview = canPreview && view === "preview";
+  // Parsed only while the preview is on, so a huge or broken file does not slow Raw.
+  const parsed = useMemo<{ value: unknown } | { error: string } | null>(() => {
+    if (!isPreview || text === null || (kind !== "json" && kind !== "yaml")) return null;
+    try {
+      return { value: kind === "json" ? (JSON.parse(text) as unknown) : parseYaml(text) };
+    } catch (error) {
+      return { error: errorMessage(error) };
+    }
+  }, [isPreview, kind, text]);
+  const tableRows = useMemo(
+    () =>
+      isPreview && kind === "csv" && text !== null
+        ? parseDelimited(text, /\.tsv$/i.test(relativePath) ? "\t" : ",")
+        : null,
+    [isPreview, kind, text, relativePath],
+  );
+  const document = read.status === "ready" && read.content.kind === "document" ? read.content : null;
 
   useEffect(() => {
     if (!isCopied) return;
@@ -263,6 +294,26 @@ export function FileViewer({
     );
   }, [canInsertText, range, relativePath, lines, language.fence, clearSelection, insertTextRef]);
 
+  const previewBody: ReactNode = !isPreview ? null : kind === "markdown" ? (
+    <div className="min-h-0 flex-1 overflow-auto bg-ground px-5 py-4 select-text">
+      <MarkdownRenderer content={text ?? ""} />
+    </div>
+  ) : kind === "json" || kind === "yaml" ? (
+    <div className="min-h-0 flex-1 overflow-auto bg-ground">
+      {parsed && "error" in parsed ? (
+        <p role="alert" className="px-4 py-3 text-ui-sm text-danger">
+          {`This ${kind === "json" ? "JSON" : "YAML"} could not be read: ${parsed.error}`}
+        </p>
+      ) : parsed ? (
+        <JsonTree value={parsed.value} />
+      ) : null}
+    </div>
+  ) : kind === "csv" ? (
+    <div className="flex min-h-0 flex-1 flex-col bg-ground">{tableRows && <DelimitedTable rows={tableRows} />}</div>
+  ) : kind === "html" || kind === "svg" ? (
+    <SandboxedHtml html={text ?? ""} title={name} isSvg={kind === "svg"} />
+  ) : null;
+
   return (
     <section aria-label="File viewer" className="flex h-full min-h-0 flex-1 flex-col">
       <div className="flex h-11 shrink-0 items-center gap-1.5 border-b border-border px-2">
@@ -280,12 +331,14 @@ export function FileViewer({
           {isCopied ? <Check size={14} /> : <Copy size={14} />}
         </IconButton>
       </div>
-      {text !== null && (
+      {(text !== null || document !== null) && (
         <div className="flex h-8 shrink-0 items-center gap-2 border-b border-border pr-3 pl-4 text-caption text-fg-subtle">
           <span className="min-w-0 flex-1 truncate">
-            {language.name} · {lines.length} {lines.length === 1 ? "line" : "lines"} · Read only
+            {document
+              ? `Word document · ${formatSize(document.size)} · Read only`
+              : `${language.name} · ${lines.length} ${lines.length === 1 ? "line" : "lines"} · Read only`}
           </span>
-          {marker && (
+          {marker && text !== null && !isPreview && (
             <label className="flex shrink-0 items-center gap-1.5 text-fg-secondary">
               <input
                 type="checkbox"
@@ -295,6 +348,26 @@ export function FileViewer({
               />
               Mark changed lines
             </label>
+          )}
+          {canPreview && (
+            <div role="group" aria-label="File view" className={`${SEGMENTED_TRACK} shrink-0`}>
+              <button
+                type="button"
+                aria-pressed={view === "preview"}
+                onClick={() => setView("preview")}
+                className={segmentedItem(view === "preview", "px-2")}
+              >
+                Preview
+              </button>
+              <button
+                type="button"
+                aria-pressed={view === "raw"}
+                onClick={() => setView("raw")}
+                className={segmentedItem(view === "raw", "px-2")}
+              >
+                Raw
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -307,15 +380,19 @@ export function FileViewer({
       {read.status === "failed" && <Unshown failure={read.message} />}
       {read.status === "ready" &&
         (text !== null ? (
-          <FileLines
-            name={name}
-            lines={lines}
-            tokens={tokens}
-            changes={isMarking ? changes : NO_CHANGES}
-            bodyRef={bodyRef}
-            selected={canInsertText ? range : null}
-            overlay={addLines}
-          />
+          isPreview ? (
+            previewBody
+          ) : (
+            <FileLines
+              name={name}
+              lines={lines}
+              tokens={tokens}
+              changes={isMarking ? changes : NO_CHANGES}
+              bodyRef={bodyRef}
+              selected={canInsertText ? range : null}
+              overlay={addLines}
+            />
+          )
         ) : read.content.kind === "video" ? (
           <FileVideo rootPath={rootPath} relativePath={relativePath} size={read.content.size} version={version} />
         ) : read.content.kind === "preview" ? (
@@ -326,6 +403,8 @@ export function FileViewer({
             size={read.content.size}
             version={version}
           />
+        ) : read.content.kind === "document" ? (
+          <SandboxedHtml html={read.content.html} title={name} />
         ) : (
           <Unshown content={read.content} />
         ))}

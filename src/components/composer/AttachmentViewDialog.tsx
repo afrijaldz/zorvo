@@ -6,6 +6,7 @@ import { readAttachmentFile, readAttachmentPreview } from "../../lib/attachment-
 import { fileNameOf } from "../../lib/attachments";
 import { formatSize, PREVIEW_LABEL, type FileContent, type PreviewMime } from "../../lib/file-content";
 import { ImagePreview, PdfPreview } from "../files/FilePreview";
+import { SandboxedHtml } from "../files/SandboxedHtml";
 import { IconButton } from "../ui/IconButton";
 
 export interface AttachmentViewDialogProps {
@@ -35,6 +36,8 @@ function metaLine(content: FileContent | null): string | null {
       return `${PREVIEW_LABEL[content.mime]} · ${formatSize(content.size)}`;
     case "video":
       return `Video · ${formatSize(content.size)}`;
+    case "document":
+      return `Word document · ${formatSize(content.size)}`;
     default:
       return formatSize(content.size);
   }
@@ -132,6 +135,8 @@ function Body({ content, sessionId, path, name }: { content: FileContent; sessio
       );
     case "video":
       return <Unshown path={path}>Videos are not previewed here.</Unshown>;
+    case "document":
+      return <SandboxedHtml html={content.html} title={name} />;
   }
 }
 

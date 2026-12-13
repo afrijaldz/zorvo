@@ -174,14 +174,14 @@ fn docx_content(path: &Path, size: u64) -> Result<FileContent, String> {
             Ok(None) if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = reader.join();
+                // The reader is not joined: a converter child that inherited the pipe could hold it
+                // open past the kill, and joining would defeat the deadline. It ends on its own.
                 return Err("The document could not be read in time.".to_string());
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(50)),
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = reader.join();
                 return Err(format!("Cannot read the document: {e}"));
             }
         }
@@ -196,10 +196,10 @@ fn docx_content(path: &Path, size: u64) -> Result<FileContent, String> {
             limit: MAX_DOCX_HTML_BYTES,
         });
     }
-    Ok(FileContent::Document {
-        html: String::from_utf8_lossy(&bytes).into_owned(),
-        size,
-    })
+    match String::from_utf8(bytes) {
+        Ok(html) => Ok(FileContent::Document { html, size }),
+        Err(_) => Ok(FileContent::Binary { size }),
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

@@ -218,6 +218,8 @@ fn client() -> reqwest::Client {
     // stack, while the proxy passes its own ring-based config through `use_preconfigured_tls`.
     static PROVIDER: std::sync::Once = std::sync::Once::new();
     PROVIDER.call_once(|| {
+        #[allow(deprecated)]
+        // ring offers no post-quantum key exchange; the test uses what the proxy does.
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
     reqwest::Client::builder()

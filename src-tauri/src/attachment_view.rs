@@ -46,7 +46,8 @@ fn same_file(sent: &str, path: &str) -> bool {
     Path::new(sent) == Path::new(path)
 }
 
-/// Whether `paths`, the session's attachments, lists `path`.
+/// Whether `paths`, the session's attachments, lists `path`. The UI passes the string the transcript
+/// stored (`message.attachments`), so comparing as paths is enough and no resolution is needed.
 pub fn has_attachment(paths: &[String], path: &str) -> bool {
     paths.iter().any(|sent| same_file(sent, path))
 }

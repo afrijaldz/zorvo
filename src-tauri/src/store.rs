@@ -510,7 +510,9 @@ struct CachedState {
 }
 
 /// A session's attachment paths and the stamp of the transcript they came from, so a change made
-/// outside `save_transcript` is noticed instead of served stale.
+/// outside `save_transcript` is noticed instead of served stale. A rewrite that keeps both the size
+/// and the modified time (a coarse filesystem clock) is not noticed, which is fine while only
+/// `save_transcript` writes a transcript during a run.
 struct CachedAttachments {
     stamp: Option<(SystemTime, u64)>,
     paths: Vec<String>,

@@ -4,16 +4,16 @@
 //! file, so it often lies outside every workspace: the Files panel's rules
 //! (`files::resolve_inside_root`, `files::ensure_known_workspace`) would refuse exactly the file
 //! the user wants to look at. These commands read only a path the session's saved transcript lists
-//! as one of its attachments, so the webview can never name a file the user did not send. What a
-//! file may show is still bounded by its contents: a regular file, an image or a PDF told apart by
-//! its magic bytes under the preview cap, or UTF-8 text without a NUL near its start under the text
-//! cap. The webview never loads the file itself: what it can show comes back over IPC.
+//! as one of its attachments (`store::AppStore::attachment_paths`, cached per session so a click
+//! does not re-read the whole transcript), so the webview can never name a file the user did not
+//! send. What a file may show is still bounded by its contents: a regular file, an image or a PDF
+//! told apart by its magic bytes under the preview cap, or UTF-8 text without a NUL near its start
+//! under the text cap. The webview never loads the file itself: what it can show comes back over IPC.
 //!
 //! A refusal never repeats the path, as with every other path the UI sends.
 
 use std::path::Path;
 
-use serde_json::Value;
 use tauri::ipc::Response;
 use tauri::State;
 
@@ -40,22 +40,32 @@ fn file_path(path: &str) -> Result<&Path, String> {
     Ok(target)
 }
 
-/// Whether `messages` lists `path` among the attachments the user sent.
-pub fn has_attachment(messages: &[Value], path: &str) -> bool {
-    messages.iter().any(|message| {
-        message
-            .get("attachments")
-            .and_then(Value::as_array)
-            .is_some_and(|paths| paths.iter().any(|sent| sent.as_str() == Some(path)))
-    })
+/// Whether `sent` and `path` name the same file: equal as paths (a trailing slash or a repeated
+/// separator does not matter), or the same file once both resolve.
+fn same_file(sent: &str, path: &str) -> bool {
+    if Path::new(sent) == Path::new(path) {
+        return true;
+    }
+    match (
+        Path::new(sent).canonicalize(),
+        Path::new(path).canonicalize(),
+    ) {
+        (Ok(sent), Ok(path)) => sent == path,
+        _ => false,
+    }
+}
+
+/// Whether `paths`, the session's attachments, lists `path`.
+pub fn has_attachment(paths: &[String], path: &str) -> bool {
+    paths.iter().any(|sent| same_file(sent, path))
 }
 
 /// Refuses `path` unless the session's transcript lists it as an attachment.
 fn ensure_attached(store: &AppStore, session_id: &str, path: &str) -> Result<(), String> {
-    let messages = store
-        .load_transcript(session_id)
+    let paths = store
+        .attachment_paths(session_id)
         .map_err(|_| NOT_ATTACHED.to_string())?;
-    if has_attachment(&messages, path) {
+    if has_attachment(&paths, path) {
         Ok(())
     } else {
         Err(NOT_ATTACHED.to_string())
@@ -166,11 +176,30 @@ mod tests {
             json!({ "role": "user", "attachments": ["/w/a.png", "/w/report.pdf"] }),
             json!({ "role": "agent", "content": "done" }),
         ];
+        let sent = crate::store::attachments_in(&messages);
 
-        assert!(has_attachment(&messages, "/w/report.pdf"));
-        assert!(!has_attachment(&messages, "/w/other.pdf"));
+        assert!(has_attachment(&sent, "/w/report.pdf"));
+        assert!(!has_attachment(&sent, "/w/other.pdf"));
         assert!(!has_attachment(&[], "/w/a.png"));
-        assert!(!has_attachment(&[json!({ "role": "user" })], "/w/a.png"));
+        assert!(!has_attachment(
+            &crate::store::attachments_in(&[json!({ "role": "user" })]),
+            "/w/a.png"
+        ));
+    }
+
+    #[test]
+    fn matches_a_trailing_slash_and_the_same_file_behind_a_link() {
+        assert!(same_file("/w/report.pdf", "/w/report.pdf/"));
+        assert!(!same_file("/w/report.pdf", "/w/other.pdf"));
+
+        let dir = Temp::new("same-file");
+        let file = dir.write("report.pdf", b"%PDF-1.7");
+        #[cfg(unix)]
+        {
+            let link = dir.0.join("latest.pdf");
+            std::os::unix::fs::symlink(&file, &link).expect("symlink");
+            assert!(same_file(&file, link.to_str().unwrap()));
+        }
     }
 
     #[test]

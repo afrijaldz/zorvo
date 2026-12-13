@@ -5,7 +5,7 @@
 //! through a temporary file and a rename so an interrupted write cannot leave a
 //! half-written `state.json` behind to break the next launch.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -536,9 +536,28 @@ pub struct AppStore {
     /// Sessions whose transcript was deleted in this run: a save that was already
     /// queued must not write the file back after the delete.
     deleted_transcripts: Mutex<HashSet<String>>,
+    /// The attachment paths each session's transcript lists, so opening a file chip or a Sources row
+    /// does not read and parse the whole transcript again. Filled by `save_transcript` and on the
+    /// first `attachment_paths`, dropped when that session's transcript is deleted.
+    attachments: Mutex<HashMap<String, Vec<String>>>,
     /// The worktrees folder of the pre-rename data dir, whose worktrees saved
     /// sessions still use in place and may need to remove.
     legacy_worktrees_root: Option<PathBuf>,
+}
+
+/// The attachment paths a transcript's messages list, in the order the user sent them.
+pub fn attachments_in(messages: &[serde_json::Value]) -> Vec<String> {
+    messages
+        .iter()
+        .flat_map(|message| {
+            message
+                .get("attachments")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+        })
+        .filter_map(|path| path.as_str().map(str::to_string))
+        .collect()
 }
 
 /// A saved worktree, or none when it is malformed: a bad entry must not make
@@ -764,6 +783,7 @@ impl AppStore {
             state_write: Mutex::new(()),
             transcript_write: Mutex::new(()),
             deleted_transcripts: Mutex::new(HashSet::new()),
+            attachments: Mutex::new(HashMap::new()),
             legacy_worktrees_root: None,
         }
     }
@@ -936,6 +956,31 @@ impl AppStore {
             .map_err(|e| format!("Failed to parse transcript '{}': {}", session_id, e))
     }
 
+    /// The paths `session_id`'s transcript lists among the user's attachments, from the cache or one
+    /// read of the transcript.
+    pub fn attachment_paths(&self, session_id: &str) -> Result<Vec<String>, String> {
+        validate_session_id(session_id)?;
+        if let Some(cached) = self
+            .attachments
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(session_id).cloned())
+        {
+            return Ok(cached);
+        }
+        let messages = self.load_transcript(session_id)?;
+        let paths = attachments_in(&messages);
+        self.remember_attachments(session_id, paths.clone());
+        Ok(paths)
+    }
+
+    /// Keeps `paths` as what `session_id`'s transcript lists, for the next read.
+    fn remember_attachments(&self, session_id: &str, paths: Vec<String>) {
+        if let Ok(mut cache) = self.attachments.lock() {
+            cache.insert(session_id.to_string(), paths);
+        }
+    }
+
     /// Writes a session's transcript, replacing any previous copy atomically, and returns
     /// its size in bytes, which the UI uses to space out the next write.
     pub fn save_transcript(
@@ -980,6 +1025,7 @@ impl AppStore {
             &dir.join(unique_tmp_name(session_id)),
             json.as_bytes(),
         )?;
+        self.remember_attachments(session_id, attachments_in(messages));
         Ok(json.len())
     }
 
@@ -994,6 +1040,9 @@ impl AppStore {
             .transcript_write
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Ok(mut cache) = self.attachments.lock() {
+            cache.remove(session_id);
+        }
         let path = self.transcript_path(session_id);
 
         match fs::remove_file(&path) {
@@ -1163,6 +1212,34 @@ mod tests {
         store.save_transcript("s-1", &messages).expect("late save");
 
         assert!(!root.join("transcripts").join("s-1.json").exists());
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn attachment_paths_come_from_the_saved_transcript_and_leave_with_it() {
+        let root = std::env::temp_dir().join(format!(
+            "zorvo-store-attachments-{}-{}",
+            std::process::id(),
+            unix_millis_now()
+        ));
+        let store = AppStore::new(root.clone());
+        store
+            .save_transcript(
+                "s-1",
+                &[
+                    serde_json::json!({ "role": "user", "attachments": ["/w/a.png", "/w/b.pdf"] }),
+                    serde_json::json!({ "role": "agent", "content": "ok" }),
+                ],
+            )
+            .expect("save");
+
+        assert_eq!(
+            store.attachment_paths("s-1").expect("paths"),
+            vec!["/w/a.png".to_string(), "/w/b.pdf".to_string()]
+        );
+
+        store.delete_transcript("s-1").expect("delete");
+        assert!(store.attachment_paths("s-1").expect("gone").is_empty());
         fs::remove_dir_all(root).ok();
     }
 

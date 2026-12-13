@@ -94,6 +94,8 @@ describe("usePullRequest after a failure", () => {
     });
     await waitFor(() => expect(result.current?.state).toBe("merged"));
     expect(result.current?.checks.passing).toBe(3);
+    // A fresh read replaces the status, so the stale mark is gone.
+    expect(result.current?.stale).toBeUndefined();
   });
 });
 

@@ -17,7 +17,7 @@ const pr = (branch: string, number: number, url = `https://github.com/org/repo/p
   url,
   state: 'open',
   isDraft: false,
-  checks: { passing: 1, failing: 0, pending: 0 },
+  checks: { passing: 1, failing: 0, pending: 0, skipped: 0 },
 });
 
 const makeSession = (id: string, overrides: Partial<Session> = {}): Session => ({

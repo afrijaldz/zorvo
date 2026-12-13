@@ -10,7 +10,7 @@ const internals = () => (window as unknown as { __TAURI_INTERNALS__: TauriIntern
 const SESSION: Session = { id: "s-1", name: "Status words", profileId: "claude-acp", cwd: "/w/zorvo", status: "running", createdAt: 1, transport: "acp" };
 const USER: ChatMessage = { id: "u-1", role: "user", content: "Do it", timestamp: 1 };
 const REPLY: ChatMessage = { id: "a-1", role: "agent", content: "Done.", timestamp: 2, isComplete: true, endedNormally: true, nextStep: { recap: "Done.", pick: "create_pr" } };
-const PR = { branch: "feat/x", number: 7, title: "t", url: "https://github.com/o/r/pull/7", state: "open", isDraft: false, checks: { passing: 1, failing: 0, pending: 0 }, mergeState: "CLEAN" };
+const PR = { branch: "feat/x", number: 7, title: "t", url: "https://github.com/o/r/pull/7", state: "open", isDraft: false, checks: { passing: 1, failing: 0, pending: 0, skipped: 0 }, mergeState: "CLEAN" };
 
 beforeEach(() => {
   const spy = vi.spyOn(internals(), "invoke");

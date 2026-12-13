@@ -10,31 +10,23 @@ export interface PullRequestStatus {
   url: string;
   state: 'open' | 'merged' | 'closed' | string;
   isDraft: boolean;
-  checks: { passing: number; failing: number; pending: number };
+  checks: { passing: number; failing: number; pending: number; skipped: number };
   /** GitHub's `mergeStateStatus` (`CLEAN`, `BLOCKED`, `DIRTY`, …), when gh gave one. */
   mergeState?: string;
 }
 
 /** How often an open session's pull request is read again while the window shows it. */
-const REFRESH_INTERVAL_MS = 60_000;
-
-/**
- * Failed reads in a row before the last pull request is no longer shown: one
- * slow `gh` after the Mac wakes is a blip, a lasting failure (signed out,
- * offline) would otherwise leave old checks on screen as if current.
- */
-export const MAX_FAILED_READS = 3;
+const REFRESH_INTERVAL_MS = 15_000;
 
 /**
  * The pull request for the branch checked out at `path` (the backend reads
  * it each time, so a branch the agent just made counts at once): read when
  * the path changes, when the window regains focus, when `refreshKey` changes
- * (an agent's turn ended: it may have pushed), and every minute.
+ * (an agent's turn ended: it may have pushed), and every 15 seconds.
  *
  * Every read is a background refresh, so a failure (gh not signed in, offline,
- * a timeout after the Mac wakes) is not shown as a notice: the last known pull
- * request stays, and the next tick or focus tries again. After
- * `MAX_FAILED_READS` failures in a row it is no longer shown.
+ * a timeout after the Mac wakes) is not shown as a notice and keeps the last
+ * pull request, rather than blanking the row until a read works again.
  */
 export function usePullRequest(
   path: string | undefined,
@@ -48,21 +40,16 @@ export function usePullRequest(
     if (!path) return;
     let isCancelled = false;
     let latestRead = 0;
-    let failedReads = 0;
     const load = () => {
       const read = ++latestRead;
       invoke<PullRequestStatus | null>('session_pull_request', { path })
         .then((pullRequest) => {
           if (isCancelled || read !== latestRead) return;
-          failedReads = 0;
           setState({ path, pullRequest: pullRequest ?? null });
         })
         .catch(() => {
-          // A background read never interrupts, and an older answer that
-          // arrives after a newer read started counts for nothing.
-          if (isCancelled || read !== latestRead) return;
-          failedReads += 1;
-          if (failedReads >= MAX_FAILED_READS) setState({ path, pullRequest: null });
+          // A background read never interrupts; the last pull request stays, and the next
+          // tick or focus tries again. An answer older than a newer read counts for nothing.
         });
     };
     load();

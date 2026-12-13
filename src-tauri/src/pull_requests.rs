@@ -24,6 +24,8 @@ pub struct CheckCounts {
     pub passing: u32,
     pub failing: u32,
     pub pending: u32,
+    /// Checks that did not run (`NEUTRAL` or `SKIPPED`), as GitHub lists them apart from the rest.
+    pub skipped: u32,
 }
 
 /// The fields `session_pull_request` asks gh for.
@@ -74,7 +76,8 @@ fn check_bucket(check: &Value) -> Option<&'static str> {
         return Some("pending");
     }
     match conclusion.as_str() {
-        "SUCCESS" | "NEUTRAL" | "SKIPPED" => Some("passing"),
+        "SUCCESS" => Some("passing"),
+        "NEUTRAL" | "SKIPPED" => Some("skipped"),
         "FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE" | "STALE" => {
             Some("failing")
         }
@@ -95,6 +98,7 @@ fn pull_request_of(pr: &Value, branch: &str) -> PullRequestStatus {
             Some("passing") => checks.passing += 1,
             Some("failing") => checks.failing += 1,
             Some("pending") => checks.pending += 1,
+            Some("skipped") => checks.skipped += 1,
             _ => {}
         }
     }
@@ -676,7 +680,8 @@ mod tests {
             CheckCounts {
                 passing: 1,
                 failing: 1,
-                pending: 0
+                pending: 0,
+                skipped: 0
             }
         );
         assert_eq!(list[1].branch, "release/0.13.1");
@@ -729,7 +734,8 @@ mod tests {
             CheckCounts {
                 passing: 2,
                 failing: 1,
-                pending: 2
+                pending: 2,
+                skipped: 0
             }
         );
     }
@@ -756,7 +762,7 @@ mod tests {
     }
 
     #[test]
-    fn counts_skipped_and_neutral_checks_as_passing_and_cancelled_as_failing() {
+    fn counts_skipped_and_neutral_checks_apart_and_cancelled_as_failing() {
         let listed = r#"[{"number":1,"title":"t","url":"u","state":"MERGED","isDraft":false,"statusCheckRollup":[
               {"status":"COMPLETED","conclusion":"SKIPPED"},
               {"status":"COMPLETED","conclusion":"NEUTRAL"},
@@ -770,9 +776,10 @@ mod tests {
         assert_eq!(
             pr.checks,
             CheckCounts {
-                passing: 2,
+                passing: 0,
                 failing: 1,
-                pending: 0
+                pending: 0,
+                skipped: 2
             }
         );
     }

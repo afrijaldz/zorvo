@@ -63,12 +63,14 @@ export function pullRequestChecksSummary(pullRequest: PullRequestStatus): PullRe
 export function pullRequestLine(pullRequest: PullRequestStatus): string {
   const look = pullRequestLook(pullRequest);
   const state = pullRequestStateWord(pullRequest);
-  const { passing, failing, pending } = pullRequest.checks;
+  const { passing, failing, pending, skipped } = pullRequest.checks;
   const total = passing + failing + pending;
   if (total === 0 || look === 'merged' || look === 'closed') return state;
-  if (failing > 0) return `${state} · ${failing} of ${total} checks failing`;
-  if (pending > 0) return `${state} · ${pending} of ${total} checks running`;
-  return `${state} · checks passing`;
+  // GitHub lists a check that did not run apart from the rest; say so without counting it as passed.
+  const apart = skipped > 0 ? ` · ${skipped} skipped` : '';
+  if (failing > 0) return `${state} · ${failing} of ${total} checks failing${apart}`;
+  if (pending > 0) return `${state} · ${pending} of ${total} checks running${apart}`;
+  return `${state} · checks passing${apart}`;
 }
 
 /** What the sidebar knows about one folder: its checked-out branch and its newest pull requests. */

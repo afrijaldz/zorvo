@@ -51,7 +51,7 @@ const pullRequest = (number: number, title: string): Overview["pullRequests"][nu
   url: `https://github.com/o/r/pull/${number}`,
   state: "open",
   isDraft: false,
-  checks: { passing: 5, failing: 0, pending: 0 },
+  checks: { passing: 5, failing: 0, pending: 0, skipped: 0 },
 });
 
 const section = (card: HTMLElement, name: string | RegExp) => within(card).getByRole("region", { name });
@@ -227,9 +227,9 @@ describe("OverviewCard", () => {
   it("renders inline semantic checks status on open pull request rows", () => {
     const { card } = show({
       pullRequests: [
-        { ...pullRequest(368, "Fix notifications"), checks: { passing: 8, failing: 1, pending: 0 } },
-        { ...pullRequest(367, "Add folder menu"), checks: { passing: 6, failing: 0, pending: 2 } },
-        { ...pullRequest(366, "Narrow chat column"), checks: { passing: 9, failing: 0, pending: 0 } },
+        { ...pullRequest(368, "Fix notifications"), checks: { passing: 8, failing: 1, pending: 0, skipped: 0 } },
+        { ...pullRequest(367, "Add folder menu"), checks: { passing: 6, failing: 0, pending: 2, skipped: 0 } },
+        { ...pullRequest(366, "Narrow chat column"), checks: { passing: 9, failing: 0, pending: 0, skipped: 0 } },
       ],
     });
     const listed = section(card, /^Pull requests/);

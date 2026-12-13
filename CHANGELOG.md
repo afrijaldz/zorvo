@@ -6,6 +6,8 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ### Fixed
 
+- **PR checks read like GitHub's.** A skipped or neutral check is counted apart from the passed ones and named in the row's tooltip, so a row no longer says "10/10 passed" when GitHub shows 9 passed and 1 skipped.
+- **A PR status stays put.** A failed `gh` read keeps the last status instead of blanking the row, and the session's folder is read every 10 seconds while focused (5 seconds after a focus return).
 - **A file in Sources opens.** A source that is not a picture, and lives outside the session's folder, was a label that did nothing; it now opens in a read-only viewer (text, images and PDFs) — only for a file the session actually sent, and anything the viewer cannot draw says why and offers Show in Finder. The same viewer opens a file's chip in a sent message.
 - **A computer-use request with nothing to allow says so.** When every app it names is Zorvo itself or not on this Mac, Allow stays off and the card now asks for Deny instead of telling the user to tick one.
 - **A background agent's row opens its recent activity.** A subagent that Zorvo tracks through child updates had no tab to open, so its row did nothing when clicked. It now expands in place to list the last few things it did, and a row with nothing to show stays plain text.

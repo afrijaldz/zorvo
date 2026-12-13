@@ -15,7 +15,7 @@ const STATS = [
   { path: "b.ts", oldPath: null, kind: "modified", added: 2, removed: 1, isBinary: false, version: "1" },
 ];
 const BRANCH = { branch: "feat/status-words", upstream: "origin/feat/status-words", ahead: 1, isDefaultBranch: false };
-const PR: PullRequestStatus = { branch: "feat/status-words", number: 325, title: "t", url: "https://github.com/o/r/pull/325", state: "open", isDraft: false, checks: { passing: 9, failing: 0, pending: 0 }, mergeState: "CLEAN" };
+const PR: PullRequestStatus = { branch: "feat/status-words", number: 325, title: "t", url: "https://github.com/o/r/pull/325", state: "open", isDraft: false, checks: { passing: 9, failing: 0, pending: 0, skipped: 0 }, mergeState: "CLEAN" };
 const shell = (ports: number[], sessionId = "s-1"): BackgroundTask => ({ id: `process:${ports[0]}`, kind: "shell", name: "pnpm dev", status: "Running", startedAt: 1, sessionId, pid: 9, ports });
 
 let spy: { mock: { calls: unknown[][] }; mockClear: () => void; mockImplementation: (fn: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>) => void };
@@ -42,7 +42,7 @@ describe("useNextStepFacts", () => {
       ahead: 1,
       hasUpstream: true,
       isDefaultBranch: false,
-      pr: { number: 325, url: "https://github.com/o/r/pull/325", state: "open", checks: { passing: 9, failing: 0, pending: 0 }, mergeState: "CLEAN" },
+      pr: { number: 325, url: "https://github.com/o/r/pull/325", state: "open", checks: { passing: 9, failing: 0, pending: 0, skipped: 0 }, mergeState: "CLEAN" },
       preview: { port: 3000, command: "pnpm dev" },
     });
     expect(calls("session_diff_stats")[0][1]).toEqual({ path: SESSION.cwd, target: "head" });

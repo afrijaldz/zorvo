@@ -41,6 +41,18 @@ describe("Composer attachments", () => {
     expect(screen.queryByRole("img", { name: "shot.png" })).toBeNull();
   });
 
+  it("opens a file chip in the read-only viewer", async () => {
+    const onAttach = vi.fn().mockResolvedValue(["/Users/me/notes.md"]);
+    render(<ComposerDock onSendMessage={vi.fn()} onAttach={onAttach} attachAsFiles />);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Add attachment" }));
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Open notes.md" }));
+
+    expect(await screen.findByRole("heading", { name: "notes.md" })).toBeTruthy();
+  });
+
   it("can send attachments without text", async () => {
     const onSendMessage = vi.fn();
     const ref = createRef<ComposerHandle>();

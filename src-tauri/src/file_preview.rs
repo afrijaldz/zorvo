@@ -30,24 +30,30 @@ pub fn viewable_type(path: &Path) -> Result<Option<&'static str>, String> {
 /// a pipe with no writer would block.
 pub fn read_preview_bytes(root: &str, relative: &str) -> Result<Vec<u8>, String> {
     let (_, target) = resolve_inside_root(root, relative)?;
-    let metadata =
-        std::fs::metadata(&target).map_err(|e| format!("Cannot read {relative:?}: {e}"))?;
+    preview_bytes_at(&target, relative)
+}
+
+/// The bytes of `target`, a regular image or PDF no larger than [`MAX_PREVIEW_BYTES`], with `label`
+/// naming it in any error. A folder, a pipe or a socket is refused from its metadata, since opening
+/// a pipe with no writer would block.
+pub fn preview_bytes_at(target: &Path, label: &str) -> Result<Vec<u8>, String> {
+    let metadata = std::fs::metadata(target).map_err(|e| format!("Cannot read {label:?}: {e}"))?;
     if !metadata.is_file() {
-        return Err(format!("{relative:?} is not a file"));
+        return Err(format!("{label:?} is not a file"));
     }
     if metadata.len() > MAX_PREVIEW_BYTES {
-        return Err(format!("{relative:?} is too large to preview"));
+        return Err(format!("{label:?} is too large to preview"));
     }
-    if viewable_type(&target)?.is_none() {
-        return Err(format!("{relative:?} is not an image or a PDF"));
+    if viewable_type(target)?.is_none() {
+        return Err(format!("{label:?} is not an image or a PDF"));
     }
     // One byte past the cap: a file that grew since the metadata was read is still bounded.
     let mut bytes = Vec::new();
-    std::fs::File::open(&target)
+    std::fs::File::open(target)
         .and_then(|file| file.take(MAX_PREVIEW_BYTES + 1).read_to_end(&mut bytes))
-        .map_err(|e| format!("Cannot read {relative:?}: {e}"))?;
+        .map_err(|e| format!("Cannot read {label:?}: {e}"))?;
     if bytes.len() as u64 > MAX_PREVIEW_BYTES {
-        return Err(format!("{relative:?} is too large to preview"));
+        return Err(format!("{label:?} is too large to preview"));
     }
     Ok(bytes)
 }

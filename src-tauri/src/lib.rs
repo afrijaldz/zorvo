@@ -4,6 +4,7 @@ pub mod app_update;
 pub mod appearance;
 pub mod artifacts;
 pub mod attachment_paths;
+pub mod attachment_view;
 pub mod attachments;
 pub mod background_processes;
 pub mod branch_state;
@@ -812,6 +813,8 @@ pub fn run() {
             file_preview::read_workspace_preview,
             files::remember_workspace,
             attachments::attachment_preview,
+            attachment_view::read_attachment_file,
+            attachment_view::read_attachment_preview,
             pasted_images::save_pasted_image,
             workspace_files::workspace_files,
             git_info::workspace_details,

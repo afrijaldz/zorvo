@@ -41,6 +41,7 @@ import { formatRelativeTime } from "../../lib/relative-time";
 import { newestVersion } from "../../lib/artifacts";
 import { SECTION_CAP, type Overview, type OverviewTask } from "../../lib/session-overview";
 import { ImagePreviewDialog } from "../composer/ImagePreviewDialog";
+import { AttachmentViewDialog } from "../composer/AttachmentViewDialog";
 import { IconButton } from "../ui/IconButton";
 
 export interface OverviewCardProps {
@@ -248,12 +249,13 @@ function RunningSection({ overview, onOpenTask }: { overview: Overview; onOpenTa
   );
 }
 
-function SourceRow({ path, isImage, filesRoot, onPreview, onOpenFile }: {
+function SourceRow({ path, isImage, filesRoot, onPreview, onOpenFile, onView }: {
   path: string;
   isImage: boolean;
   filesRoot?: string;
   onPreview: (path: string) => void;
   onOpenFile: (relative: string) => void;
+  onView: (path: string) => void;
 }) {
   const relative = filesRoot ? pathInFolder(path, filesRoot) : null;
   const Icon = isImage ? ImageIcon : FileText;
@@ -271,11 +273,12 @@ function SourceRow({ path, isImage, filesRoot, onPreview, onOpenFile }: {
       </button>
     );
   }
+  // A file outside the folder has no place in the Files panel; it opens in the attachment viewer.
   if (relative === null) {
     return (
-      <div title={path} className={STILL_ROW}>
+      <button type="button" title={path} onClick={() => onView(path)} className={ROW}>
         {body}
-      </div>
+      </button>
     );
   }
   return (
@@ -335,6 +338,7 @@ export function OverviewCard({
   onOpenUrl,
 }: OverviewCardProps) {
   const [previewPath, setPreviewPath] = useState<string | null>(null);
+  const [viewPath, setViewPath] = useState<string | null>(null);
   const cardRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -448,7 +452,7 @@ export function OverviewCard({
         {overview.sources.length > 0 && (
           <Section id="overview-sources" title="Sources" count={overview.sources.length}>
             {overview.sources.map((source) => (
-              <SourceRow key={source.path} {...source} filesRoot={filesRoot} onPreview={setPreviewPath} onOpenFile={onOpenFile} />
+              <SourceRow key={source.path} {...source} filesRoot={filesRoot} onPreview={setPreviewPath} onOpenFile={onOpenFile} onView={setViewPath} />
             ))}
           </Section>
         )}
@@ -472,6 +476,7 @@ export function OverviewCard({
         )}
       </section>
       {previewPath && <ImagePreviewDialog path={previewPath} onClose={() => setPreviewPath(null)} />}
+      {viewPath && <AttachmentViewDialog path={viewPath} onClose={() => setViewPath(null)} />}
     </>
   );
 }

@@ -3,6 +3,7 @@ import { FileText, Image as ImageIcon, X } from "lucide-react";
 import { fileNameOf, isImagePath } from "../../lib/attachments";
 import { useAttachmentPreview } from "../../hooks/useAttachmentPreview";
 import { ImagePreviewDialog } from "./ImagePreviewDialog";
+import { AttachmentViewDialog } from "./AttachmentViewDialog";
 
 export interface AttachmentChipsProps {
   paths: readonly string[];
@@ -72,6 +73,7 @@ function ImageAttachment({
 /** Files attached to a message, by name: images as thumbnails, other files as chips. */
 export function AttachmentChips({ paths, onRemove }: AttachmentChipsProps) {
   const [openPath, setOpenPath] = useState<string | null>(null);
+  const [viewPath, setViewPath] = useState<string | null>(null);
 
   return (
     <>
@@ -87,14 +89,23 @@ export function AttachmentChips({ paths, onRemove }: AttachmentChipsProps) {
               title={path}
               className="flex items-center gap-1 rounded-md bg-chip px-2 py-0.5 text-caption text-fg-secondary"
             >
-              <FileText size={11} className="text-fg-subtle" />
-              <span className="max-w-48 truncate">{name}</span>
+              <button
+                type="button"
+                aria-label={`Open ${name}`}
+                aria-haspopup="dialog"
+                onClick={() => setViewPath(path)}
+                className="focus-ring flex min-w-0 items-center gap-1 rounded-sm"
+              >
+                <FileText size={11} className="text-fg-subtle" />
+                <span className="max-w-48 truncate">{name}</span>
+              </button>
               {onRemove && <RemoveButton name={name} onRemove={() => onRemove(path)} />}
             </li>
           );
         })}
       </ul>
       {openPath && <ImagePreviewDialog path={openPath} onClose={() => setOpenPath(null)} />}
+      {viewPath && <AttachmentViewDialog path={viewPath} onClose={() => setViewPath(null)} />}
     </>
   );
 }

@@ -73,7 +73,7 @@ Below 900 px the card is hidden and its pill shows instead. Popouts get no card,
 |---|---|---|---|
 | Environment | Changes (`+a −r`), Files (folder name), branch (`into <base>`) | `useInspector`'s stats, `session.cwd`, `worktree.branch` / git info | `inspector.show("changes")`, `show("files")`, the branch row opens Changes |
 | Running | Subagents and shell commands of this session, newest first; finished ones fold under "N finished"; a failed one stays visible | `useBackgroundTasks` filtered to the session, plus subagent tools from `lib/task-view.ts` (`subagentTaskOf`) | The existing `openTask` (`inspector.show("tasks")` with the tab) |
-| Sources | Files the user attached in this session | Attachments of the session's user messages | The file viewer for workspace files, the image preview for pasted images |
+| Sources | Files the user attached in this session | Attachments of the session's user messages | The file viewer for workspace files, the image preview for pasted images, the attachment viewer for a file outside the folder |
 | Output | Artifact pages, then files the agent created | `useArtifacts` for the session, plus tools with a diff whose `isNewFile` is true and `completed` status | A page opens the Output tab on it; a file opens the file viewer |
 | Pull request | Title, `#n`, state, checks, review | Part 5's PR data for the session's branch | `open_external_url(url)` |
 

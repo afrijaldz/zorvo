@@ -48,7 +48,7 @@ function useBlobUrl(bytes: Uint8Array<ArrayBuffer>, mime: string): string | null
   return url;
 }
 
-function ImagePreview({ bytes, mime, name, size }: { bytes: Uint8Array<ArrayBuffer>; mime: PreviewMime; name: string; size: number }) {
+export function ImagePreview({ bytes, mime, name, size }: { bytes: Uint8Array<ArrayBuffer>; mime: PreviewMime; name: string; size: number }) {
   const url = useBlobUrl(bytes, mime);
   const [dimensions, setDimensions] = useState<string | null>(null);
   // Per bytes: a file that is fixed and read again gets another try.

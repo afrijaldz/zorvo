@@ -232,6 +232,9 @@ describe("overviewOf with Qwen Code's background agents", () => {
       ],
     });
     expect(overview.tasks.map((task) => task.detail)).toEqual(["grep: foo", "Explore", "think", "Subagent"]);
+    // The row carries the whole short list, which the card opens in place.
+    const row = overview.tasks.find((task) => task.key === "agent-task:a");
+    expect(row?.activities?.map((activity) => activity.name)).toEqual(["read_file", "grep"]);
   });
 
   it("leaves out a task a foreground subagent with steps already shows", () => {

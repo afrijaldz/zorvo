@@ -56,6 +56,8 @@ export interface ChatCanvasProps {
   agentName?: string;
   /** The session on screen, so a reply can read its inline visuals. Absent in a popout. */
   visualSessionId?: string;
+  /** The session whose transcript holds these messages, so an attachment can be opened. */
+  sessionId?: string;
   /** The agent's id, for its logo over each reply. */
   agentProfileId?: string;
   /** No agent id: fork with the session's own agent. */
@@ -140,6 +142,7 @@ export function ChatCanvas({
   onJumped,
   agentName = DEFAULT_AGENT_NAME,
   visualSessionId,
+  sessionId,
   agentProfileId,
   onForkBranch,
   forkAgents,
@@ -345,6 +348,7 @@ export function ChatCanvas({
               agentName={agentName}
               agentProfileId={agentProfileId}
               visualSessionId={visualSessionId}
+              sessionId={sessionId}
               isLast={msg === lastMessage}
               // Only the row the box belongs to gets the view, so the others keep their memo.
               nextStep={nextStep === undefined ? undefined : nextStep?.messageId === msg.id ? nextStep : null}

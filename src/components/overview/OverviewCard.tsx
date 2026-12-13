@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import {
   Check,
   ChevronDown,
@@ -27,6 +27,7 @@ import type { TaskTab } from "../../hooks/useTaskTabs";
 import { fileNameOf } from "../../lib/attachments";
 import { formatElapsed } from "../../lib/background-tasks";
 import { fileNameAndFolder, pathInFolder, type CreatedFile } from "../../lib/created-files";
+import { escapeVisible } from "../../lib/visible-text";
 import {
   LOOK_STYLE,
   pullRequestChecksSummary,
@@ -40,10 +41,13 @@ import { formatRelativeTime } from "../../lib/relative-time";
 import { newestVersion } from "../../lib/artifacts";
 import { SECTION_CAP, type Overview, type OverviewTask } from "../../lib/session-overview";
 import { ImagePreviewDialog } from "../composer/ImagePreviewDialog";
+import { AttachmentViewDialog } from "../composer/AttachmentViewDialog";
 import { IconButton } from "../ui/IconButton";
 
 export interface OverviewCardProps {
   overview: Overview;
+  /** The session the card belongs to: its transcript decides which attachments the viewer may read. */
+  sessionId: string;
   agentName: string;
   /** Lines added and removed against HEAD; null outside a repository, undefined while they are read. */
   changes: ChangeCountsOf | null | undefined;
@@ -133,10 +137,16 @@ function TaskState({ task }: { task: OverviewTask }) {
 
 function TaskRowOf({ task, onOpen }: { task: OverviewTask; onOpen: (tab: TaskTab) => void }) {
   const isLive = task.state === "running" || task.state === "needs-you";
+  const [isOpen, setIsOpen] = useState(false);
+  const detailsId = useId();
   const now = useNow(1000, isLive && task.startedAt !== undefined);
   const elapsed = isLive && task.startedAt !== undefined ? formatElapsed(now - task.startedAt) : undefined;
   const Kind = TASK_ICON[task.kind];
   const statusWord = task.state === "failed" ? "Failed" : task.state === "needs-you" ? "Needs you" : task.status === "Quiet" ? "Quiet" : undefined;
+  // A visible status word is read anyway; only a row without one spells the status out for a reader.
+  const spokenStatus = statusWord === undefined ? (
+    <span className="sr-only">{`Subagent, ${task.status.toLowerCase()}.`}</span>
+  ) : null;
   const label = (
     <>
       <TaskState task={task} />
@@ -151,12 +161,46 @@ function TaskRowOf({ task, onOpen }: { task: OverviewTask; onOpen: (tab: TaskTab
     </>
   );
   const { tab } = task;
-  // A background agent has no tab to open, so its row is plain text, not a control that does nothing.
+  const activities = task.activities ?? [];
+  // A background agent has no tab to open: its row opens its recent activity in place, rather than
+  // offering a control that does nothing.
   if (tab === undefined) {
+    if (activities.length === 0) {
+      return (
+        <div className={STILL_ROW} title={task.detail ? `${task.title}: ${task.detail}` : task.title}>
+          {label}
+          {spokenStatus}
+        </div>
+      );
+    }
     return (
-      <div className={STILL_ROW} title={task.detail ? `${task.title}: ${task.detail}` : task.title}>
-        {label}
-        <span className="sr-only">{`Subagent, ${task.status.toLowerCase()}.`}</span>
+      <div className="flex w-full flex-col">
+        <button
+          type="button"
+          aria-expanded={isOpen}
+          aria-controls={detailsId}
+          onClick={() => setIsOpen((open) => !open)}
+          title={task.detail ? `${task.title}: ${task.detail}` : task.title}
+          className={ROW}
+        >
+          {label}
+          {isOpen ? <ChevronDown aria-hidden="true" className={ICON} /> : <ChevronRight aria-hidden="true" className={ICON} />}
+          {spokenStatus}
+        </button>
+        {isOpen && (
+          <ul
+            id={detailsId}
+            aria-label={`Recent activity of ${task.title}`}
+            className="mb-1 ml-8 flex flex-col gap-1 border-l border-border pl-3 text-caption text-fg-subtle"
+          >
+            {[...activities].reverse().map((activity, index) => (
+              <li key={`${activity.name}-${index}`} className="min-w-0 break-words">
+                <span className="text-fg-muted">{escapeVisible(activity.name)}</span>
+                {activity.description && <span>: {escapeVisible(activity.description)}</span>}
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     );
   }
@@ -211,12 +255,13 @@ function RunningSection({ overview, onOpenTask }: { overview: Overview; onOpenTa
   );
 }
 
-function SourceRow({ path, isImage, filesRoot, onPreview, onOpenFile }: {
+function SourceRow({ path, isImage, filesRoot, onPreview, onOpenFile, onView }: {
   path: string;
   isImage: boolean;
   filesRoot?: string;
   onPreview: (path: string) => void;
   onOpenFile: (relative: string) => void;
+  onView: (path: string) => void;
 }) {
   const relative = filesRoot ? pathInFolder(path, filesRoot) : null;
   const Icon = isImage ? ImageIcon : FileText;
@@ -234,11 +279,12 @@ function SourceRow({ path, isImage, filesRoot, onPreview, onOpenFile }: {
       </button>
     );
   }
+  // A file outside the folder has no place in the Files panel; it opens in the attachment viewer.
   if (relative === null) {
     return (
-      <div title={path} className={STILL_ROW}>
+      <button type="button" title={path} onClick={() => onView(path)} className={ROW}>
         {body}
-      </div>
+      </button>
     );
   }
   return (
@@ -280,6 +326,7 @@ const PULL_REQUEST_ICON: Record<PullRequestLook, typeof GitPullRequest> = {
 /** The session's overview beside the chat: where it works, what runs, what it read and made, and its pull request. */
 export function OverviewCard({
   overview,
+  sessionId,
   agentName,
   changes,
   folderName,
@@ -298,6 +345,7 @@ export function OverviewCard({
   onOpenUrl,
 }: OverviewCardProps) {
   const [previewPath, setPreviewPath] = useState<string | null>(null);
+  const [viewPath, setViewPath] = useState<string | null>(null);
   const cardRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -411,7 +459,7 @@ export function OverviewCard({
         {overview.sources.length > 0 && (
           <Section id="overview-sources" title="Sources" count={overview.sources.length}>
             {overview.sources.map((source) => (
-              <SourceRow key={source.path} {...source} filesRoot={filesRoot} onPreview={setPreviewPath} onOpenFile={onOpenFile} />
+              <SourceRow key={source.path} {...source} filesRoot={filesRoot} onPreview={setPreviewPath} onOpenFile={onOpenFile} onView={setViewPath} />
             ))}
           </Section>
         )}
@@ -435,6 +483,7 @@ export function OverviewCard({
         )}
       </section>
       {previewPath && <ImagePreviewDialog path={previewPath} onClose={() => setPreviewPath(null)} />}
+      {viewPath && <AttachmentViewDialog sessionId={sessionId} path={viewPath} onClose={() => setViewPath(null)} />}
     </>
   );
 }

@@ -111,8 +111,9 @@ export function useTranscripts(onError: (message: string) => void): TranscriptsH
   const writeCountRef = useRef(new Map<string, number>());
   // The size of each session's last write, in bytes, which spaces out its next one.
   const writtenSizeRef = useRef(new Map<string, number>());
-  // Sessions whose failed save was already reported: a full disk must not toast on every write.
-  const reportedRef = useRef(new Set<string>());
+  // The last failed-save message reported for each session: the same message is not repeated, but a
+  // different failure (a full disk, then a permission error) is said at once.
+  const reportedRef = useRef(new Map<string, string>());
 
   /** Writes the transcript now (never an unreadable one) and rejects when the write fails. */
   const write = useCallback(
@@ -148,9 +149,10 @@ export function useTranscripts(onError: (message: string) => void): TranscriptsH
         return;
       }
       write(sessionId).catch((error) => {
-        if (reportedRef.current.has(sessionId)) return;
-        reportedRef.current.add(sessionId);
-        onErrorRef.current(transcriptSaveFailure(error));
+        const message = transcriptSaveFailure(error);
+        if (reportedRef.current.get(sessionId) === message) return;
+        reportedRef.current.set(sessionId, message);
+        onErrorRef.current(message);
       });
     },
     // scheduleSaveRef is a ref declared below (save and scheduleSave call each other): stable, and not readable here.

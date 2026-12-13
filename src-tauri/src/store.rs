@@ -1054,7 +1054,11 @@ impl AppStore {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|extension| extension.to_str()) != Some("tmp") {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            if !name.ends_with(".json.tmp") {
                 continue;
             }
             let is_old = fs::metadata(&path)
@@ -1325,11 +1329,13 @@ mod tests {
         fs::create_dir_all(&dir).expect("transcripts folder");
         fs::write(dir.join("s-1.json"), "[]").expect("transcript");
         fs::write(dir.join("s-1.123.0.json.tmp"), "[]").expect("scratch");
+        fs::write(dir.join("notes.tmp"), "keep").expect("another tmp file");
         fs::write(dir.join("notes.txt"), "keep").expect("other file");
 
         store.clean_stale_transcripts(Duration::ZERO);
 
         assert!(dir.join("s-1.json").exists());
+        assert!(dir.join("notes.tmp").exists());
         assert!(dir.join("notes.txt").exists());
         assert!(!dir.join("s-1.123.0.json.tmp").exists());
         fs::remove_dir_all(root).ok();

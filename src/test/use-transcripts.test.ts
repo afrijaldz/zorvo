@@ -353,7 +353,7 @@ describe("useTranscripts flush", () => {
     await expect(flushing).resolves.toBeUndefined();
   });
 
-  it("says a failed save once, and again only after a save works", async () => {
+  it("says the same failed save once, and a different one as it changes", async () => {
     vi.useFakeTimers();
     const saves = controlSaves();
     const onError = vi.fn();
@@ -370,7 +370,7 @@ describe("useTranscripts flush", () => {
     expect(onError).toHaveBeenCalledTimes(1);
     expect(onError).toHaveBeenCalledWith(expect.stringContaining("your disk is full"));
 
-    // A second failure in a row does not toast again.
+    // The same failure again does not toast again.
     add({ id: "m-2", role: "user", content: "again", timestamp: 3 });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1000);
@@ -379,21 +379,31 @@ describe("useTranscripts flush", () => {
     await stateOf(Promise.resolve());
     expect(onError).toHaveBeenCalledTimes(1);
 
-    // Once a save works, the next failure is said again.
-    add({ id: "m-3", role: "user", content: "saved", timestamp: 4 });
+    // A different failure is said at once, even before a save works.
+    add({ id: "m-3", role: "user", content: "denied", timestamp: 4 });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1000);
     });
-    saves[2].resolve();
-    await stateOf(Promise.resolve());
-
-    add({ id: "m-4", role: "user", content: "full again", timestamp: 5 });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000);
-    });
-    saves[3].reject("No space left on device (os error 28)");
+    saves[2].reject("permission denied");
     await stateOf(Promise.resolve());
     expect(onError).toHaveBeenCalledTimes(2);
+    expect(onError).toHaveBeenLastCalledWith("Failed to save the conversation: permission denied");
+
+    // Once a save works, the next full disk is said again.
+    add({ id: "m-4", role: "user", content: "saved", timestamp: 5 });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    saves[3].resolve();
+    await stateOf(Promise.resolve());
+
+    add({ id: "m-5", role: "user", content: "full again", timestamp: 6 });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    saves[4].reject("No space left on device (os error 28)");
+    await stateOf(Promise.resolve());
+    expect(onError).toHaveBeenCalledTimes(3);
   });
 
   it("keeps a failed write marked when an older write of the same transcript ends later", async () => {

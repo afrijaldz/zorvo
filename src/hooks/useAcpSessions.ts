@@ -133,9 +133,14 @@ export function toModels(raw: unknown): AcpModels | null {
 export function toConfigOptions(raw: unknown): AcpConfigOption[] {
   if (!Array.isArray(raw)) return [];
   return raw.filter(isObject).flatMap((option): AcpConfigOption[] => {
-    if (!isString(option.id) || !isString(option.name)) return [];
+    const id = isString(option.id)
+      ? option.id
+      : isString(option.configId)
+        ? option.configId
+        : undefined;
+    if (!id || !isString(option.name)) return [];
     const common = {
-      id: option.id,
+      id,
       name: option.name,
       category: isString(option.category) ? option.category : undefined,
       description: isString(option.description) && option.description ? option.description : undefined,

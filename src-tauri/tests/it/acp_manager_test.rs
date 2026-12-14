@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use zorvo_lib::acp::manager::{
@@ -137,6 +138,82 @@ fn claude_117_1_opens_a_v2_session() {
 }
 
 #[test]
+fn stopping_during_a_slow_fallback_keeps_the_session_stopped() {
+    let (manager, _rx) = manager();
+    let log = std::env::temp_dir().join(format!(
+        "zorvo-acp-fallback-stop-{}.log",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&log);
+    let launch = with_env(fake_agent(), "FAKE_ACP_SLOW_INIT", "700");
+    let launch = with_env(launch, "FAKE_ACP_CALL_LOG", log.to_str().unwrap());
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    let starter = Arc::clone(&manager);
+    let cwd = cwd();
+    let starting =
+        thread::spawn(move || starter.start("s-fallback-stop", &cwd, &launch, json!([])));
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .any(|line| line == "initialize")
+    {
+        assert!(Instant::now() < deadline, "initialize was never sent");
+        thread::sleep(Duration::from_millis(10));
+    }
+    // The fake answers after 700 ms; the stop lands during that handshake.
+    thread::sleep(Duration::from_millis(200));
+    manager.stop("s-fallback-stop");
+
+    let started = starting.join().expect("the starter thread");
+    assert!(started.is_err(), "{started:?}");
+    assert!(manager.acp_session_id("s-fallback-stop").is_none());
+}
+
+#[test]
+fn a_v2_probe_reads_webview_config_ids_and_session_capabilities() {
+    let (manager, _rx) = manager();
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    let probed = manager.probe(&cwd(), &launch, true).expect("probe");
+
+    assert_eq!(probed.config_options[0]["id"], "model");
+    assert!(probed.can_list_sessions);
+}
+
+#[test]
+fn a_v2_probe_checks_the_pushed_sign_in() {
+    let (manager, _rx) = manager();
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let launch = with_env(launch, "FAKE_ACP_AUTH_STATUS", "signed_in");
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    let probe = manager.probe_sign_in(&cwd(), &launch).expect("probe");
+
+    assert!(probe.reports_status);
+    assert!(probe.sign_in_checked);
+}
+
+#[test]
+fn a_v2_launch_reconnects_for_a_v1_terminal_login() {
+    let (manager, _rx) = manager();
+    let mut launch = fake_agent();
+    launch.protocol = AcpVersion::V2;
+
+    let login = manager
+        .terminal_login_with(&cwd(), &launch, "terminal-login", |_| true)
+        .expect("terminal login");
+
+    assert!(login.args.iter().any(|arg| arg == "--login"));
+}
+
+#[test]
 fn a_v2_agent_signs_in_with_auth_login() {
     let (manager, _rx) = manager();
     let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
@@ -146,6 +223,26 @@ fn a_v2_agent_signs_in_with_auth_login() {
     manager
         .authenticate(&cwd(), &launch, "browser")
         .expect("auth/login");
+}
+
+#[test]
+fn a_v2_config_reply_keeps_the_webview_ids() {
+    let (manager, _rx) = manager();
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    manager
+        .start("s-v2-set", &cwd(), &launch, json!([]))
+        .expect("start");
+    let options = manager
+        .set_config_option("s-v2-set", "fast", "true")
+        .expect("set");
+
+    assert_eq!(options[1]["id"], "fast");
+    assert_eq!(options[1]["type"], "boolean");
+    assert_eq!(options[1]["currentValue"], true);
+    manager.stop("s-v2-set");
 }
 
 #[test]

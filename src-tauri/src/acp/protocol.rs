@@ -106,7 +106,11 @@ pub fn permission_params(params: Value) -> Value {
     let title = params["title"].as_str().unwrap_or("Permission").to_string();
     let subject = &params["subject"];
     let mut tool_call = match subject["type"].as_str() {
-        Some("tool_call") => subject["toolCall"].clone(),
+        Some("tool_call") => subject
+            .get("toolCall")
+            .filter(|value| value.is_object())
+            .cloned()
+            .unwrap_or_else(|| json!({})),
         Some("command") => {
             let command = subject["command"].as_str().unwrap_or_default();
             let cwd = subject["cwd"].as_str().unwrap_or_default();
@@ -120,6 +124,7 @@ pub fn permission_params(params: Value) -> Value {
                 "title": title,
                 "kind": "execute",
                 "status": "pending",
+                "rawInput": { "command": command, "cwd": cwd },
                 "content": [{ "type": "content", "content": { "type": "text", "text": text } }],
             })
         }
@@ -130,6 +135,14 @@ pub fn permission_params(params: Value) -> Value {
     }
     params["toolCall"] = tool_call;
     params
+}
+
+/// Whether the agent declares the pushed sign-in status marker, in either version's field.
+pub fn auth_status_reported(init: &Value, version: AcpVersion) -> bool {
+    match version {
+        AcpVersion::V1 => init["agentCapabilities"]["_meta"]["authStatus"].is_object(),
+        AcpVersion::V2 => init["capabilities"]["_meta"]["authStatus"].is_object(),
+    }
 }
 
 fn is_marker(value: &Value) -> bool {
@@ -304,5 +317,11 @@ mod tests {
 
         let bare = permission_params(json!({ "title": "Allow?", "options": [] }));
         assert_eq!(bare["toolCall"]["title"], "Allow?");
+
+        let malformed = permission_params(json!({
+            "title": "Allow?",
+            "subject": { "type": "tool_call", "toolCall": "not an object" }
+        }));
+        assert_eq!(malformed["toolCall"]["title"], "Allow?");
     }
 }

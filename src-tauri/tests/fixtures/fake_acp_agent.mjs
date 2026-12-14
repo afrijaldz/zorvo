@@ -498,6 +498,7 @@ const handlers = {
       return;
     }
     if (protocol === "2") {
+      const authStatus = process.env.FAKE_ACP_AUTH_STATUS;
       reply(id, {
         protocolVersion: 2,
         info: { name: "fake-acp-agent", version: "0.0.0" },
@@ -511,9 +512,13 @@ const handlers = {
             additionalDirectories: {},
           },
           auth: { status: {} },
+          ...(authStatus ? { _meta: { authStatus: {} } } : {}),
         },
         authMethods: [{ methodId: "browser", type: "agent", name: "Sign in with a browser" }],
       });
+      if (authStatus && authStatus !== "silent") {
+        send({ method: "auth/status_update", params: { authStatus: { kind: authStatus } } });
+      }
       return;
     }
     // FAKE_ACP_AUTH_STATUS: pushes who is signed in, like Claude Code's adapter.
@@ -641,6 +646,36 @@ const handlers = {
     reply(id, {
       sessions: pages[page],
       ...(page + 1 < pages.length ? { nextCursor: `page-${page + 1}` } : {}),
+    });
+  },
+  "session/set_config_option": (id, params) => {
+    if (process.env.FAKE_ACP_PROTOCOL !== "2") {
+      send({ id, error: { code: -32601, message: "Method not found" } });
+      return;
+    }
+    const model = params?.configId === "model" ? params.value : "fast";
+    const fast = params?.configId === "fast" ? params.value === true : false;
+    reply(id, {
+      configOptions: [
+        {
+          configId: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: model,
+          options: [
+            { value: "fast", name: "Fast" },
+            { value: "smart", name: "Smart" },
+          ],
+        },
+        {
+          configId: "fast",
+          name: "Fast mode",
+          category: "speed",
+          type: "boolean",
+          currentValue: fast,
+        },
+      ],
     });
   },
   "session/new": (id, params) => {

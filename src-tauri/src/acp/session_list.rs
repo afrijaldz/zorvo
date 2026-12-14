@@ -13,9 +13,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::connection::AcpConnection;
-use super::manager::{
-    agent_error, initialize, spawn_unrouted, AcpLaunch, AcpManager, SESSION_REQUEST_TIMEOUT,
-};
+use super::manager::{agent_error, AcpLaunch, AcpManager, SESSION_REQUEST_TIMEOUT};
 use super::protocol::{capabilities_of, AcpVersion};
 use crate::pty_session::validate_cwd;
 
@@ -59,8 +57,9 @@ impl AcpManager {
     /// anything the UI must not see is dropped.
     pub fn list_sessions(&self, cwd: &str, launch: &AcpLaunch) -> Result<ListedSessions, String> {
         validate_cwd(cwd)?;
-        let connection = spawn_unrouted(cwd, launch, |_, _| {})?;
-        let result = read_pages(&connection, cwd, launch.protocol);
+        let (connection, init) = self.connect(cwd, launch)?;
+        let version = AcpVersion::selected(&init)?;
+        let result = read_pages(&connection, cwd, version, &init);
         connection.kill();
         result
     }
@@ -70,11 +69,10 @@ impl AcpManager {
 fn read_pages(
     connection: &AcpConnection,
     cwd: &str,
-    requested: AcpVersion,
+    version: AcpVersion,
+    init: &Value,
 ) -> Result<ListedSessions, String> {
-    let init = initialize(connection, requested)?;
-    let version = AcpVersion::selected(&init)?;
-    if !capabilities_of(&init, version).list {
+    if !capabilities_of(init, version).list {
         return Err(CANNOT_LIST.to_string());
     }
     let folder = Path::new(cwd);
@@ -158,7 +156,7 @@ fn read_pages(
                 }
             }
             Ok(Err(error)) if pages == 0 => {
-                return Err(agent_error("session/list", &init, &error, false));
+                return Err(agent_error("session/list", init, &error, false));
             }
             Ok(Err(_)) => return Ok(incomplete(sessions)),
             Err(message) if pages == 0 => return Err(message),

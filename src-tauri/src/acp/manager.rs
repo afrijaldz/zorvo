@@ -747,6 +747,70 @@ impl AcpManager {
     /// Spawns an agent and initializes ACP at `launch.protocol`. A v2 request
     /// answered with v1 reconnects with v1, so the v1 client capabilities
     /// (terminal authentication) are not lost; any other mismatch is an error.
+    /// Spawns a short-lived agent and negotiates the version, reconnecting with
+    /// v1 when a v2 request is answered with v1. `on_spawned` sees each attempt
+    /// before its handshake and can cancel one. No app session is marked.
+    pub(in crate::acp) fn connect_with_spawned(
+        &self,
+        cwd: &str,
+        launch: &AcpLaunch,
+        mut on_spawned: impl FnMut(&Arc<AcpConnection>) -> bool,
+        on_notification: impl Fn(&str, &Value) + Send + Sync + 'static,
+    ) -> Result<(Arc<AcpConnection>, Value), String> {
+        let on_notification = Arc::new(on_notification);
+        let mut requested = launch.protocol;
+        loop {
+            let sink = {
+                let callback = Arc::clone(&on_notification);
+                move |method: &str, params: &Value| callback(method, params)
+            };
+            let connection = spawn_unrouted(cwd, launch, sink)?;
+            if !on_spawned(&connection) {
+                connection.kill();
+                return Err(super::terminal_auth::CANCELLED_MESSAGE.to_string());
+            }
+            let init = match initialize(&connection, requested) {
+                Ok(init) => init,
+                Err(message) => {
+                    return Err(failure_message(&connection, OpenError::Transport(message)));
+                }
+            };
+            let selected = AcpVersion::selected(&init)?;
+            if selected == requested {
+                return Ok((connection, init));
+            }
+            connection.kill();
+            if requested == AcpVersion::V2 && selected == AcpVersion::V1 {
+                requested = AcpVersion::V1;
+                continue;
+            }
+            return Err(format!(
+                "The agent selected ACP version {} but this session asked for {}",
+                selected.requested(),
+                requested.requested()
+            ));
+        }
+    }
+
+    /// [`Self::connect_with_spawned`] without a spawn callback.
+    pub(in crate::acp) fn connect_with(
+        &self,
+        cwd: &str,
+        launch: &AcpLaunch,
+        on_notification: impl Fn(&str, &Value) + Send + Sync + 'static,
+    ) -> Result<(Arc<AcpConnection>, Value), String> {
+        self.connect_with_spawned(cwd, launch, |_| true, on_notification)
+    }
+
+    /// [`Self::connect_with`] with no notification sink.
+    pub(in crate::acp) fn connect(
+        &self,
+        cwd: &str,
+        launch: &AcpLaunch,
+    ) -> Result<(Arc<AcpConnection>, Value), String> {
+        self.connect_with(cwd, launch, |_, _| {})
+    }
+
     fn spawn_negotiated(
         &self,
         app_session_id: &str,
@@ -754,18 +818,30 @@ impl AcpManager {
         launch: &AcpLaunch,
     ) -> Result<(Arc<AcpConnection>, u64, Value), String> {
         let mut requested = launch.protocol;
+        let mut connection_key = self.next_connection_key.fetch_add(1, Ordering::SeqCst);
+        let mut mark_set = false;
         loop {
-            let connection_key = self.next_connection_key.fetch_add(1, Ordering::SeqCst);
-            let connection = AcpConnection::spawn(
+            let connection = match AcpConnection::spawn(
                 &launch.program,
                 &launch.args,
                 cwd,
                 &launch.env,
                 |connection| self.connection_sink(connection_key, connection),
-            )?;
+            ) {
+                Ok(connection) => connection,
+                Err(err) => {
+                    if mark_set {
+                        self.set_opening(connection_key, app_session_id, false);
+                    }
+                    return Err(err);
+                }
+            };
             // Marked before the handshake: a stop during a slow initialize must
             // keep the session from registering when the answer lands.
-            self.set_opening(connection_key, app_session_id, true);
+            if !mark_set {
+                self.set_opening(connection_key, app_session_id, true);
+                mark_set = true;
+            }
             let init = match initialize(&connection, requested) {
                 Ok(init) => init,
                 Err(message) => {
@@ -777,12 +853,21 @@ impl AcpManager {
             if selected == requested {
                 return Ok((connection, connection_key, init));
             }
-            self.set_opening(connection_key, app_session_id, false);
-            connection.kill();
             if requested == AcpVersion::V2 && selected == AcpVersion::V1 {
+                // Move the opening mark to the replacement. A stop that already
+                // removed it must keep the retry from registering.
+                let retry_key = self.next_connection_key.fetch_add(1, Ordering::SeqCst);
+                if !self.transfer_opening(connection_key, retry_key, app_session_id) {
+                    connection.kill();
+                    return Err("The session was stopped while it opened.".to_string());
+                }
+                connection.kill();
+                connection_key = retry_key;
                 requested = AcpVersion::V1;
                 continue;
             }
+            self.set_opening(connection_key, app_session_id, false);
+            connection.kill();
             return Err(format!(
                 "The agent selected ACP version {} but this session asked for {}",
                 selected.requested(),
@@ -852,6 +937,31 @@ impl AcpManager {
         }
     }
 
+    /// Moves an opening mark to its reconnected replacement, atomically, so a
+    /// stop cannot land between clearing the old key and setting the new one.
+    /// False when the mark is gone: the session was stopped while it opened.
+    fn transfer_opening(&self, from: u64, to: u64, app_session_id: &str) -> bool {
+        let Ok(mut routes) = self.routes.lock() else {
+            return false;
+        };
+        let Some(set) = routes.opening.get_mut(&from) else {
+            return false;
+        };
+        if !set.contains(app_session_id) {
+            return false;
+        }
+        set.remove(app_session_id);
+        if set.is_empty() {
+            routes.opening.remove(&from);
+        }
+        routes
+            .opening
+            .entry(to)
+            .or_default()
+            .insert(app_session_id.to_string());
+        true
+    }
+
     /// Signs in to the agent with one of the methods it reported, in a
     /// short-lived process. Methods that need a secret (an API key in the
     /// environment) are for the user to set up outside the app.
@@ -862,8 +972,8 @@ impl AcpManager {
         method_id: &str,
     ) -> Result<(), String> {
         validate_cwd(cwd)?;
-        let connection = spawn_unrouted(cwd, launch, |_, _| {})?;
-        let result = initialize(&connection, launch.protocol).and_then(|init| {
+        let (connection, init) = self.connect(cwd, launch)?;
+        let result = (|| {
             if is_terminal_method(&init, method_id) {
                 return Err(TERMINAL_METHOD_MESSAGE.to_string());
             }
@@ -871,14 +981,16 @@ impl AcpManager {
                 Ok(AcpVersion::V2) => "auth/login",
                 _ => "authenticate",
             };
-            connection.request(
-                method,
-                json!({ "methodId": method_id }),
-                AUTHENTICATE_TIMEOUT,
-            )
-        });
+            connection
+                .request(
+                    method,
+                    json!({ "methodId": method_id }),
+                    AUTHENTICATE_TIMEOUT,
+                )
+                .map(|_| ())
+        })();
         connection.kill();
-        result.map(|_| ())
+        result
     }
 
     /// Forks `source` into a new app session hosted by the same agent process.
@@ -1155,7 +1267,10 @@ impl AcpManager {
             config_option_params(protocol, is_boolean, &acp_id, config_id, value)?,
             SESSION_REQUEST_TIMEOUT,
         )?;
-        Ok(response["configOptions"].clone())
+        Ok(config_options_for_webview(
+            &response["configOptions"],
+            protocol,
+        ))
     }
 
     /// The agent's own id for a running session, e.g. to find the agent's log of it.

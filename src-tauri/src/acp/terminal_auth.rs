@@ -12,10 +12,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 
 use super::connection::AcpConnection;
-use super::manager::{
-    auth_methods_of, auth_required_error, failure_message, initialize, spawn_unrouted, AcpLaunch,
-    AcpManager, OpenError,
-};
+use super::manager::{auth_methods_of, auth_required_error, AcpLaunch, AcpManager};
 use crate::pty_session::{validate_cwd, PtyEvent};
 use crate::registry::schema::is_safe_env_key;
 
@@ -270,16 +267,15 @@ impl AcpManager {
         cwd: &str,
         launch: &AcpLaunch,
         method_id: &str,
-        on_spawned: impl FnOnce(Arc<AcpConnection>) -> bool,
+        mut on_spawned: impl FnMut(Arc<AcpConnection>) -> bool,
     ) -> Result<AcpLaunch, String> {
         validate_cwd(cwd)?;
-        let connection = spawn_unrouted(cwd, launch, |_, _| {})?;
-        if !on_spawned(Arc::clone(&connection)) {
-            connection.kill();
-            return Err(CANCELLED_MESSAGE.to_string());
-        }
-        let init = initialize(&connection, launch.protocol)
-            .map_err(|message| failure_message(&connection, OpenError::Transport(message)))?;
+        let (connection, init) = self.connect_with_spawned(
+            cwd,
+            launch,
+            |connection| on_spawned(Arc::clone(connection)),
+            |_, _| {},
+        )?;
         connection.kill();
         match terminal_method(&init, method_id) {
             Ok(method) => Ok(login_command(launch, &method)),
@@ -298,16 +294,15 @@ impl AcpManager {
         cwd: &str,
         launch: &AcpLaunch,
         setup: &AcpLaunch,
-        on_spawned: impl FnOnce(Arc<AcpConnection>) -> bool,
+        mut on_spawned: impl FnMut(Arc<AcpConnection>) -> bool,
     ) -> Result<AcpLaunch, String> {
         validate_cwd(cwd)?;
-        let connection = spawn_unrouted(cwd, launch, |_, _| {})?;
-        if !on_spawned(Arc::clone(&connection)) {
-            connection.kill();
-            return Err(CANCELLED_MESSAGE.to_string());
-        }
-        let init = initialize(&connection, launch.protocol)
-            .map_err(|message| failure_message(&connection, OpenError::Transport(message)))?;
+        let (connection, init) = self.connect_with_spawned(
+            cwd,
+            launch,
+            |connection| on_spawned(Arc::clone(connection)),
+            |_, _| {},
+        )?;
         connection.kill();
         if has_interactive_setup(&init) {
             Ok(setup.clone())

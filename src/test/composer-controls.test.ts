@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { acpControls, isRiskyMode } from "../lib/composer-controls";
-import type { AcpSessionInfo } from "../hooks/useAcpSessions";
+import { toConfigOptions, type AcpSessionInfo } from "../hooks/useAcpSessions";
 
 const info: AcpSessionInfo = {
   acpSessionId: "acp-1",
@@ -31,6 +31,15 @@ const info: AcpSessionInfo = {
 };
 
 describe("composer controls", () => {
+  it("reads a v2 configId from a config update", () => {
+    const [option] = toConfigOptions([
+      { configId: "fast", name: "Fast mode", type: "boolean", currentValue: true },
+    ]);
+    expect(option.id).toBe("fast");
+    expect(option.type).toBe("boolean");
+    expect(option.currentValue).toBe("true");
+  });
+
   it("offers a v2 boolean option as On/Off", () => {
     const setConfig = vi.fn();
     const withBoolean: AcpSessionInfo = {

@@ -173,7 +173,15 @@ export function toConfigOptions(raw: unknown): AcpConfigOption[] {
           ...(unavailable ? { unavailable } : {}),
         };
       });
-    return [{ ...common, type: 'select' as const, currentValue: option.currentValue, options: choices }];
+    return [
+      {
+        ...common,
+        // v1 options have no type; adding one would change the saved shape.
+        ...(option.type === 'select' ? { type: 'select' as const } : {}),
+        currentValue: option.currentValue,
+        options: choices,
+      },
+    ];
   });
 }
 

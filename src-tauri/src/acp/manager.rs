@@ -1268,7 +1268,11 @@ impl AcpManager {
             SESSION_REQUEST_TIMEOUT,
         )?;
         let options = config_options_for_webview(&response["configOptions"], protocol);
-        if let Ok(mut routes) = self.routes.lock() {
+        if response["configOptions"].is_array() {
+            let mut routes = self
+                .routes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if let Some(entry) = routes.sessions.get_mut(app_session_id) {
                 entry.boolean_options = crate::acp::protocol::boolean_options_of(&options);
             }

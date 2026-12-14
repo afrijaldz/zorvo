@@ -23,13 +23,16 @@ pub(super) fn route_event(
     match event {
         ConnectionEvent::Notification { method, params } if method == "session/update" => {
             if let Some(session_id) = update_session(routes, connection_key, &params) {
-                if params["update"]["sessionUpdate"] == "config_option_update" {
-                    if let Ok(mut routes) = routes.lock() {
-                        if let Some(entry) = routes.sessions.get_mut(&session_id) {
-                            entry.boolean_options = crate::acp::protocol::boolean_options_of(
-                                &params["update"]["configOptions"],
-                            );
-                        }
+                if params["update"]["sessionUpdate"] == "config_option_update"
+                    && params["update"]["configOptions"].is_array()
+                {
+                    let mut routes = routes
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if let Some(entry) = routes.sessions.get_mut(&session_id) {
+                        entry.boolean_options = crate::acp::protocol::boolean_options_of(
+                            &params["update"]["configOptions"],
+                        );
                     }
                 }
                 sink(AcpEvent::Update {

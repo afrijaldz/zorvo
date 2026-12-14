@@ -115,9 +115,18 @@ fn claude_117_1_opens_a_v2_session() {
     };
     let folder = std::env::temp_dir();
     let started = manager
-        .start("claude-v2-smoke", &folder.to_string_lossy(), &launch, json!([]))
+        .start(
+            "claude-v2-smoke",
+            &folder.to_string_lossy(),
+            &launch,
+            json!([]),
+        )
         .expect("open a v2 session");
-    let options = started.config_options.as_array().cloned().unwrap_or_default();
+    let options = started
+        .config_options
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     assert!(
         options
             .iter()

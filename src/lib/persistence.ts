@@ -326,6 +326,8 @@ export function normalizePersistedState(raw: unknown): PersistedState {
       agentTools: settings.agentTools !== false,
       // Off unless the user turned it on: any other value reads as off.
       computerUse: settings.computerUse === true,
+      // Off unless the user turned it on: any other value reads as off.
+      workflows: settings.workflows === true,
     },
     recentFolders: Array.isArray(raw.recentFolders)
       ? raw.recentFolders.filter(

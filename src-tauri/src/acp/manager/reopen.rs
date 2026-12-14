@@ -4,7 +4,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::routing::begin_replay;
-use super::{open_request, AcpLaunch, AcpManager, OpenError, StartedSession};
+use super::{open_request, with_launch_meta, AcpLaunch, AcpManager, OpenError, StartedSession};
 
 /// Why an agent's earlier session is being reopened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,7 +97,10 @@ impl AcpManager {
                 connection,
                 init,
                 method.acp_method(),
-                json!({ "sessionId": acp_session_id, "cwd": cwd, "mcpServers": super::all_servers(&launch.mcp_servers, &mcp_servers) }),
+                with_launch_meta(
+                    json!({ "sessionId": acp_session_id, "cwd": cwd, "mcpServers": super::all_servers(&launch.mcp_servers, &mcp_servers) }),
+                    launch,
+                ),
                 launch,
                 self.route_on_answer(
                     key,

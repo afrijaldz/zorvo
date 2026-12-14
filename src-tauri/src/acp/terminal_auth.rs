@@ -156,6 +156,7 @@ pub fn login_command(launch: &AcpLaunch, method: &TerminalMethod) -> AcpLaunch {
         env,
         private: false,
         mcp_servers: Vec::new(),
+        workflows: false,
     }
 }
 
@@ -420,6 +421,7 @@ mod tests {
             env: vec![("A".into(), "base".into()), ("B".into(), "keep".into())],
             private: false,
             mcp_servers: Vec::new(),
+            workflows: false,
         };
         let method = TerminalMethod {
             args: vec!["--cli".into(), "auth".into(), "login".into()],

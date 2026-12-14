@@ -475,7 +475,49 @@ fn plain_launch(env: &[(&str, &str)]) -> AcpLaunch {
             .collect(),
         private: false,
         mcp_servers: Vec::new(),
+        workflows: false,
     }
+}
+
+#[test]
+fn workflows_off_leaves_the_launch_as_it_is() {
+    for id in ["claude-acp", "qwen-code", "codex-acp"] {
+        let base = plain_launch(&[("PATH", "/usr/bin")]);
+        assert_eq!(with_workflows(base.clone(), id, false), base, "{id}");
+    }
+}
+
+#[test]
+fn workflows_on_gives_qwen_one_environment_switch_even_over_an_earlier_one() {
+    let launch = with_workflows(
+        plain_launch(&[("QWEN_CODE_ENABLE_WORKFLOWS", "0")]),
+        "qwen",
+        true,
+    );
+
+    let values: Vec<&str> = launch
+        .env
+        .iter()
+        .filter(|(name, _)| name == "QWEN_CODE_ENABLE_WORKFLOWS")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(values, ["1"]);
+    assert!(!launch.workflows);
+}
+
+#[test]
+fn workflows_on_asks_claude_for_its_workflows_setting() {
+    let launch = with_workflows(plain_launch(&[]), "claude-code", true);
+
+    assert!(launch.workflows);
+    assert!(launch.env.is_empty());
+}
+
+#[test]
+fn workflows_on_leaves_other_agents_alone() {
+    let base = plain_launch(&[]);
+
+    assert_eq!(with_workflows(base.clone(), "codex-acp", true), base);
 }
 
 /// The existing tests start a Zorvo-credit private session; own-key launches are tested explicitly.

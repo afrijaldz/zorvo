@@ -71,6 +71,10 @@ pub struct AcpLaunch {
     /// MCP servers to pass to session/new, session/load and session/resume. Only a private launch
     /// has one; every plain launch and the probe pass none.
     pub mcp_servers: Vec<serde_json::Value>,
+    /// Open sessions with the agent's dynamic workflows available. Claude Code reads it as
+    /// its `enableWorkflows` setting, through the adapter's `_meta` (see [`with_launch_meta`]);
+    /// Qwen Code takes the launch's `QWEN_CODE_ENABLE_WORKFLOWS` instead.
+    pub workflows: bool,
 }
 
 /// The `mcpServers` a session is opened with: a private launch's own (its credits server), then the
@@ -78,6 +82,18 @@ pub struct AcpLaunch {
 pub(super) fn all_servers(own: &[Value], given: &Value) -> Value {
     let given = given.as_array().map(Vec::as_slice).unwrap_or_default();
     Value::Array(own.iter().chain(given).cloned().collect())
+}
+
+/// The params of a request that opens a session, with the launch's `_meta` when it carries one.
+/// Claude Code's adapter reads `claudeCode.options.settings` as programmatic settings, which is
+/// where [`AcpLaunch::workflows`] turns its workflow setting on for that session alone.
+pub(super) fn with_launch_meta(mut params: Value, launch: &AcpLaunch) -> Value {
+    if launch.workflows {
+        params["_meta"] = json!({
+            "claudeCode": { "options": { "settings": { "enableWorkflows": true } } }
+        });
+    }
+    params
 }
 
 /// Prints the environment's names only: a private launch holds a proxy token
@@ -94,6 +110,7 @@ impl std::fmt::Debug for AcpLaunch {
             .field("args", &self.args)
             .field("env", &env)
             .field("private", &self.private)
+            .field("workflows", &self.workflows)
             .finish()
     }
 }
@@ -356,7 +373,10 @@ impl AcpManager {
                     connection,
                     init,
                     "session/new",
-                    json!({ "cwd": cwd, "mcpServers": all_servers(&launch.mcp_servers, &mcp_servers) }),
+                    with_launch_meta(
+                        json!({ "cwd": cwd, "mcpServers": all_servers(&launch.mcp_servers, &mcp_servers) }),
+                        launch,
+                    ),
                     launch,
                     self.route_on_answer(key, app_session_id, None, true, false),
                 )?;

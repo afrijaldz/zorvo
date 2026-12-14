@@ -4,6 +4,10 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ## [Unreleased]
 
+### Added
+
+- **Workflows, from Zorvo.** A new switch in Settings, under Agents, makes Claude Code offer Ultracode and Qwen Code offer Workflow in the sessions you start or reopen from now on; you still pick it per session beside the model. Zorvo sets it for the session it launches and never edits either agent's own settings file.
+
 ### Fixed
 
 - **A wide table reads.** A Markdown table now sizes to its content and scrolls sideways instead of squeezing its columns into the chat's width, so a cell no longer breaks into one letter per line; the header has a band and its rows more room.

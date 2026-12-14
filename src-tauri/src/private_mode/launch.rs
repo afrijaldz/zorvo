@@ -160,6 +160,7 @@ pub fn private_launch(
         env,
         private: true,
         mcp_servers,
+        workflows: launch.workflows,
     })
 }
 
@@ -207,6 +208,7 @@ mod tests {
                 .collect(),
             private: false,
             mcp_servers: Vec::new(),
+            workflows: false,
         }
     }
 

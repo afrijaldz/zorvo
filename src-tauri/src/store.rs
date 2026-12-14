@@ -105,6 +105,11 @@ pub struct Settings {
     /// state says `true`: any other value, or none, reads as off.
     #[serde(deserialize_with = "strict_on")]
     pub computer_use: bool,
+    /// Whether new sessions may use the agent's dynamic workflows: Claude
+    /// Code's Ultracode and Qwen Code's Workflow. Off unless the state says
+    /// `true`: any other value, or none, reads as off.
+    #[serde(deserialize_with = "strict_on")]
+    pub workflows: bool,
 }
 
 impl Default for Settings {
@@ -120,6 +125,7 @@ impl Default for Settings {
             signed_in_agents: Vec::new(),
             agent_tools: true,
             computer_use: false,
+            workflows: false,
             payment_source: String::new(),
             secret_guard: true,
             private_low_balance_notified: false,
@@ -1207,6 +1213,24 @@ mod tests {
         let odd: Settings =
             serde_json::from_value(serde_json::json!({ "computerUse": "yes" })).unwrap();
         assert!(!odd.computer_use);
+    }
+
+    #[test]
+    fn workflows_setting_reads_false_unless_set_to_true() {
+        let missing: Settings = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(!missing.workflows);
+        let on: Settings =
+            serde_json::from_value(serde_json::json!({ "workflows": true })).unwrap();
+        assert!(on.workflows);
+        let odd: Settings =
+            serde_json::from_value(serde_json::json!({ "workflows": "yes" })).unwrap();
+        assert!(!odd.workflows);
+        let written = serde_json::to_value(Settings {
+            workflows: true,
+            ..Settings::default()
+        })
+        .unwrap();
+        assert_eq!(written["workflows"], true);
     }
 
     /// A panic while a save holds the lock must not stop every later save:

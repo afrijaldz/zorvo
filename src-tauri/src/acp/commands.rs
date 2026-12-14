@@ -238,6 +238,7 @@ fn launch_from(
         env: env.into_iter().collect(),
         private: false,
         mcp_servers: Vec::new(),
+        workflows: false,
     })
 }
 
@@ -278,7 +279,41 @@ fn launch_with_store(store: &AppStore, profile_id: &str) -> Result<AcpLaunch, St
 /// session worktree (remembered when it is made).
 fn launch_in_workspace(store: &AppStore, cwd: &str, profile_id: &str) -> Result<AcpLaunch, String> {
     ensure_known_workspace(cwd, |path| store.is_known_workspace(path))?;
-    launch_with_store(store, profile_id)
+    let workflows = store.load_state()?.settings.workflows;
+    Ok(with_workflows(
+        launch_with_store(store, profile_id)?,
+        profile_id,
+        workflows,
+    ))
+}
+
+/// Claude Code's registry id; its legacy id maps to it.
+const CLAUDE_ACP_ID: &str = "claude-acp";
+/// Qwen Code's registry id; its legacy id maps to it.
+const QWEN_CODE_ID: &str = "qwen-code";
+/// Qwen Code's switch for dynamic workflows, which its own settings also carry.
+const QWEN_WORKFLOWS_ENV: &str = "QWEN_CODE_ENABLE_WORKFLOWS";
+
+/// `launch` with the user's Workflows switch applied. Qwen Code takes it as an
+/// environment variable; Claude Code as the settings its adapter hands to the
+/// CLI when a session opens ([`AcpLaunch::workflows`]). Other agents, and a
+/// switch that is off, leave the launch as it is. Neither agent's own settings
+/// file is read or written.
+fn with_workflows(mut launch: AcpLaunch, profile_id: &str, is_on: bool) -> AcpLaunch {
+    if !is_on {
+        return launch;
+    }
+    match canonical_agent_id(profile_id) {
+        QWEN_CODE_ID => {
+            launch.env.retain(|(name, _)| name != QWEN_WORKFLOWS_ENV);
+            launch
+                .env
+                .push((QWEN_WORKFLOWS_ENV.to_string(), "1".to_string()));
+        }
+        CLAUDE_ACP_ID => launch.workflows = true,
+        _ => {}
+    }
+    launch
 }
 
 /// What a private launch reports when there is no key to run on: the same

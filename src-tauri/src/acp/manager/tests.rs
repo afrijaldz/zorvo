@@ -104,6 +104,29 @@ fn a_private_launch_keeps_the_old_rules_for_other_errors() {
 }
 
 #[test]
+fn a_workflows_launch_opens_with_claude_workflows_and_none_otherwise() {
+    let mut launch = AcpLaunch {
+        program: "npx".to_string(),
+        args: Vec::new(),
+        env: Vec::new(),
+        private: false,
+        mcp_servers: Vec::new(),
+        workflows: true,
+    };
+    let params = with_launch_meta(json!({ "cwd": "/w" }), &launch);
+    assert_eq!(
+        params["_meta"]["claudeCode"]["options"]["settings"]["enableWorkflows"],
+        true
+    );
+    assert_eq!(params["cwd"], "/w");
+
+    launch.workflows = false;
+    assert!(with_launch_meta(json!({ "cwd": "/w" }), &launch)
+        .get("_meta")
+        .is_none());
+}
+
+#[test]
 fn debug_of_a_launch_shows_env_names_only_never_values() {
     let launch = AcpLaunch {
         program: "npx".to_string(),
@@ -114,6 +137,7 @@ fn debug_of_a_launch_shows_env_names_only_never_values() {
         ],
         private: true,
         mcp_servers: Vec::new(),
+        workflows: false,
     };
 
     let text = format!("{launch:?} {launch:#?}");

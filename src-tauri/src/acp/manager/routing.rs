@@ -36,18 +36,25 @@ pub(super) fn route_event(
                         );
                     }
                 }
-                let protocol = routes
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .sessions
-                    .get(&session_id)
-                    .map(|entry| entry.protocol);
-                if protocol == Some(AcpVersion::V2)
-                    && params["update"]["sessionUpdate"] == "state_update"
-                    && params["update"]["state"] == "idle"
-                {
+                let is_idle = params["update"]["sessionUpdate"] == "state_update"
+                    && params["update"]["state"] == "idle";
+                let in_flight = if is_idle {
+                    let mut routes = routes
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    routes.sessions.get_mut(&session_id).is_some_and(|entry| {
+                        let in_flight = entry.protocol == AcpVersion::V2 && entry.prompt_in_flight;
+                        if in_flight {
+                            entry.prompt_in_flight = false;
+                        }
+                        in_flight
+                    })
+                } else {
+                    false
+                };
+                if in_flight {
                     let update = &params["update"];
-                    let stop = update["stopReason"].as_str().unwrap_or("end_turn");
+                    let stop = update["stopReason"].as_str().unwrap_or("unknown");
                     let stop_reason = if stop == "error" {
                         Err(update["error"]["message"]
                             .as_str()

@@ -392,7 +392,7 @@ describe("ACP v2 updates", () => {
     expect(result[0].tools?.[0].details?.length).toBe(1);
   });
 
-  it("clears the open plan on plan_removed", () => {
+  it("clears the open plan only when its plan id is removed", () => {
     const withPlan = applyAcpUpdate(
       [],
       {
@@ -401,8 +401,10 @@ describe("ACP v2 updates", () => {
       },
       ctx(),
     );
-    const result = applyAcpUpdate(withPlan, { sessionUpdate: "plan_removed", planId: "p1" }, ctx());
+    const other = applyAcpUpdate(withPlan, { sessionUpdate: "plan_removed", planId: "other" }, ctx());
+    expect(other[0].plan).toBeDefined();
 
+    const result = applyAcpUpdate(withPlan, { sessionUpdate: "plan_removed", planId: "p1" }, ctx());
     expect(result[0].plan).toBeUndefined();
   });
 });

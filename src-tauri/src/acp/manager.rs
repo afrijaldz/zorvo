@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
@@ -274,6 +274,9 @@ struct SessionEntry {
     protocol: AcpVersion,
     /// Config options the agent reports as booleans (v2 `type: "boolean"`).
     boolean_options: Vec<String>,
+    /// A v2 prompt is in flight; an idle `state_update` ends it. Idle updates
+    /// that arrive before any prompt must not end a turn that never started.
+    prompt_in_flight: bool,
 }
 
 /// What opening a session learned that its entry keeps: the sign-in methods
@@ -349,6 +352,8 @@ pub struct AcpManager {
     process_listener: Mutex<Option<ProcessListener>>,
     /// The next v2 prompt's idempotency key suffix; unique within the app run.
     next_prompt_key: AtomicU64,
+    /// This run's key prefix, so a key is not reused after a restart.
+    prompt_key_epoch: u128,
 }
 
 impl Drop for AcpManager {
@@ -383,6 +388,10 @@ impl AcpManager {
             url_opener: opener,
             process_listener: Mutex::new(None),
             next_prompt_key: AtomicU64::new(1),
+            prompt_key_epoch: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis(),
         }
     }
 
@@ -943,6 +952,15 @@ impl AcpManager {
         }
     }
 
+    /// Whether a v2 prompt is in flight, which is what an idle `state_update` ends.
+    fn set_prompt_in_flight(&self, app_session_id: &str, in_flight: bool) {
+        if let Ok(mut routes) = self.routes.lock() {
+            if let Some(entry) = routes.sessions.get_mut(app_session_id) {
+                entry.prompt_in_flight = in_flight;
+            }
+        }
+    }
+
     /// Moves an opening mark to its reconnected replacement, atomically, so a
     /// stop cannot land between clearing the old key and setting the new one.
     /// False when the mark is gone: the session was stopped while it opened.
@@ -1113,15 +1131,19 @@ impl AcpManager {
         let mut params = json!({ "sessionId": acp_id, "prompt": prompt });
         if protocol == AcpVersion::V2 {
             let key = format!(
-                "{}-{}",
+                "{}-{}-{}",
                 app_session_id,
+                self.prompt_key_epoch,
                 self.next_prompt_key.fetch_add(1, Ordering::SeqCst)
             );
             params["idempotencyKey"] = json!(key);
         }
         let sink = Arc::clone(&self.sink);
+        let routes = Arc::clone(&self.routes);
+        let routes_after = Arc::clone(&self.routes);
         let session_id = app_session_id.to_string();
-        connection.send_request(
+        self.set_prompt_in_flight(app_session_id, true);
+        let sent = connection.send_request(
             "session/prompt",
             params,
             Box::new(move |result| {
@@ -1141,9 +1163,17 @@ impl AcpManager {
                             error_message(&e)
                         }
                     });
+                let clear = |routes: &Arc<Mutex<Routes>>, session_id: &str| {
+                    if let Ok(mut routes) = routes.lock() {
+                        if let Some(entry) = routes.sessions.get_mut(session_id) {
+                            entry.prompt_in_flight = false;
+                        }
+                    }
+                };
                 if protocol == AcpVersion::V2 {
                     // Acceptance, not completion: the turn ends on the idle state_update.
                     if let Err(message) = stop_reason {
+                        clear(&routes, &session_id);
                         sink(AcpEvent::TurnEnded {
                             session_id,
                             stop_reason: Err(message),
@@ -1151,12 +1181,21 @@ impl AcpManager {
                     }
                     return;
                 }
+                clear(&routes, &session_id);
                 sink(AcpEvent::TurnEnded {
                     session_id,
                     stop_reason,
                 });
             }),
-        )
+        );
+        if sent.is_err() {
+            if let Ok(mut routes) = routes_after.lock() {
+                if let Some(entry) = routes.sessions.get_mut(app_session_id) {
+                    entry.prompt_in_flight = false;
+                }
+            }
+        }
+        sent
     }
 
     /// Cancels the turn, after answering the session's open elicitations
@@ -1543,6 +1582,7 @@ impl AcpManager {
                     boolean_options: crate::acp::protocol::boolean_options_of(
                         &started.config_options,
                     ),
+                    prompt_in_flight: false,
                 },
             );
             return true;

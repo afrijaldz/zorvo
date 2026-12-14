@@ -572,14 +572,23 @@ export function applyAcpUpdate(
     case 'plan_update': {
       const plan = isObject(update.plan) ? update.plan : {};
       if (plan.type !== 'items') return messages;
-      return withOpenReply(messages, ctx, (reply) => ({ ...reply, plan: toPlan(plan.entries) }));
+      return withOpenReply(messages, ctx, (reply) => ({
+        ...reply,
+        plan: toPlan(plan.entries),
+        planId: str(plan.planId),
+      }));
     }
-    case 'plan_removed':
+    case 'plan_removed': {
+      const planId = str(update.planId);
       return messages.map((message) =>
-        message.role === 'agent' && !message.isComplete && message.plan
-          ? { ...message, plan: undefined }
+        message.role === 'agent' &&
+        !message.isComplete &&
+        message.plan &&
+        (!planId || message.planId === planId)
+          ? { ...message, plan: undefined, planId: undefined }
           : message,
       );
+    }
     case 'session_info_update': {
       const messageId = completedCompactionOf(update);
       if (messageId) return withCompactionRow(messages, { messageId, status: 'completed' }, ctx);

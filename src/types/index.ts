@@ -487,6 +487,8 @@ export interface ChatMessage {
   /** The agent's visible reasoning for this reply, when it streams any. */
   thinking?: string;
   plan?: PlanEntry[];
+  /** v2's id for the plan shown on this reply, so a removal matches only its own plan. */
+  planId?: string;
   /** Set when the agent's turn ended; the next reply starts a new message. */
   isComplete?: boolean;
   /** When the turn ended, for a reply whose time is known; `timestamp` is when the reply began. */

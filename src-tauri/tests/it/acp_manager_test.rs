@@ -92,6 +92,42 @@ fn a_v2_session_reads_config_ids_and_types_the_servers() {
 }
 
 #[test]
+#[ignore = "uses the locally installed Claude adapter"]
+fn claude_117_1_opens_a_v2_session() {
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
+    let adapter = std::path::Path::new(&home).join(
+        "Library/Application Support/xyz.zorvo.desktop/tools/agents/claude-acp/0.117.1/lib/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js",
+    );
+    if !adapter.is_file() {
+        return;
+    }
+    let (manager, _rx) = manager();
+    let launch = AcpLaunch {
+        program: "node".to_string(),
+        args: vec![adapter.to_string_lossy().to_string()],
+        env: Vec::new(),
+        private: false,
+        mcp_servers: Vec::new(),
+        workflows: None,
+        protocol: AcpVersion::V2,
+    };
+    let folder = std::env::temp_dir();
+    let started = manager
+        .start("claude-v2-smoke", &folder.to_string_lossy(), &launch, json!([]))
+        .expect("open a v2 session");
+    let options = started.config_options.as_array().cloned().unwrap_or_default();
+    assert!(
+        options
+            .iter()
+            .any(|option| option["id"] == "ultracode" && option["type"] == "boolean"),
+        "{options:?}"
+    );
+    manager.stop("claude-v2-smoke");
+}
+
+#[test]
 fn a_v2_agent_signs_in_with_auth_login() {
     let (manager, _rx) = manager();
     let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");

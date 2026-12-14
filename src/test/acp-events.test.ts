@@ -325,6 +325,55 @@ describe("tool call details", () => {
   });
 });
 
+describe("ACP v2 updates", () => {
+  it("folds a whole agent message into the open reply", () => {
+    const result = applyAcpUpdate(
+      [],
+      { sessionUpdate: "agent_message", messageId: "m1", content: [{ type: "text", text: "hello" }] },
+      ctx(),
+    );
+
+    expect(result[0].content).toBe("hello");
+  });
+
+  it("creates a tool call from its first tool_call_update", () => {
+    const result = applyAcpUpdate(
+      [],
+      { sessionUpdate: "tool_call_update", toolCallId: "t1", title: "Read file", status: "completed" },
+      ctx(),
+    );
+
+    expect(result[0].tools?.[0]).toMatchObject({ id: "t1", name: "Read file", status: "completed" });
+  });
+
+  it("reads a v2 plan_update items plan", () => {
+    const result = applyAcpUpdate(
+      [],
+      {
+        sessionUpdate: "plan_update",
+        plan: {
+          type: "items",
+          planId: "p1",
+          entries: [{ content: "Check the tests", status: "pending", priority: "high" }],
+        },
+      },
+      ctx(),
+    );
+
+    expect(result[0].plan?.[0]).toMatchObject({ content: "Check the tests", status: "pending" });
+  });
+
+  it("takes a whole agent thought update", () => {
+    const result = applyAcpUpdate(
+      [],
+      { sessionUpdate: "agent_thought", messageId: "m2", content: [{ type: "text", text: "thinking" }] },
+      ctx(),
+    );
+
+    expect(result[0].thinking).toBe("thinking");
+  });
+});
+
 describe("permission requests", () => {
   const request = {
     requestId: "perm-1",

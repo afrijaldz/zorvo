@@ -6,6 +6,7 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ### Added
 
+- **ACP v2, preview.** Settings → Agents has an opt-in switch that asks agents supporting ACP v2 to use it; agents that select v1, or do not offer v2, stay on v1. It applies to sessions you start or reopen from then on.
 - **Workflows, from Zorvo.** A new switch in Settings, under Agents, turns Claude Code's Ultracode and Qwen Code's Workflow on or off in the sessions Zorvo starts or reopens, even when the agent itself has them on. Zorvo sets it for the session it launches and never edits either agent's own settings file.
 
 ### Fixed

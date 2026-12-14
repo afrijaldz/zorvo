@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use zorvo_lib::acp::manager::{AcpEvent, AcpLaunch, AcpManager};
+use zorvo_lib::acp::protocol::AcpVersion;
 
 /// How long a test waits for an event from the agent.
 pub const WAIT: Duration = Duration::from_secs(10);
@@ -22,6 +23,7 @@ pub fn fake_agent() -> AcpLaunch {
         private: false,
         mcp_servers: Vec::new(),
         workflows: None,
+        protocol: AcpVersion::V1,
     }
 }
 

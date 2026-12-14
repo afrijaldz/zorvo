@@ -67,6 +67,7 @@ pub fn parse_incoming(line: &str) -> Result<Incoming, String> {
         object.get("method").and_then(Value::as_str),
         object.get("id"),
     ) {
+        (Some(_), Some(id)) if id.is_null() => Err("Agent request id cannot be null".to_string()),
         (Some(method), Some(id)) => Ok(Incoming::Request {
             id: id.clone(),
             method: method.to_string(),
@@ -88,5 +89,30 @@ pub fn parse_incoming(line: &str) -> Result<Incoming, String> {
             Ok(Incoming::Response { id, result })
         }
         (None, None) => Err("Agent message has neither a method nor an id".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_batch_is_rejected() {
+        assert!(parse_incoming("[]").is_err());
+    }
+
+    #[test]
+    fn a_request_with_a_null_id_is_rejected() {
+        assert!(
+            parse_incoming(r#"{"jsonrpc":"2.0","id":null,"method":"session/update"}"#).is_err()
+        );
+    }
+
+    #[test]
+    fn our_requests_use_a_numeric_id() {
+        let line = request(7, "initialize", json!({}));
+        let value: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["id"], 7);
+        assert!(value["id"].is_u64());
     }
 }

@@ -349,6 +349,27 @@ describe("permission requests", () => {
     expect(result[0].actionCard?.options?.map((o) => o.optionId)).toEqual(["allow", "reject"]);
   });
 
+  it("carries a v2 description and the command's folder onto the card", () => {
+    const v2 = {
+      requestId: "perm-2",
+      title: "Run the tests?",
+      description: "Runs the suite in the project folder.",
+      toolCall: {
+        toolCallId: "t-10",
+        title: "Run the tests?",
+        kind: "execute",
+        rawInput: { command: "cargo test", cwd: "/w" },
+      },
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+    };
+
+    const result = applyPermissionRequest([], v2, ctx());
+
+    expect(result[0].actionCard?.prompt).toContain("Runs the suite");
+    expect(result[0].actionCard?.prompt).toContain("/w");
+    expect(result[0].actionCard?.commandSnippet).toBe("cargo test");
+  });
+
   it("records the chosen option and whether it allowed or rejected", () => {
     const withCard = applyPermissionRequest([], request, ctx());
     const cardId = withCard[0].actionCard!.id;

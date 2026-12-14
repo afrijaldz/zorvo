@@ -43,6 +43,8 @@ export interface AcpConfigOption {
   category?: string;
   /** What the option does, when the agent says so. */
   description?: string;
+  /** v2 booleans carry `true`/`false` and two synthetic choices; selects carry the agent's list. */
+  type?: string;
   currentValue: string;
   /** `unavailable` says why the agent cannot take that choice now (Qwen Code's Workflow mode while off in its settings). */
   options: { value: string; name: string; description?: string; unavailable?: string }[];
@@ -130,9 +132,35 @@ export function toModels(raw: unknown): AcpModels | null {
 /** Validates config options an agent reported, dropping malformed ones. */
 export function toConfigOptions(raw: unknown): AcpConfigOption[] {
   if (!Array.isArray(raw)) return [];
-  return raw.filter(isObject).flatMap((option) => {
-    if (!isString(option.id) || !isString(option.name) || !isString(option.currentValue)) return [];
-    if (!Array.isArray(option.options)) return [];
+  return raw.filter(isObject).flatMap((option): AcpConfigOption[] => {
+    const id = isString(option.id)
+      ? option.id
+      : isString(option.configId)
+        ? option.configId
+        : undefined;
+    if (!id || !isString(option.name)) return [];
+    const common = {
+      id,
+      name: option.name,
+      category: isString(option.category) ? option.category : undefined,
+      description: isString(option.description) && option.description ? option.description : undefined,
+    };
+    if (option.type === 'boolean') {
+      const current = typeof option.currentValue === 'boolean' ? String(option.currentValue) : option.currentValue;
+      if (current !== 'true' && current !== 'false') return [];
+      return [
+        {
+          ...common,
+          type: 'boolean' as const,
+          currentValue: current,
+          options: [
+            { value: 'true', name: 'On' },
+            { value: 'false', name: 'Off' },
+          ],
+        },
+      ];
+    }
+    if (!isString(option.currentValue) || !Array.isArray(option.options)) return [];
     const choices = option.options
       .filter(isObject)
       .filter((c) => isString(c.value) && isString(c.name))
@@ -147,10 +175,9 @@ export function toConfigOptions(raw: unknown): AcpConfigOption[] {
       });
     return [
       {
-        id: option.id,
-        name: option.name,
-        category: isString(option.category) ? option.category : undefined,
-        description: isString(option.description) && option.description ? option.description : undefined,
+        ...common,
+        // v1 options have no type; adding one would change the saved shape.
+        ...(option.type === 'select' ? { type: 'select' as const } : {}),
         currentValue: option.currentValue,
         options: choices,
       },

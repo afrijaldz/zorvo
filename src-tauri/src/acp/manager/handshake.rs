@@ -11,10 +11,10 @@ use super::private_errors::private_credits_error;
 use super::routing::answer;
 use super::sign_in::{is_auth_required, offers_sign_in};
 use super::{
-    AcpLaunch, OpenError, StartedSession, AUTH_REQUIRED_PREFIX, HANDSHAKE_TIMEOUT,
-    METHOD_NOT_FOUND, PROTOCOL_VERSION,
+    AcpLaunch, OpenError, StartedSession, AUTH_REQUIRED_PREFIX, HANDSHAKE_TIMEOUT, METHOD_NOT_FOUND,
 };
 use crate::acp::connection::{error_message, AcpConnection, ConnectionEvent, EventSink};
+use crate::acp::protocol::AcpVersion;
 use crate::acp::terminal_auth::{terminal_method, TerminalMethodError};
 
 /// Opens a session for `launch`; an "authentication required" answer becomes
@@ -77,11 +77,41 @@ pub(super) fn is_terminal_method(init: &Value, method_id: &str) -> bool {
 }
 
 /// The sign-in methods `initialize` reported, always as a JSON array.
+/// The sign-in methods in an `initialize` answer, in the shape the webview and
+/// the terminal login read: v2's `methodId` and `{name, value}` env entries
+/// become `id` and an object.
 pub(in crate::acp) fn auth_methods_of(init: &Value) -> Value {
-    match &init["authMethods"] {
-        Value::Array(methods) => Value::Array(methods.clone()),
-        _ => Value::Array(Vec::new()),
+    let methods = match &init["authMethods"] {
+        Value::Array(methods) => methods.clone(),
+        _ => Vec::new(),
+    };
+    if AcpVersion::selected(init) != Ok(AcpVersion::V2) {
+        return Value::Array(methods);
     }
+    Value::Array(methods.into_iter().map(normalize_v2_auth_method).collect())
+}
+
+fn normalize_v2_auth_method(method: Value) -> Value {
+    let Some(object) = method.as_object() else {
+        return method;
+    };
+    let mut object = object.clone();
+    if let Some(method_id) = object.remove("methodId") {
+        object.insert("id".to_string(), method_id);
+    }
+    if object.get("type").and_then(Value::as_str).is_none() {
+        object.insert("type".to_string(), json!("agent"));
+    }
+    if let Some(Value::Array(env)) = object.get("env").cloned() {
+        let mut map = serde_json::Map::new();
+        for entry in env {
+            if let (Some(name), Some(value)) = (entry["name"].as_str(), entry["value"].as_str()) {
+                map.insert(name.to_string(), json!(value));
+            }
+        }
+        object.insert("env".to_string(), Value::Object(map));
+    }
+    Value::Object(object)
 }
 
 /// The error the UI reads as "sign in first": [`AUTH_REQUIRED_PREFIX`] and the methods.
@@ -133,11 +163,18 @@ pub(in crate::acp) fn spawn_unrouted(
 }
 
 /// Initializes ACP and returns the agent's answer: capabilities and auth methods.
-pub(in crate::acp) fn initialize(connection: &AcpConnection) -> Result<Value, String> {
-    connection.request(
-        "initialize",
-        json!({
-            "protocolVersion": PROTOCOL_VERSION,
+///
+/// The request is written for `requested`; the answer names the version the
+/// agent selected, which may be lower. Callers that need v1 client
+/// capabilities (terminal authentication) reconnect with v1 when a v2 request
+/// is answered with v1.
+pub(in crate::acp) fn initialize(
+    connection: &AcpConnection,
+    requested: AcpVersion,
+) -> Result<Value, String> {
+    let params = match requested {
+        AcpVersion::V1 => json!({
+            "protocolVersion": AcpVersion::V1.requested(),
             "clientCapabilities": {
                 "fs": { "readTextFile": false, "writeTextFile": false },
                 "terminal": false,
@@ -149,8 +186,20 @@ pub(in crate::acp) fn initialize(connection: &AcpConnection) -> Result<Value, St
             },
             "clientInfo": { "name": "zorvo", "version": env!("CARGO_PKG_VERSION") },
         }),
-        HANDSHAKE_TIMEOUT,
-    )
+        AcpVersion::V2 => json!({
+            "protocolVersion": AcpVersion::V2.requested(),
+            "info": { "name": "zorvo", "version": env!("CARGO_PKG_VERSION") },
+            "capabilities": {
+                "auth": { "terminal": {} },
+                "elicitation": { "form": {}, "url": {} },
+                // OpenCode's child-session updates remain an extension in v2.
+                "_meta": { "opencode/child-session-updates": true },
+            },
+        }),
+    };
+    let init = connection.request("initialize", params, HANDSHAKE_TIMEOUT)?;
+    AcpVersion::selected(&init)?;
+    Ok(init)
 }
 
 pub(super) fn started_session(

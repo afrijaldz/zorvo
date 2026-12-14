@@ -482,7 +482,45 @@ const handlers = {
       return;
     }
     // FAKE_ACP_INIT_LOG: writes the client's capabilities to the file it names, as JSON.
-    if (process.env.FAKE_ACP_INIT_LOG) writeFileSync(process.env.FAKE_ACP_INIT_LOG, JSON.stringify(params?.clientCapabilities));
+    if (process.env.FAKE_ACP_INIT_LOG) writeFileSync(process.env.FAKE_ACP_INIT_LOG, JSON.stringify(params?.clientCapabilities ?? params?.capabilities ?? {}));
+    // FAKE_ACP_INIT_SHAPE_LOG: writes the whole initialize request, so a test can check its version and shape.
+    if (process.env.FAKE_ACP_INIT_SHAPE_LOG) writeFileSync(process.env.FAKE_ACP_INIT_SHAPE_LOG, JSON.stringify(params));
+    const protocol = process.env.FAKE_ACP_PROTOCOL ?? "1";
+    if (protocol === "reject") {
+      send({
+        id,
+        error: {
+          code: -32022,
+          message: "Unsupported protocol version",
+          data: { requested: params?.protocolVersion ?? 1, supported: [1] },
+        },
+      });
+      return;
+    }
+    if (protocol === "2") {
+      const authStatus = process.env.FAKE_ACP_AUTH_STATUS;
+      reply(id, {
+        protocolVersion: 2,
+        info: { name: "fake-acp-agent", version: "0.0.0" },
+        capabilities: {
+          session: {
+            prompt: { image: {}, embeddedContext: {} },
+            mcp: { stdio: {}, http: {} },
+            delete: {},
+            fork: {},
+            title: {},
+            additionalDirectories: {},
+          },
+          auth: { status: {} },
+          ...(authStatus ? { _meta: { authStatus: {} } } : {}),
+        },
+        authMethods: [{ methodId: "browser", type: "agent", name: "Sign in with a browser" }],
+      });
+      if (authStatus && authStatus !== "silent") {
+        send({ method: "auth/status_update", params: { authStatus: { kind: authStatus } } });
+      }
+      return;
+    }
     // FAKE_ACP_AUTH_STATUS: pushes who is signed in, like Claude Code's adapter.
     const authStatus = process.env.FAKE_ACP_AUTH_STATUS;
     reply(id, {
@@ -538,6 +576,10 @@ const handlers = {
     }
   },
   authenticate: (id, params) =>
+    params.methodId === "browser"
+      ? reply(id, {})
+      : send({ id, error: { code: -32602, message: `Unknown auth method ${params.methodId}` } }),
+  "auth/login": (id, params) =>
     params.methodId === "browser"
       ? reply(id, {})
       : send({ id, error: { code: -32602, message: `Unknown auth method ${params.methodId}` } }),
@@ -606,6 +648,36 @@ const handlers = {
       ...(page + 1 < pages.length ? { nextCursor: `page-${page + 1}` } : {}),
     });
   },
+  "session/set_config_option": (id, params) => {
+    if (process.env.FAKE_ACP_PROTOCOL !== "2") {
+      send({ id, error: { code: -32601, message: "Method not found" } });
+      return;
+    }
+    const model = params?.configId === "model" ? params.value : "fast";
+    const fast = params?.configId === "fast" ? params.value === true : false;
+    reply(id, {
+      configOptions: [
+        {
+          configId: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: model,
+          options: [
+            { value: "fast", name: "Fast" },
+            { value: "smart", name: "Smart" },
+          ],
+        },
+        {
+          configId: "fast",
+          name: "Fast mode",
+          category: "speed",
+          type: "boolean",
+          currentValue: fast,
+        },
+      ],
+    });
+  },
   "session/new": (id, params) => {
     // FAKE_ACP_EARLY_REQUESTS: asks the client things before the session exists and answers
     // session/new (or session/load) only once both are answered, or with an error after
@@ -634,6 +706,33 @@ const handlers = {
     const sessionId = `fake-${nextSession++}`;
     sessionFolders.set(sessionId, params?.cwd);
     sessionMcpServers.set(sessionId, params?.mcpServers ?? []);
+    if (process.env.FAKE_ACP_PROTOCOL === "2") {
+      reply(id, {
+        sessionId,
+        configOptions: [
+          {
+            configId: "model",
+            name: "Model",
+            category: "model",
+            type: "select",
+            currentValue: "fast",
+            options: [
+              { value: "fast", name: "Fast" },
+              { value: "smart", name: "Smart" },
+            ],
+          },
+          {
+            configId: "fast",
+            name: "Fast mode",
+            category: "speed",
+            type: "boolean",
+            currentValue: false,
+          },
+        ],
+        availableCommands: [{ type: "command", name: "review", description: "Review the changes" }],
+      });
+      return;
+    }
     reply(id, {
       sessionId,
       modes: defaultModes(),

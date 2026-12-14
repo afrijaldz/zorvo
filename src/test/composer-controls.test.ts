@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { acpControls, isRiskyMode } from "../lib/composer-controls";
-import type { AcpSessionInfo } from "../hooks/useAcpSessions";
+import { toConfigOptions, type AcpSessionInfo } from "../hooks/useAcpSessions";
 
 const info: AcpSessionInfo = {
   acpSessionId: "acp-1",
@@ -31,6 +31,41 @@ const info: AcpSessionInfo = {
 };
 
 describe("composer controls", () => {
+  it("reads a v2 configId from a config update", () => {
+    const [option] = toConfigOptions([
+      { configId: "fast", name: "Fast mode", type: "boolean", currentValue: true },
+    ]);
+    expect(option.id).toBe("fast");
+    expect(option.type).toBe("boolean");
+    expect(option.currentValue).toBe("true");
+  });
+
+  it("offers a v2 boolean option as On/Off", () => {
+    const setConfig = vi.fn();
+    const withBoolean: AcpSessionInfo = {
+      ...info,
+      configOptions: [
+        {
+          id: "fast",
+          name: "Fast mode",
+          category: "speed",
+          type: "boolean",
+          currentValue: "false",
+          options: [
+            { value: "true", name: "On" },
+            { value: "false", name: "Off" },
+          ],
+        },
+      ],
+    };
+    const controls = acpControls(withBoolean, { setMode: vi.fn(), setConfigOption: setConfig, setModel: vi.fn() });
+    const fast = controls.extras?.find((control) => control.id === "fast");
+    expect(fast?.options.map((o) => o.label)).toEqual(["On", "Off"]);
+    expect(fast?.selected).toBe("false");
+    fast?.onChange("true");
+    expect(setConfig).toHaveBeenCalledWith("fast", "true");
+  });
+
   it("treats bypass-style modes as risky and asking modes as safe", () => {
     for (const id of ["yolo", "bypass", "bypassPermissions", "dontAsk", "full-access"]) {
       expect(isRiskyMode(id), id).toBe(true);

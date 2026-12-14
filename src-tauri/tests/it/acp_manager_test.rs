@@ -2,13 +2,15 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use zorvo_lib::acp::manager::{
-    AcpEvent, AcpLaunch, AcpManager, ReopenPurpose, ELICITATION_GONE, ELICITATION_INVALID_PREFIX,
-    ELICITATION_UNDELIVERED,
+    AcpEvent, AcpLaunch, AcpManager, ReopenMethod, ReopenPurpose, ELICITATION_GONE,
+    ELICITATION_INVALID_PREFIX, ELICITATION_UNDELIVERED,
 };
+use zorvo_lib::acp::protocol::AcpVersion;
 use zorvo_lib::acp::terminal_auth::SignInAttempts;
 
 use crate::common::{agent_text, cwd, eventually, fake_agent, is_alive, manager, wait_for, WAIT};
@@ -25,6 +27,314 @@ fn starts_a_session_and_reports_its_modes() {
     assert_eq!(started.modes["currentModeId"], "default");
     assert!(started.agent_capabilities["sessionCapabilities"]["fork"].is_object());
     manager.stop("s-1");
+}
+
+#[test]
+fn a_v2_launch_negotiates_v2_with_a_v2_agent() {
+    let (manager, _rx) = manager();
+    let shape =
+        std::env::temp_dir().join(format!("zorvo-acp-v2-shape-{}.json", std::process::id()));
+    let calls = std::env::temp_dir().join(format!("zorvo-acp-v2-calls-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&shape);
+    let _ = std::fs::remove_file(&calls);
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let launch = with_env(launch, "FAKE_ACP_INIT_SHAPE_LOG", shape.to_str().unwrap());
+    let launch = with_env(launch, "FAKE_ACP_CALL_LOG", calls.to_str().unwrap());
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    let started = manager
+        .start("s-v2", &cwd(), &launch, json!([]))
+        .expect("start");
+    assert!(started.agent_capabilities["session"].is_object());
+
+    let params: Value = serde_json::from_str(&std::fs::read_to_string(&shape).unwrap()).unwrap();
+    assert_eq!(params["protocolVersion"], 2);
+    assert!(params["info"].is_object());
+    assert!(params["capabilities"]["auth"]["terminal"].is_object());
+    assert!(params.get("clientCapabilities").is_none());
+
+    let calls = std::fs::read_to_string(&calls).unwrap();
+    assert_eq!(
+        calls.lines().filter(|line| *line == "initialize").count(),
+        1
+    );
+    manager.stop("s-v2");
+}
+
+#[test]
+fn a_v2_session_reads_config_ids_and_types_the_servers() {
+    let (manager, _rx) = manager();
+    let log = std::env::temp_dir().join(format!("zorvo-acp-v2-servers-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let launch = with_env(launch, "FAKE_ACP_SERVERS_LOG", log.to_str().unwrap());
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    let started = manager
+        .start(
+            "s-v2-config",
+            &cwd(),
+            &launch,
+            json!([{ "name": "extra", "command": "/bin/true" }]),
+        )
+        .expect("start");
+
+    assert_eq!(started.config_options[0]["id"], "model");
+    assert!(started.config_options[0].get("configId").is_none());
+    assert_eq!(started.config_options[1]["id"], "fast");
+    assert_eq!(started.config_options[1]["type"], "boolean");
+    assert_eq!(started.config_options[1]["currentValue"], false);
+
+    let servers = std::fs::read_to_string(&log).unwrap();
+    assert!(servers.contains("\"type\":\"stdio\""), "{servers}");
+    manager.stop("s-v2-config");
+}
+
+#[test]
+#[ignore = "uses the locally installed Claude adapter"]
+fn claude_117_1_opens_a_v2_session() {
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
+    let adapter = std::path::Path::new(&home).join(
+        "Library/Application Support/xyz.zorvo.desktop/tools/agents/claude-acp/0.117.1/lib/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js",
+    );
+    if !adapter.is_file() {
+        return;
+    }
+    let (manager, _rx) = manager();
+    let launch = AcpLaunch {
+        program: "node".to_string(),
+        args: vec![adapter.to_string_lossy().to_string()],
+        env: Vec::new(),
+        private: false,
+        mcp_servers: Vec::new(),
+        workflows: None,
+        protocol: AcpVersion::V2,
+    };
+    let folder = std::env::temp_dir();
+    let started = manager
+        .start(
+            "claude-v2-smoke",
+            &folder.to_string_lossy(),
+            &launch,
+            json!([]),
+        )
+        .expect("open a v2 session");
+    let options = started
+        .config_options
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        options
+            .iter()
+            .any(|option| option["id"] == "ultracode" && option["type"] == "boolean"),
+        "{options:?}"
+    );
+    manager.stop("claude-v2-smoke");
+}
+
+#[test]
+fn stopping_during_a_slow_fallback_keeps_the_session_stopped() {
+    let (manager, _rx) = manager();
+    let log = std::env::temp_dir().join(format!(
+        "zorvo-acp-fallback-stop-{}.log",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&log);
+    let launch = with_env(fake_agent(), "FAKE_ACP_SLOW_INIT", "700");
+    let launch = with_env(launch, "FAKE_ACP_CALL_LOG", log.to_str().unwrap());
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    let starter = Arc::clone(&manager);
+    let cwd = cwd();
+    let starting =
+        thread::spawn(move || starter.start("s-fallback-stop", &cwd, &launch, json!([])));
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .any(|line| line == "initialize")
+    {
+        assert!(Instant::now() < deadline, "initialize was never sent");
+        thread::sleep(Duration::from_millis(10));
+    }
+    // The fake answers after 700 ms; the stop lands during that handshake.
+    thread::sleep(Duration::from_millis(200));
+    manager.stop("s-fallback-stop");
+
+    let started = starting.join().expect("the starter thread");
+    assert!(started.is_err(), "{started:?}");
+    assert!(manager.acp_session_id("s-fallback-stop").is_none());
+}
+
+#[test]
+fn a_v2_probe_reads_webview_config_ids_and_session_capabilities() {
+    let (manager, _rx) = manager();
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    let probed = manager.probe(&cwd(), &launch, true).expect("probe");
+
+    assert_eq!(probed.config_options[0]["id"], "model");
+    assert!(probed.can_list_sessions);
+}
+
+#[test]
+fn a_v2_probe_checks_the_pushed_sign_in() {
+    let (manager, _rx) = manager();
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let launch = with_env(launch, "FAKE_ACP_AUTH_STATUS", "signed_in");
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    let probe = manager.probe_sign_in(&cwd(), &launch).expect("probe");
+
+    assert!(probe.reports_status);
+    assert!(probe.sign_in_checked);
+}
+
+#[test]
+fn a_v2_launch_reconnects_for_a_v1_terminal_login() {
+    let (manager, _rx) = manager();
+    let mut launch = fake_agent();
+    launch.protocol = AcpVersion::V2;
+
+    let login = manager
+        .terminal_login_with(&cwd(), &launch, "terminal-login", |_| true)
+        .expect("terminal login");
+
+    assert!(login.args.iter().any(|arg| arg == "--login"));
+}
+
+#[test]
+#[ignore = "uses the locally installed Claude adapter"]
+fn claude_117_1_probes_a_v2_session() {
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
+    let adapter = std::path::Path::new(&home).join(
+        "Library/Application Support/xyz.zorvo.desktop/tools/agents/claude-acp/0.117.1/lib/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js",
+    );
+    if !adapter.is_file() {
+        return;
+    }
+    let (manager, _rx) = manager();
+    let launch = AcpLaunch {
+        program: "node".to_string(),
+        args: vec![adapter.to_string_lossy().to_string()],
+        env: Vec::new(),
+        private: false,
+        mcp_servers: Vec::new(),
+        workflows: None,
+        protocol: AcpVersion::V2,
+    };
+    let folder = std::env::temp_dir();
+    let probed = manager
+        .probe(&folder.to_string_lossy(), &launch, true)
+        .expect("probe a v2 session");
+    let options = probed
+        .config_options
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        options
+            .iter()
+            .any(|option| option["id"] == "ultracode" && option["type"] == "boolean"),
+        "{options:?}"
+    );
+}
+
+#[test]
+fn a_v2_agent_signs_in_with_auth_login() {
+    let (manager, _rx) = manager();
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    manager
+        .authenticate(&cwd(), &launch, "browser")
+        .expect("auth/login");
+}
+
+#[test]
+fn a_v2_config_reply_keeps_the_webview_ids() {
+    let (manager, _rx) = manager();
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    manager
+        .start("s-v2-set", &cwd(), &launch, json!([]))
+        .expect("start");
+    let options = manager
+        .set_config_option("s-v2-set", "fast", "true")
+        .expect("set");
+
+    assert_eq!(options[1]["id"], "fast");
+    assert_eq!(options[1]["type"], "boolean");
+    assert_eq!(options[1]["currentValue"], true);
+    manager.stop("s-v2-set");
+}
+
+#[test]
+fn a_v2_session_reopens_with_resume() {
+    let (manager, _rx) = manager();
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    let started = manager
+        .start("s-v2-open", &cwd(), &launch, json!([]))
+        .expect("start");
+    manager.stop("s-v2-open");
+
+    let reopened = manager
+        .reopen(
+            "s-v2-reopen",
+            &cwd(),
+            &launch,
+            &started.acp_session_id,
+            ReopenPurpose::Continue,
+            json!([]),
+        )
+        .expect("reopen");
+
+    assert!(matches!(reopened.reopened_with, Some(ReopenMethod::Resume)));
+    manager.stop("s-v2-reopen");
+}
+
+#[test]
+fn a_v2_launch_reconnects_with_v1_when_the_agent_selects_v1() {
+    let (manager, _rx) = manager();
+    let caps = std::env::temp_dir().join(format!("zorvo-acp-v1-caps-{}.json", std::process::id()));
+    let calls = std::env::temp_dir().join(format!("zorvo-acp-v1-calls-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&caps);
+    let _ = std::fs::remove_file(&calls);
+    let launch = with_env(fake_agent(), "FAKE_ACP_INIT_LOG", caps.to_str().unwrap());
+    let launch = with_env(launch, "FAKE_ACP_CALL_LOG", calls.to_str().unwrap());
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    manager
+        .start("s-v1", &cwd(), &launch, json!([]))
+        .expect("start");
+
+    let calls = std::fs::read_to_string(&calls).unwrap();
+    assert_eq!(
+        calls.lines().filter(|line| *line == "initialize").count(),
+        2
+    );
+    let caps: Value = serde_json::from_str(&std::fs::read_to_string(&caps).unwrap()).unwrap();
+    assert_eq!(caps["auth"]["terminal"], true);
+    manager.stop("s-v1");
 }
 
 #[test]
@@ -552,6 +862,7 @@ fn rejects_bad_starts_and_unknown_sessions() {
         private: false,
         mcp_servers: Vec::new(),
         workflows: None,
+        protocol: AcpVersion::V1,
     };
     assert!(manager.start("s-2", &cwd(), &missing, json!([])).is_err());
     assert!(manager.prompt("nope", "hi", &[]).is_err());
@@ -1357,6 +1668,7 @@ fn agent_copied_under(tag: &str) -> (AgentDir, AcpLaunch) {
         private: false,
         mcp_servers: Vec::new(),
         workflows: None,
+        protocol: AcpVersion::V1,
     };
     (AgentDir(dir), launch)
 }
@@ -2394,6 +2706,7 @@ fn agent_setup_runs_the_setup_launch_as_given_when_the_agent_offers_a_setup() {
         private: false,
         mcp_servers: Vec::new(),
         workflows: None,
+        protocol: AcpVersion::V1,
     };
 
     let run = manager
@@ -2417,6 +2730,7 @@ fn agent_setup_is_refused_for_an_agent_that_offers_none() {
         private: false,
         mcp_servers: Vec::new(),
         workflows: None,
+        protocol: AcpVersion::V1,
     };
 
     let error = manager

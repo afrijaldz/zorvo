@@ -161,6 +161,7 @@ pub fn private_launch(
         private: true,
         mcp_servers,
         workflows: launch.workflows,
+        protocol: launch.protocol,
     })
 }
 
@@ -177,6 +178,7 @@ fn node_beside(program: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::acp::protocol::AcpVersion;
 
     const MODEL: &str = "Qwen/Qwen3.8-27B";
     const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -209,6 +211,7 @@ mod tests {
             private: false,
             mcp_servers: Vec::new(),
             workflows: None,
+            protocol: AcpVersion::V1,
         }
     }
 

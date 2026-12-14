@@ -32,6 +32,8 @@ export interface PermissionRequestPayload {
   requestId: string | number;
   toolCall: unknown;
   options: unknown;
+  /** v2's supporting copy, when the agent sends it. */
+  description?: string;
 }
 
 type Json = Record<string, unknown>;
@@ -626,6 +628,11 @@ export function applyPermissionRequest(
   const toolCall = isObject(payload.toolCall) ? payload.toolCall : {};
   const rawInput = isObject(toolCall.rawInput) ? toolCall.rawInput : {};
   const title = str(toolCall.title) ?? 'The agent asks for permission';
+  const description = str(payload.description)?.trim();
+  const cwd = str(rawInput.cwd);
+  const prompt = [title, description, cwd ? `Working folder: ${cwd}` : undefined]
+    .filter((line): line is string => Boolean(line))
+    .join('\n\n');
   // Qwen Code's ask_user_question: a request that does not parse stays a plain card.
   const questions = parseUserQuestions(toolCall);
   const edits = editsOf(toolCall.content);
@@ -633,7 +640,7 @@ export function applyPermissionRequest(
     id: ctx.createId('act'),
     sessionId: ctx.sessionId,
     title: 'Permission requested',
-    prompt: title,
+    prompt,
     commandSnippet: str(rawInput.command),
     toolName: str(toolCall.kind),
     status: 'pending',

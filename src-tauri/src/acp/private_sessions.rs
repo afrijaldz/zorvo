@@ -100,6 +100,7 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+    use crate::acp::protocol::AcpVersion;
     use crate::acp::session_list::ListedSession;
     use crate::private_mode::testing::Harness;
 
@@ -126,6 +127,7 @@ mod tests {
             private: false,
             mcp_servers: Vec::new(),
             workflows: None,
+            protocol: AcpVersion::V1,
         }
     }
 

@@ -13,6 +13,7 @@ use super::manager::{AcpEvent, AcpLaunch, AcpManager, ReopenPurpose, StartedSess
 use super::pool::{TOOLS_SCOPE_AGENT_TOOLS, TOOLS_SCOPE_MCP, TOOLS_SCOPE_NONE};
 use super::private_sessions::{note_if_private, open_session, without_private};
 use super::probe::{ProbedAgent, SignInProbe};
+use super::protocol::AcpVersion;
 use super::qwen_log::{self, QwenApiError};
 use super::session_list::ListedSessions;
 use super::terminal_auth::{is_sign_in_terminal_id, CANCELLED_MESSAGE};
@@ -239,6 +240,7 @@ fn launch_from(
         private: false,
         mcp_servers: Vec::new(),
         workflows: None,
+        protocol: AcpVersion::V1,
     })
 }
 
@@ -279,12 +281,20 @@ fn launch_with_store(store: &AppStore, profile_id: &str) -> Result<AcpLaunch, St
 /// session worktree (remembered when it is made).
 fn launch_in_workspace(store: &AppStore, cwd: &str, profile_id: &str) -> Result<AcpLaunch, String> {
     ensure_known_workspace(cwd, |path| store.is_known_workspace(path))?;
-    let workflows = store.load_state()?.settings.workflows;
-    Ok(with_workflows(
+    let state = store.load_state()?;
+    let launch = with_workflows(
         launch_with_store(store, profile_id)?,
         profile_id,
-        workflows,
-    ))
+        state.settings.workflows,
+    );
+    Ok(AcpLaunch {
+        protocol: if state.settings.acp_v2 {
+            AcpVersion::V2
+        } else {
+            AcpVersion::V1
+        },
+        ..launch
+    })
 }
 
 /// Claude Code's registry id; its legacy id maps to it.

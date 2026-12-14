@@ -12,10 +12,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 
 use super::connection::AcpConnection;
-use super::manager::{
-    auth_methods_of, auth_required_error, failure_message, initialize, spawn_unrouted, AcpLaunch,
-    AcpManager, OpenError,
-};
+use super::manager::{auth_methods_of, auth_required_error, AcpLaunch, AcpManager};
 use crate::pty_session::{validate_cwd, PtyEvent};
 use crate::registry::schema::is_safe_env_key;
 
@@ -55,15 +52,15 @@ pub fn terminal_method(
     init: &Value,
     method_id: &str,
 ) -> Result<TerminalMethod, TerminalMethodError> {
-    let method = init
-        .get("authMethods")
-        .and_then(Value::as_array)
+    let method = super::manager::auth_methods_of(init)
+        .as_array()
         .into_iter()
         .flatten()
         .find(|m| {
             m.get("id").and_then(Value::as_str) == Some(method_id)
                 && m.get("type").and_then(Value::as_str) == Some("terminal")
         })
+        .cloned()
         .ok_or(TerminalMethodError::NotOffered)?;
     let args = read_args(method.get("args"))?;
     let env = read_env(method.get("env"))?;
@@ -157,6 +154,7 @@ pub fn login_command(launch: &AcpLaunch, method: &TerminalMethod) -> AcpLaunch {
         private: false,
         mcp_servers: Vec::new(),
         workflows: None,
+        protocol: launch.protocol,
     }
 }
 
@@ -269,16 +267,15 @@ impl AcpManager {
         cwd: &str,
         launch: &AcpLaunch,
         method_id: &str,
-        on_spawned: impl FnOnce(Arc<AcpConnection>) -> bool,
+        mut on_spawned: impl FnMut(Arc<AcpConnection>) -> bool,
     ) -> Result<AcpLaunch, String> {
         validate_cwd(cwd)?;
-        let connection = spawn_unrouted(cwd, launch, |_, _| {})?;
-        if !on_spawned(Arc::clone(&connection)) {
-            connection.kill();
-            return Err(CANCELLED_MESSAGE.to_string());
-        }
-        let init = initialize(&connection)
-            .map_err(|message| failure_message(&connection, OpenError::Transport(message)))?;
+        let (connection, init) = self.connect_with_spawned(
+            cwd,
+            launch,
+            |connection| on_spawned(Arc::clone(connection)),
+            |_, _| {},
+        )?;
         connection.kill();
         match terminal_method(&init, method_id) {
             Ok(method) => Ok(login_command(launch, &method)),
@@ -297,16 +294,15 @@ impl AcpManager {
         cwd: &str,
         launch: &AcpLaunch,
         setup: &AcpLaunch,
-        on_spawned: impl FnOnce(Arc<AcpConnection>) -> bool,
+        mut on_spawned: impl FnMut(Arc<AcpConnection>) -> bool,
     ) -> Result<AcpLaunch, String> {
         validate_cwd(cwd)?;
-        let connection = spawn_unrouted(cwd, launch, |_, _| {})?;
-        if !on_spawned(Arc::clone(&connection)) {
-            connection.kill();
-            return Err(CANCELLED_MESSAGE.to_string());
-        }
-        let init = initialize(&connection)
-            .map_err(|message| failure_message(&connection, OpenError::Transport(message)))?;
+        let (connection, init) = self.connect_with_spawned(
+            cwd,
+            launch,
+            |connection| on_spawned(Arc::clone(connection)),
+            |_, _| {},
+        )?;
         connection.kill();
         if has_interactive_setup(&init) {
             Ok(setup.clone())
@@ -319,6 +315,7 @@ impl AcpManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::acp::protocol::AcpVersion;
 
     fn offered(method: Value) -> Value {
         json!({ "authMethods": [method] })
@@ -422,6 +419,7 @@ mod tests {
             private: false,
             mcp_servers: Vec::new(),
             workflows: None,
+            protocol: AcpVersion::V1,
         };
         let method = TerminalMethod {
             args: vec!["--cli".into(), "auth".into(), "login".into()],

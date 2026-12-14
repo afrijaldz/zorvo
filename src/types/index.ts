@@ -261,6 +261,8 @@ export interface Settings {
   computerUse?: boolean;
   /** Whether the sessions Zorvo starts run with the agent's dynamic workflows on or off: Claude Code's Ultracode and Qwen Code's Workflow. Off unless `true`. */
   workflows?: boolean;
+  /** Whether launches ask agents for ACP v2 when they support it. Off unless `true`; the preview row is not shown yet. */
+  acpV2?: boolean;
 }
 
 export interface RecentFolder {

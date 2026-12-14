@@ -281,12 +281,20 @@ fn launch_with_store(store: &AppStore, profile_id: &str) -> Result<AcpLaunch, St
 /// session worktree (remembered when it is made).
 fn launch_in_workspace(store: &AppStore, cwd: &str, profile_id: &str) -> Result<AcpLaunch, String> {
     ensure_known_workspace(cwd, |path| store.is_known_workspace(path))?;
-    let workflows = store.load_state()?.settings.workflows;
-    Ok(with_workflows(
+    let state = store.load_state()?;
+    let launch = with_workflows(
         launch_with_store(store, profile_id)?,
         profile_id,
-        workflows,
-    ))
+        state.settings.workflows,
+    );
+    Ok(AcpLaunch {
+        protocol: if state.settings.acp_v2 {
+            AcpVersion::V2
+        } else {
+            AcpVersion::V1
+        },
+        ..launch
+    })
 }
 
 /// Claude Code's registry id; its legacy id maps to it.

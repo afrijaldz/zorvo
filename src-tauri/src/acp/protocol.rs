@@ -73,6 +73,32 @@ pub fn capabilities_value(init: &Value) -> Value {
     }
 }
 
+/// The config options in a session response, in the shape the webview reads.
+/// v2 names the option `configId`; the webview uses `id`. Boolean options keep
+/// their boolean `currentValue` and carry no `options` array.
+pub fn config_options_for_webview(value: &Value, version: AcpVersion) -> Value {
+    if version == AcpVersion::V1 {
+        return value.clone();
+    }
+    let Some(list) = value.as_array() else {
+        return value.clone();
+    };
+    Value::Array(
+        list.iter()
+            .map(|option| {
+                let Some(object) = option.as_object() else {
+                    return option.clone();
+                };
+                let mut object = object.clone();
+                if let Some(id) = object.remove("configId") {
+                    object.insert("id".to_string(), id);
+                }
+                Value::Object(object)
+            })
+            .collect(),
+    )
+}
+
 fn is_marker(value: &Value) -> bool {
     value.is_object()
 }
@@ -207,5 +233,18 @@ mod tests {
     fn omits_what_the_answer_does_not_advertise() {
         let caps = capabilities_of(&json!({ "capabilities": {} }), AcpVersion::V2);
         assert_eq!(caps, AgentCapabilities::default());
+    }
+
+    #[test]
+    fn reads_v2_config_ids_as_the_webviews_ids() {
+        let options = json!([
+            { "configId": "model", "id": "old", "type": "select", "options": [] },
+            { "configId": "fast", "type": "boolean", "currentValue": false }
+        ]);
+        let read = config_options_for_webview(&options, AcpVersion::V2);
+        assert_eq!(read[0]["id"], "model");
+        assert!(read[0].get("configId").is_none());
+        assert_eq!(read[1]["id"], "fast");
+        assert_eq!(read[1]["currentValue"], false);
     }
 }

@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use zorvo_lib::acp::manager::{
-    AcpEvent, AcpLaunch, AcpManager, ReopenPurpose, ELICITATION_GONE, ELICITATION_INVALID_PREFIX,
-    ELICITATION_UNDELIVERED,
+    AcpEvent, AcpLaunch, AcpManager, ReopenMethod, ReopenPurpose, ELICITATION_GONE,
+    ELICITATION_INVALID_PREFIX, ELICITATION_UNDELIVERED,
 };
 use zorvo_lib::acp::protocol::AcpVersion;
 use zorvo_lib::acp::terminal_auth::SignInAttempts;
@@ -59,6 +59,63 @@ fn a_v2_launch_negotiates_v2_with_a_v2_agent() {
         1
     );
     manager.stop("s-v2");
+}
+
+#[test]
+fn a_v2_session_reads_config_ids_and_types_the_servers() {
+    let (manager, _rx) = manager();
+    let log = std::env::temp_dir().join(format!("zorvo-acp-v2-servers-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let launch = with_env(launch, "FAKE_ACP_SERVERS_LOG", log.to_str().unwrap());
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    let started = manager
+        .start(
+            "s-v2-config",
+            &cwd(),
+            &launch,
+            json!([{ "name": "extra", "command": "/bin/true" }]),
+        )
+        .expect("start");
+
+    assert_eq!(started.config_options[0]["id"], "model");
+    assert!(started.config_options[0].get("configId").is_none());
+    assert_eq!(started.config_options[1]["id"], "fast");
+    assert_eq!(started.config_options[1]["type"], "boolean");
+    assert_eq!(started.config_options[1]["currentValue"], false);
+
+    let servers = std::fs::read_to_string(&log).unwrap();
+    assert!(servers.contains("\"type\":\"stdio\""), "{servers}");
+    manager.stop("s-v2-config");
+}
+
+#[test]
+fn a_v2_session_reopens_with_resume() {
+    let (manager, _rx) = manager();
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    let started = manager
+        .start("s-v2-open", &cwd(), &launch, json!([]))
+        .expect("start");
+    manager.stop("s-v2-open");
+
+    let reopened = manager
+        .reopen(
+            "s-v2-reopen",
+            &cwd(),
+            &launch,
+            &started.acp_session_id,
+            ReopenPurpose::Continue,
+            json!([]),
+        )
+        .expect("reopen");
+
+    assert!(matches!(reopened.reopened_with, Some(ReopenMethod::Resume)));
+    manager.stop("s-v2-reopen");
 }
 
 #[test]

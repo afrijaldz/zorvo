@@ -667,6 +667,33 @@ const handlers = {
     const sessionId = `fake-${nextSession++}`;
     sessionFolders.set(sessionId, params?.cwd);
     sessionMcpServers.set(sessionId, params?.mcpServers ?? []);
+    if (process.env.FAKE_ACP_PROTOCOL === "2") {
+      reply(id, {
+        sessionId,
+        configOptions: [
+          {
+            configId: "model",
+            name: "Model",
+            category: "model",
+            type: "select",
+            currentValue: "fast",
+            options: [
+              { value: "fast", name: "Fast" },
+              { value: "smart", name: "Smart" },
+            ],
+          },
+          {
+            configId: "fast",
+            name: "Fast mode",
+            category: "speed",
+            type: "boolean",
+            currentValue: false,
+          },
+        ],
+        availableCommands: [{ type: "command", name: "review", description: "Review the changes" }],
+      });
+      return;
+    }
     reply(id, {
       sessionId,
       modes: defaultModes(),

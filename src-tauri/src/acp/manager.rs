@@ -19,7 +19,7 @@ use super::elicitation::{Pending, PendingElicitations};
 use super::permission_response::permission_response;
 use super::pool::{IdlePool, PoolKey, PooledConnection, PooledKind};
 use super::prompt_blocks::prompt_blocks;
-use super::protocol::{capabilities_value, AcpVersion};
+use super::protocol::{capabilities_value, config_options_for_webview, AcpVersion};
 use super::terminal_auth::SignInAttempts;
 use crate::private_mode::PrivateError;
 use crate::pty_session::validate_cwd;
@@ -86,6 +86,31 @@ pub struct AcpLaunch {
 pub(super) fn all_servers(own: &[Value], given: &Value) -> Value {
     let given = given.as_array().map(Vec::as_slice).unwrap_or_default();
     Value::Array(own.iter().chain(given).cloned().collect())
+}
+
+/// The `mcpServers` for a session: v2 requires a `type` discriminator on every
+/// server config; v1 has none.
+fn mcp_servers_for(version: AcpVersion, own: &[Value], given: &Value) -> Value {
+    let servers = all_servers(own, given);
+    if version == AcpVersion::V1 {
+        return servers;
+    }
+    let Value::Array(list) = servers else {
+        return servers;
+    };
+    Value::Array(
+        list.into_iter()
+            .map(|server| match server {
+                Value::Object(mut object) => {
+                    object
+                        .entry("type".to_string())
+                        .or_insert_with(|| json!("stdio"));
+                    Value::Object(object)
+                }
+                other => other,
+            })
+            .collect(),
+    )
 }
 
 /// The params of a request that opens a session, with the launch's `_meta` when it carries one.
@@ -378,19 +403,21 @@ impl AcpManager {
             launch,
             pool_tools_scope,
             |connection, init, key| {
-                let session = open_request(
+                let version = AcpVersion::selected(init).map_err(OpenError::Agent)?;
+                let mut session = open_request(
                     connection,
                     init,
                     "session/new",
                     with_launch_meta(
-                        json!({ "cwd": cwd, "mcpServers": all_servers(&launch.mcp_servers, &mcp_servers) }),
+                        json!({ "cwd": cwd, "mcpServers": mcp_servers_for(version, &launch.mcp_servers, &mcp_servers) }),
                         launch,
                     ),
                     launch,
                     self.route_on_answer(key, app_session_id, None, true, false),
                 )?;
-                started_session(session, capabilities_value(init))
-                    .map_err(OpenError::Agent)
+                session["configOptions"] =
+                    config_options_for_webview(&session["configOptions"], version);
+                started_session(session, capabilities_value(init)).map_err(OpenError::Agent)
             },
         )
     }
@@ -861,7 +888,7 @@ impl AcpManager {
             let response = connection
                 .request_raw_with(
                     "session/fork",
-                    json!({ "sessionId": acp_id, "cwd": cwd, "mcpServers": all_servers(&traits.mcp_servers, &mcp_servers) }),
+                    json!({ "sessionId": acp_id, "cwd": cwd, "mcpServers": mcp_servers_for(traits.protocol, &traits.mcp_servers, &mcp_servers) }),
                     SESSION_REQUEST_TIMEOUT,
                     self.route_on_answer(connection_key, new_app_id, None, false, false),
                 )?

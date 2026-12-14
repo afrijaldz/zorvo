@@ -552,6 +552,21 @@ export function applyAcpUpdate(
       const exists = id !== undefined && messages.some((message) => message.tools?.some((tool) => tool.id === id));
       return exists ? updateToolCall(messages, update) : addToolCall(messages, update, ctx);
     }
+    case 'tool_call_content_chunk': {
+      const id = str(update.toolCallId);
+      if (!id) return messages;
+      const details = toDetails([update.content]) ?? [];
+      if (details.length === 0) return messages;
+      return messages.map((message) => {
+        if (!message.tools?.some((tool) => tool.id === id)) return message;
+        return {
+          ...message,
+          tools: message.tools.map((tool) =>
+            tool.id === id ? { ...tool, details: [...(tool.details ?? []), ...details] } : tool,
+          ),
+        };
+      });
+    }
     case 'plan':
       return withOpenReply(messages, ctx, (reply) => ({ ...reply, plan: toPlan(update.entries) }));
     case 'plan_update': {
@@ -559,6 +574,12 @@ export function applyAcpUpdate(
       if (plan.type !== 'items') return messages;
       return withOpenReply(messages, ctx, (reply) => ({ ...reply, plan: toPlan(plan.entries) }));
     }
+    case 'plan_removed':
+      return messages.map((message) =>
+        message.role === 'agent' && !message.isComplete && message.plan
+          ? { ...message, plan: undefined }
+          : message,
+      );
     case 'session_info_update': {
       const messageId = completedCompactionOf(update);
       if (messageId) return withCompactionRow(messages, { messageId, status: 'completed' }, ctx);

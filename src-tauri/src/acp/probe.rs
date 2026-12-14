@@ -170,6 +170,13 @@ impl AcpManager {
                 auth_until,
             };
             let (commands, auth_kind) = settle(&rx, &awaited);
+            let commands = commands
+                .or_else(|| {
+                    session["availableCommands"]
+                        .is_array()
+                        .then(|| session["availableCommands"].clone())
+                })
+                .unwrap_or_else(|| Value::Array(Vec::new()));
             // An agent that cannot report who is signed in may open a session without a key
             // and refuse only the prompt: if it names where its key lives, look there.
             let missing_env = if reports_auth {
@@ -183,7 +190,7 @@ impl AcpManager {
                 modes: session["modes"].clone(),
                 models: session["models"].clone(),
                 config_options: config_options_for_webview(&session["configOptions"], version),
-                commands: commands.unwrap_or_else(|| Value::Array(Vec::new())),
+                commands,
                 // An agent that reports its sign-in may open sessions signed out
                 // (Claude Code): then only a reported account shows one.
                 sign_in_checked: (!reports_auth && missing_env.is_empty()) || auth_kind.is_some(),

@@ -141,6 +141,7 @@ impl AcpManager {
                 // A resume answer carries no models, which the UI handles.
                 models: response["models"].clone(),
                 config_options: config_options_for_webview(&response["configOptions"], version),
+                commands: response["availableCommands"].clone(),
                 reopened_with: Some(reopened_with),
                 tools_path: None,
                 agent_tools: false,

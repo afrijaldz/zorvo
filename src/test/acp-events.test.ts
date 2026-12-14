@@ -372,6 +372,39 @@ describe("ACP v2 updates", () => {
 
     expect(result[0].thinking).toBe("thinking");
   });
+
+  it("appends a tool_call_content_chunk to its tool", () => {
+    const withTool = applyAcpUpdate(
+      [],
+      { sessionUpdate: "tool_call_update", toolCallId: "t1", title: "Read file", status: "running" },
+      ctx(),
+    );
+    const result = applyAcpUpdate(
+      withTool,
+      {
+        sessionUpdate: "tool_call_content_chunk",
+        toolCallId: "t1",
+        content: { type: "content", content: { type: "text", text: "output" } },
+      },
+      ctx(),
+    );
+
+    expect(result[0].tools?.[0].details?.length).toBe(1);
+  });
+
+  it("clears the open plan on plan_removed", () => {
+    const withPlan = applyAcpUpdate(
+      [],
+      {
+        sessionUpdate: "plan_update",
+        plan: { type: "items", planId: "p1", entries: [{ content: "Step", status: "pending", priority: "high" }] },
+      },
+      ctx(),
+    );
+    const result = applyAcpUpdate(withPlan, { sessionUpdate: "plan_removed", planId: "p1" }, ctx());
+
+    expect(result[0].plan).toBeUndefined();
+  });
 });
 
 describe("permission requests", () => {

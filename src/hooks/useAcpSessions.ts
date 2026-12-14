@@ -213,7 +213,7 @@ function toInfo(raw: unknown): AcpSessionInfo {
     modes: toModes(started.modes),
     models: toModels(started.models),
     configOptions: toConfigOptions(started.configOptions),
-    commands: [],
+    commands: toCommands(started.commands),
     canFork: isObject(sessionCaps.fork),
     canReopen: capabilities.loadSession === true || isObject(sessionCaps.resume),
     ...(reopenedWith ? { reopenedWith } : {}),
@@ -345,7 +345,8 @@ export function useAcpSessions(handlers: AcpHandlers) {
     const early = earlyCommandsRef.current.get(sessionId);
     earlyCommandsRef.current.delete(sessionId);
     knownRef.current.add(sessionId);
-    const started = { ...toInfo(raw), commands: early ?? [] };
+    const info = toInfo(raw);
+    const started = { ...info, commands: early ?? info.commands };
     setInfo((prev) => ({ ...prev, [sessionId]: started }));
     return started;
   }, []);

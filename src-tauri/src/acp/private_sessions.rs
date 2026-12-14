@@ -113,6 +113,7 @@ mod tests {
             modes: Value::Null,
             models: Value::Null,
             config_options: Value::Null,
+            commands: Value::Null,
             reopened_with: None,
             tools_path: None,
             agent_tools: false,

@@ -192,6 +192,9 @@ pub struct StartedSession {
     pub modes: Value,
     pub models: Value,
     pub config_options: Value,
+    /// The agent's slash commands from the setup response, when it sends them.
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub commands: Value,
     /// How an earlier session was reopened; absent for a start or a fork.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reopened_with: Option<ReopenMethod>,

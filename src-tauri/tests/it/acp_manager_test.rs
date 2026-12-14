@@ -86,6 +86,7 @@ fn a_v2_session_reads_config_ids_and_types_the_servers() {
     assert_eq!(started.config_options[1]["id"], "fast");
     assert_eq!(started.config_options[1]["type"], "boolean");
     assert_eq!(started.config_options[1]["currentValue"], false);
+    assert_eq!(started.commands[0]["name"], "review");
 
     let servers = std::fs::read_to_string(&log).unwrap();
     assert!(servers.contains("\"type\":\"stdio\""), "{servers}");
@@ -184,6 +185,7 @@ fn a_v2_probe_reads_webview_config_ids_and_session_capabilities() {
 
     assert_eq!(probed.config_options[0]["id"], "model");
     assert!(probed.can_list_sessions);
+    assert_eq!(probed.commands[0]["name"], "review");
 }
 
 #[test]
@@ -250,6 +252,59 @@ fn claude_117_1_probes_a_v2_session() {
             .any(|option| option["id"] == "ultracode" && option["type"] == "boolean"),
         "{options:?}"
     );
+}
+
+#[test]
+#[ignore = "uses the locally installed Claude adapter"]
+fn claude_117_1_completes_a_v2_turn() {
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
+    let adapter = std::path::Path::new(&home).join(
+        "Library/Application Support/xyz.zorvo.desktop/tools/agents/claude-acp/0.117.1/lib/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js",
+    );
+    if !adapter.is_file() {
+        return;
+    }
+    let (manager, rx) = manager();
+    let launch = AcpLaunch {
+        program: "node".to_string(),
+        args: vec![adapter.to_string_lossy().to_string()],
+        env: Vec::new(),
+        private: false,
+        mcp_servers: Vec::new(),
+        workflows: None,
+        protocol: AcpVersion::V2,
+    };
+    let folder = std::env::temp_dir();
+    manager
+        .start(
+            "claude-v2-turn",
+            &folder.to_string_lossy(),
+            &launch,
+            json!([]),
+        )
+        .expect("open a v2 session");
+    manager
+        .prompt(
+            "claude-v2-turn",
+            "Reply with the single word OK. Do not use any tools.",
+            &[],
+        )
+        .expect("prompt");
+
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let ended = loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "the v2 turn never ended");
+        match rx.recv_timeout(left) {
+            Ok(AcpEvent::TurnEnded { stop_reason, .. }) => break stop_reason,
+            Ok(_) => {}
+            Err(_) => panic!("the v2 turn never ended"),
+        }
+    };
+    assert!(ended.is_ok(), "{ended:?}");
+    manager.stop("claude-v2-turn");
 }
 
 #[test]

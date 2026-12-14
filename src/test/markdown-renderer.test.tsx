@@ -18,6 +18,24 @@ describe("MarkdownRenderer", () => {
     expect(within(table).getByRole("cell", { name: "pass" })).toBeDefined();
   });
 
+  it("sizes a table to its content and scrolls it, instead of squeezing its columns", () => {
+    render(
+      <MarkdownRenderer
+        content={"| Siapa | Apa | Fokus |\n| --- | --- | --- |\n| Sid1 (Conv) | Angka kontras | Bacakan |"}
+      />,
+    );
+
+    const scroller = screen.getByRole("region", { name: "Table" });
+    expect(scroller.className).toContain("overflow-x-auto");
+    expect(scroller.className).toContain("max-w-full");
+    expect(scroller.getAttribute("tabindex")).toBe("0");
+
+    const table = within(scroller).getByRole("table");
+    expect(table.className).toContain("w-max");
+    expect(table.className).toContain("min-w-full");
+    expect(within(table).getByRole("cell", { name: "Angka kontras" }).className).toContain("[overflow-wrap:break-word]");
+  });
+
   it("renders nested lists, quotes, emphasis and strikethrough", () => {
     render(<MarkdownRenderer content={"- top\n  - nested\n\n> quoted\n\n*soft* and ~~gone~~"} />);
 

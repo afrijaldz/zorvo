@@ -4,6 +4,10 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ## [Unreleased]
 
+### Fixed
+
+- **A wide table reads.** A Markdown table now sizes to its content and scrolls sideways instead of squeezing its columns into the chat's width, so a cell no longer breaks into one letter per line; the header has a band and its rows more room.
+
 ## [0.26.0] - 2026-12-14
 
 ### Fixed

@@ -204,12 +204,23 @@ const COMPONENTS: Components = {
   a: ({ href, children }) => <ExternalLink href={href}>{children}</ExternalLink>,
   img: ({ src, alt }) => <ImageLink src={typeof src === "string" ? src : undefined} alt={alt} />,
   table: ({ children }) => (
-    <div className="my-3 overflow-x-auto">
-      <table className="w-full border-collapse text-left text-xs text-fg-secondary">{children}</table>
+    // The table sizes to its content and scrolls here instead of squeezing its columns into the
+    // chat's width, so a cell never collapses to one letter per line. Focusable for the keyboard.
+    <div
+      role="region"
+      tabIndex={0}
+      aria-label="Table"
+      className="focus-ring-inset my-3 max-w-full overflow-x-auto rounded-lg border border-border"
+    >
+      <table className="w-max min-w-full border-collapse text-left text-ui-sm text-fg-secondary">{children}</table>
     </div>
   ),
-  th: ({ children }) => <th className="border-b border-border-strong px-2.5 py-1.5 font-semibold text-fg-secondary">{children}</th>,
-  td: ({ children }) => <td className="border-b border-border px-2.5 py-1.5 align-top">{children}</td>,
+  th: ({ children }) => (
+    <th className="border-b border-border-strong bg-surface-2 px-3 py-2 font-medium text-fg-secondary">{children}</th>
+  ),
+  td: ({ children }) => (
+    <td className="border-b border-border px-3 py-2 align-top [overflow-wrap:break-word]">{children}</td>
+  ),
   // Fenced code gets the code block; its <pre> wrapper is replaced, so it is unwrapped here.
   pre: ({ children }) => <>{children}</>,
   code: ({ className, children }) => {

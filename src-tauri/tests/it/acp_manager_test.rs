@@ -285,6 +285,41 @@ fn a_v2_config_reply_keeps_the_webview_ids() {
 }
 
 #[test]
+fn a_v2_prompt_ends_on_the_idle_state_update() {
+    let (manager, rx) = manager();
+    let log = std::env::temp_dir().join(format!("zorvo-acp-v2-prompt-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let launch = with_env(launch, "FAKE_ACP_PROMPT_LOG", log.to_str().unwrap());
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    manager
+        .start("s-v2-prompt", &cwd(), &launch, json!([]))
+        .expect("start");
+    manager.prompt("s-v2-prompt", "hi", &[]).expect("prompt");
+
+    let ended = wait_for(&rx, |event| matches!(event, AcpEvent::TurnEnded { .. }));
+    assert!(matches!(
+        ended,
+        AcpEvent::TurnEnded { stop_reason: Ok(ref reason), .. } if reason == "end_turn"
+    ));
+
+    let params: Value = serde_json::from_str(
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .next()
+            .expect("prompt params"),
+    )
+    .unwrap();
+    assert!(params["idempotencyKey"]
+        .as_str()
+        .is_some_and(|key| !key.is_empty()));
+    manager.stop("s-v2-prompt");
+}
+
+#[test]
 fn a_v2_session_reopens_with_resume() {
     let (manager, _rx) = manager();
     let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");

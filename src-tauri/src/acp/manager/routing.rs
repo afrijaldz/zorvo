@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use super::elicitation_routes::{route_complete, route_create};
 use super::{AcpEvent, AcpEventSink, Routes, METHOD_NOT_FOUND};
 use crate::acp::connection::{AcpConnection, ConnectionEvent};
+use crate::acp::protocol::AcpVersion;
 
 /// How long an unanswered permission request keeps its owner. Older entries are dropped as new ones arrive.
 const PERMISSION_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
@@ -34,6 +35,31 @@ pub(super) fn route_event(
                             &params["update"]["configOptions"],
                         );
                     }
+                }
+                let protocol = routes
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .sessions
+                    .get(&session_id)
+                    .map(|entry| entry.protocol);
+                if protocol == Some(AcpVersion::V2)
+                    && params["update"]["sessionUpdate"] == "state_update"
+                    && params["update"]["state"] == "idle"
+                {
+                    let update = &params["update"];
+                    let stop = update["stopReason"].as_str().unwrap_or("end_turn");
+                    let stop_reason = if stop == "error" {
+                        Err(update["error"]["message"]
+                            .as_str()
+                            .unwrap_or("The agent stopped with an error")
+                            .to_string())
+                    } else {
+                        Ok(stop.to_string())
+                    };
+                    sink(AcpEvent::TurnEnded {
+                        session_id: session_id.clone(),
+                        stop_reason,
+                    });
                 }
                 sink(AcpEvent::Update {
                     session_id,

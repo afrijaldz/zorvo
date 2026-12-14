@@ -344,6 +344,8 @@ pub struct AcpManager {
     /// Told which agent process each session runs in, right after the
     /// process starts and before the session opens (agent tools' peer check).
     process_listener: Mutex<Option<ProcessListener>>,
+    /// The next v2 prompt's idempotency key suffix; unique within the app run.
+    next_prompt_key: AtomicU64,
 }
 
 impl Drop for AcpManager {
@@ -377,6 +379,7 @@ impl AcpManager {
             sign_ins: SignInAttempts::default(),
             url_opener: opener,
             process_listener: Mutex::new(None),
+            next_prompt_key: AtomicU64::new(1),
         }
     }
 
@@ -1081,8 +1084,8 @@ impl AcpManager {
         text: &str,
         attachments: &[String],
     ) -> Result<(), String> {
-        let (connection, acp_id, capabilities, auth_methods, private, cwd) =
-            self.with_entry(app_session_id, |e| {
+        let (connection, acp_id, capabilities, auth_methods, private, cwd, protocol) = self
+            .with_entry(app_session_id, |e| {
                 (
                     Arc::clone(&e.connection),
                     e.acp_session_id.clone(),
@@ -1090,6 +1093,7 @@ impl AcpManager {
                     e.auth_methods.clone(),
                     e.private,
                     e.cwd.clone(),
+                    e.protocol,
                 )
             })?;
         // `/model` or `/auth` would move the running process, history and all,
@@ -1097,13 +1101,26 @@ impl AcpManager {
         if private && is_model_command(text) {
             return Err(PrivateError::ModelLocked.into());
         }
-        let supports_images = capabilities["promptCapabilities"]["image"] == Value::Bool(true);
+        let supports_images = if protocol == AcpVersion::V2 {
+            capabilities["session"]["prompt"]["image"].is_object()
+        } else {
+            capabilities["promptCapabilities"]["image"] == Value::Bool(true)
+        };
         let prompt = prompt_blocks(text, attachments, supports_images, &cwd)?;
+        let mut params = json!({ "sessionId": acp_id, "prompt": prompt });
+        if protocol == AcpVersion::V2 {
+            let key = format!(
+                "{}-{}",
+                app_session_id,
+                self.next_prompt_key.fetch_add(1, Ordering::SeqCst)
+            );
+            params["idempotencyKey"] = json!(key);
+        }
         let sink = Arc::clone(&self.sink);
         let session_id = app_session_id.to_string();
         connection.send_request(
             "session/prompt",
-            json!({ "sessionId": acp_id, "prompt": prompt }),
+            params,
             Box::new(move |result| {
                 // An agent can open a session signed out and refuse only the
                 // prompt (Claude Code does): the UI then asks for a sign-in.
@@ -1121,6 +1138,16 @@ impl AcpManager {
                             error_message(&e)
                         }
                     });
+                if protocol == AcpVersion::V2 {
+                    // Acceptance, not completion: the turn ends on the idle state_update.
+                    if let Err(message) = stop_reason {
+                        sink(AcpEvent::TurnEnded {
+                            session_id,
+                            stop_reason: Err(message),
+                        });
+                    }
+                    return;
+                }
                 sink(AcpEvent::TurnEnded {
                     session_id,
                     stop_reason,

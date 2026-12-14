@@ -55,15 +55,15 @@ pub fn terminal_method(
     init: &Value,
     method_id: &str,
 ) -> Result<TerminalMethod, TerminalMethodError> {
-    let method = init
-        .get("authMethods")
-        .and_then(Value::as_array)
+    let method = super::manager::auth_methods_of(init)
+        .as_array()
         .into_iter()
         .flatten()
         .find(|m| {
             m.get("id").and_then(Value::as_str) == Some(method_id)
                 && m.get("type").and_then(Value::as_str) == Some("terminal")
         })
+        .cloned()
         .ok_or(TerminalMethodError::NotOffered)?;
     let args = read_args(method.get("args"))?;
     let env = read_env(method.get("env"))?;

@@ -140,14 +140,20 @@ export function acpControls(
         )
       : undefined;
 
-  // Every other select option the agent offers; mode, model and effort already have their own control.
+  // Every other option the agent offers; mode, model and effort already have their own control.
   const extras = info.configOptions.flatMap((option): ExtraControl[] => {
     if (option.category !== undefined && NAMED_CATEGORIES.has(option.category)) return [];
-    const control = controlIf(
-      option.options.map((c) => choiceOption(option.category, c)),
-      2,
-      { selected: option.currentValue, onChange: (value) => value && actions.setConfigOption(option.id, value) },
-    );
+    const choices =
+      option.type === 'boolean'
+        ? [
+            { value: 'true', label: 'On' },
+            { value: 'false', label: 'Off' },
+          ]
+        : option.options.map((c) => choiceOption(option.category, c));
+    const control = controlIf(choices, 2, {
+      selected: option.currentValue,
+      onChange: (value) => value && actions.setConfigOption(option.id, value),
+    });
     return control ? [{ ...control, id: option.id, label: option.name, description: option.description }] : [];
   });
 

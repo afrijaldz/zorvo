@@ -31,6 +31,32 @@ const info: AcpSessionInfo = {
 };
 
 describe("composer controls", () => {
+  it("offers a v2 boolean option as On/Off", () => {
+    const setConfig = vi.fn();
+    const withBoolean: AcpSessionInfo = {
+      ...info,
+      configOptions: [
+        {
+          id: "fast",
+          name: "Fast mode",
+          category: "speed",
+          type: "boolean",
+          currentValue: "false",
+          options: [
+            { value: "true", name: "On" },
+            { value: "false", name: "Off" },
+          ],
+        },
+      ],
+    };
+    const controls = acpControls(withBoolean, { setMode: vi.fn(), setConfigOption: setConfig, setModel: vi.fn() });
+    const fast = controls.extras?.find((control) => control.id === "fast");
+    expect(fast?.options.map((o) => o.label)).toEqual(["On", "Off"]);
+    expect(fast?.selected).toBe("false");
+    fast?.onChange("true");
+    expect(setConfig).toHaveBeenCalledWith("fast", "true");
+  });
+
   it("treats bypass-style modes as risky and asking modes as safe", () => {
     for (const id of ["yolo", "bypass", "bypassPermissions", "dontAsk", "full-access"]) {
       expect(isRiskyMode(id), id).toBe(true);

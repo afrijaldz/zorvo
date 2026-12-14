@@ -175,6 +175,11 @@ fn route_request(
                     owners.push((session_id.clone(), now));
                 }
             }
+            let params = if params["toolCall"].is_object() {
+                params
+            } else {
+                crate::acp::protocol::permission_params(params)
+            };
             sink(AcpEvent::PermissionRequest {
                 session_id,
                 request_id: id,

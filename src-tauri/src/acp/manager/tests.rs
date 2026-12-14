@@ -137,6 +137,41 @@ fn a_workflows_launch_opens_with_claude_workflows_on_or_off() {
 }
 
 #[test]
+fn v2_auth_methods_read_as_the_old_shape() {
+    let init = json!({
+        "protocolVersion": 2,
+        "authMethods": [{
+            "methodId": "terminal-login",
+            "type": "terminal",
+            "name": "Sign in",
+            "args": ["--login"],
+            "env": [{ "name": "ACP_LOGIN", "value": "1" }]
+        }]
+    });
+
+    let methods = auth_methods_of(&init);
+    assert_eq!(methods[0]["id"], "terminal-login");
+    assert_eq!(methods[0]["type"], "terminal");
+    assert_eq!(methods[0]["env"]["ACP_LOGIN"], "1");
+    assert!(methods[0].get("methodId").is_none());
+}
+
+#[test]
+fn v2_config_values_carry_their_type_and_v1_stays_text() {
+    let v1 = config_option_params(AcpVersion::V1, false, "s", "model", "smart").unwrap();
+    assert!(v1.get("type").is_none());
+    assert_eq!(v1["value"], "smart");
+
+    let v2 = config_option_params(AcpVersion::V2, true, "s", "fast", "true").unwrap();
+    assert_eq!(v2["type"], "boolean");
+    assert_eq!(v2["value"], true);
+
+    let v2id = config_option_params(AcpVersion::V2, false, "s", "model", "smart").unwrap();
+    assert_eq!(v2id["type"], "id");
+    assert!(config_option_params(AcpVersion::V2, true, "s", "fast", "yes").is_err());
+}
+
+#[test]
 fn debug_of_a_launch_shows_env_names_only_never_values() {
     let launch = AcpLaunch {
         program: "npx".to_string(),

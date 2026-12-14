@@ -4,7 +4,7 @@
 //! version Zorvo requests. The rest of the client asks this module what the
 //! agent supports instead of reading the wire shape itself.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// The ACP major versions Zorvo speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -97,6 +97,39 @@ pub fn config_options_for_webview(value: &Value, version: AcpVersion) -> Value {
             })
             .collect(),
     )
+}
+
+/// A v2 permission request in the shape the webview's card already reads: a
+/// `toolCall` with a title, built from `title` and the optional `subject`.
+pub fn permission_params(params: Value) -> Value {
+    let mut params = params;
+    let title = params["title"].as_str().unwrap_or("Permission").to_string();
+    let subject = &params["subject"];
+    let mut tool_call = match subject["type"].as_str() {
+        Some("tool_call") => subject["toolCall"].clone(),
+        Some("command") => {
+            let command = subject["command"].as_str().unwrap_or_default();
+            let cwd = subject["cwd"].as_str().unwrap_or_default();
+            let text = if cwd.is_empty() {
+                command.to_string()
+            } else {
+                format!("{command}\n\n{cwd}")
+            };
+            json!({
+                "toolCallId": subject["toolCallId"].clone(),
+                "title": title,
+                "kind": "execute",
+                "status": "pending",
+                "content": [{ "type": "content", "content": { "type": "text", "text": text } }],
+            })
+        }
+        _ => json!({ "title": title, "status": "pending" }),
+    };
+    if tool_call["title"].as_str().is_none() {
+        tool_call["title"] = json!(title);
+    }
+    params["toolCall"] = tool_call;
+    params
 }
 
 fn is_marker(value: &Value) -> bool {
@@ -246,5 +279,30 @@ mod tests {
         assert!(read[0].get("configId").is_none());
         assert_eq!(read[1]["id"], "fast");
         assert_eq!(read[1]["currentValue"], false);
+    }
+
+    #[test]
+    fn reads_a_v2_permission_as_a_tool_call_card() {
+        let tool = permission_params(json!({
+            "title": "Run this?",
+            "subject": { "type": "tool_call", "toolCall": { "toolCallId": "c1" } },
+            "options": [{ "optionId": "allow", "name": "Allow" }]
+        }));
+        assert_eq!(tool["toolCall"]["toolCallId"], "c1");
+        assert_eq!(tool["toolCall"]["title"], "Run this?");
+        assert_eq!(tool["options"][0]["optionId"], "allow");
+
+        let command = permission_params(json!({
+            "title": "Run the tests?",
+            "subject": { "type": "command", "command": "cargo test", "cwd": "/w" }
+        }));
+        assert_eq!(command["toolCall"]["kind"], "execute");
+        assert!(command["toolCall"]["content"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("cargo test"));
+
+        let bare = permission_params(json!({ "title": "Allow?", "options": [] }));
+        assert_eq!(bare["toolCall"]["title"], "Allow?");
     }
 }

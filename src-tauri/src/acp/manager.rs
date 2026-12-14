@@ -88,6 +88,32 @@ pub(super) fn all_servers(own: &[Value], given: &Value) -> Value {
     Value::Array(own.iter().chain(given).cloned().collect())
 }
 
+/// The `session/set_config_option` params. v2 names the value's kind with a
+/// required `type`; v1 takes text only.
+fn config_option_params(
+    protocol: AcpVersion,
+    is_boolean: bool,
+    acp_id: &str,
+    config_id: &str,
+    value: &str,
+) -> Result<Value, String> {
+    let mut params = json!({ "sessionId": acp_id, "configId": config_id, "value": value });
+    if protocol == AcpVersion::V2 {
+        if is_boolean {
+            let value = match value {
+                "true" => json!(true),
+                "false" => json!(false),
+                _ => return Err("A boolean config value must be true or false".to_string()),
+            };
+            params["value"] = value;
+            params["type"] = json!("boolean");
+        } else {
+            params["type"] = json!("id");
+        }
+    }
+    Ok(params)
+}
+
 /// The `mcpServers` for a session: v2 requires a `type` discriminator on every
 /// server config; v1 has none.
 fn mcp_servers_for(version: AcpVersion, own: &[Value], given: &Value) -> Value {
@@ -243,6 +269,8 @@ struct SessionEntry {
     mcp_servers: Vec<serde_json::Value>,
     /// The ACP version this connection negotiated at `initialize`.
     protocol: AcpVersion,
+    /// Config options the agent reports as booleans (v2 `type: "boolean"`).
+    boolean_options: Vec<String>,
 }
 
 /// What opening a session learned that its entry keeps: the sign-in methods
@@ -839,8 +867,12 @@ impl AcpManager {
             if is_terminal_method(&init, method_id) {
                 return Err(TERMINAL_METHOD_MESSAGE.to_string());
             }
+            let method = match AcpVersion::selected(&init) {
+                Ok(AcpVersion::V2) => "auth/login",
+                _ => "authenticate",
+            };
             connection.request(
-                "authenticate",
+                method,
                 json!({ "methodId": method_id }),
                 AUTHENTICATE_TIMEOUT,
             )
@@ -1105,19 +1137,22 @@ impl AcpManager {
         config_id: &str,
         value: &str,
     ) -> Result<Value, String> {
-        let (connection, acp_id, model_locked) = self.with_entry(app_session_id, |e| {
-            (
-                Arc::clone(&e.connection),
-                e.acp_session_id.clone(),
-                e.private && is_model_option(config_id, &e.model_options),
-            )
-        })?;
+        let (connection, acp_id, protocol, is_boolean, model_locked) =
+            self.with_entry(app_session_id, |e| {
+                (
+                    Arc::clone(&e.connection),
+                    e.acp_session_id.clone(),
+                    e.protocol,
+                    e.boolean_options.iter().any(|id| id == config_id),
+                    e.private && is_model_option(config_id, &e.model_options),
+                )
+            })?;
         if model_locked {
             return Err(PrivateError::ModelLocked.into());
         }
         let response = connection.request(
             "session/set_config_option",
-            json!({ "sessionId": acp_id, "configId": config_id, "value": value }),
+            config_option_params(protocol, is_boolean, &acp_id, config_id, value)?,
             SESSION_REQUEST_TIMEOUT,
         )?;
         Ok(response["configOptions"].clone())
@@ -1353,6 +1388,17 @@ impl AcpManager {
                     model_options: model_option_ids(&started.config_options),
                     mcp_servers: traits.mcp_servers,
                     protocol: traits.protocol,
+                    boolean_options: started
+                        .config_options
+                        .as_array()
+                        .map(|options| {
+                            options
+                                .iter()
+                                .filter(|option| option["type"] == "boolean")
+                                .filter_map(|option| option["id"].as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                 },
             );
             return true;

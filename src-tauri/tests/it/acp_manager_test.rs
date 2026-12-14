@@ -92,6 +92,18 @@ fn a_v2_session_reads_config_ids_and_types_the_servers() {
 }
 
 #[test]
+fn a_v2_agent_signs_in_with_auth_login() {
+    let (manager, _rx) = manager();
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    manager
+        .authenticate(&cwd(), &launch, "browser")
+        .expect("auth/login");
+}
+
+#[test]
 fn a_v2_session_reopens_with_resume() {
     let (manager, _rx) = manager();
     let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");

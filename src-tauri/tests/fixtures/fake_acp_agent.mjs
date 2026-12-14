@@ -574,6 +574,10 @@ const handlers = {
     params.methodId === "browser"
       ? reply(id, {})
       : send({ id, error: { code: -32602, message: `Unknown auth method ${params.methodId}` } }),
+  "auth/login": (id, params) =>
+    params.methodId === "browser"
+      ? reply(id, {})
+      : send({ id, error: { code: -32602, message: `Unknown auth method ${params.methodId}` } }),
   // Like real agents, replays the old conversation before answering.
   "session/load": (id, params) => {
     if (process.env.FAKE_ACP_EARLY_REQUESTS && !params.earlyDone) {

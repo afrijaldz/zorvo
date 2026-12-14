@@ -77,11 +77,41 @@ pub(super) fn is_terminal_method(init: &Value, method_id: &str) -> bool {
 }
 
 /// The sign-in methods `initialize` reported, always as a JSON array.
+/// The sign-in methods in an `initialize` answer, in the shape the webview and
+/// the terminal login read: v2's `methodId` and `{name, value}` env entries
+/// become `id` and an object.
 pub(in crate::acp) fn auth_methods_of(init: &Value) -> Value {
-    match &init["authMethods"] {
-        Value::Array(methods) => Value::Array(methods.clone()),
-        _ => Value::Array(Vec::new()),
+    let methods = match &init["authMethods"] {
+        Value::Array(methods) => methods.clone(),
+        _ => Vec::new(),
+    };
+    if AcpVersion::selected(init) != Ok(AcpVersion::V2) {
+        return Value::Array(methods);
     }
+    Value::Array(methods.into_iter().map(normalize_v2_auth_method).collect())
+}
+
+fn normalize_v2_auth_method(method: Value) -> Value {
+    let Some(object) = method.as_object() else {
+        return method;
+    };
+    let mut object = object.clone();
+    if let Some(method_id) = object.remove("methodId") {
+        object.insert("id".to_string(), method_id);
+    }
+    if object.get("type").and_then(Value::as_str).is_none() {
+        object.insert("type".to_string(), json!("agent"));
+    }
+    if let Some(Value::Array(env)) = object.get("env").cloned() {
+        let mut map = serde_json::Map::new();
+        for entry in env {
+            if let (Some(name), Some(value)) = (entry["name"].as_str(), entry["value"].as_str()) {
+                map.insert(name.to_string(), json!(value));
+            }
+        }
+        object.insert("env".to_string(), Value::Object(map));
+    }
+    Value::Object(object)
 }
 
 /// The error the UI reads as "sign in first": [`AUTH_REQUIRED_PREFIX`] and the methods.

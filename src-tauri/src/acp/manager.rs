@@ -1267,10 +1267,13 @@ impl AcpManager {
             config_option_params(protocol, is_boolean, &acp_id, config_id, value)?,
             SESSION_REQUEST_TIMEOUT,
         )?;
-        Ok(config_options_for_webview(
-            &response["configOptions"],
-            protocol,
-        ))
+        let options = config_options_for_webview(&response["configOptions"], protocol);
+        if let Ok(mut routes) = self.routes.lock() {
+            if let Some(entry) = routes.sessions.get_mut(app_session_id) {
+                entry.boolean_options = crate::acp::protocol::boolean_options_of(&options);
+            }
+        }
+        Ok(options)
     }
 
     /// The agent's own id for a running session, e.g. to find the agent's log of it.
@@ -1503,17 +1506,9 @@ impl AcpManager {
                     model_options: model_option_ids(&started.config_options),
                     mcp_servers: traits.mcp_servers,
                     protocol: traits.protocol,
-                    boolean_options: started
-                        .config_options
-                        .as_array()
-                        .map(|options| {
-                            options
-                                .iter()
-                                .filter(|option| option["type"] == "boolean")
-                                .filter_map(|option| option["id"].as_str().map(str::to_string))
-                                .collect()
-                        })
-                        .unwrap_or_default(),
+                    boolean_options: crate::acp::protocol::boolean_options_of(
+                        &started.config_options,
+                    ),
                 },
             );
             return true;

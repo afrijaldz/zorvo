@@ -137,6 +137,26 @@ pub fn permission_params(params: Value) -> Value {
     params
 }
 
+/// The ids of the config options an agent reports as booleans, in either
+/// version's field (`id` after normalization, `configId` on the raw wire).
+pub fn boolean_options_of(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|options| {
+            options
+                .iter()
+                .filter(|option| option["type"] == "boolean")
+                .filter_map(|option| {
+                    option["id"]
+                        .as_str()
+                        .or_else(|| option["configId"].as_str())
+                        .map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Whether the agent declares the pushed sign-in status marker, in either version's field.
 pub fn auth_status_reported(init: &Value, version: AcpVersion) -> bool {
     match version {
@@ -292,6 +312,18 @@ mod tests {
         assert!(read[0].get("configId").is_none());
         assert_eq!(read[1]["id"], "fast");
         assert_eq!(read[1]["currentValue"], false);
+    }
+
+    #[test]
+    fn reads_boolean_option_ids_from_both_shapes() {
+        let v1 = json!([{ "id": "model", "type": "select" }, { "id": "fast" }]);
+        assert!(boolean_options_of(&v1).is_empty());
+
+        let v2 = json!([
+            { "configId": "fast", "type": "boolean" },
+            { "id": "ultracode", "type": "boolean" }
+        ]);
+        assert_eq!(boolean_options_of(&v2), vec!["fast", "ultracode"]);
     }
 
     #[test]

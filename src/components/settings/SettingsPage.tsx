@@ -2,6 +2,7 @@ import { Suspense, useEffect, useId, useRef, type ReactNode } from "react";
 import { AgentCatalogPanel } from "../agents/AgentCatalogPanel";
 import { AgentToolsSetting } from "./AgentToolsSetting";
 import { ComputerUseGroup } from "./ComputerUseGroup";
+import { WorkflowsSetting } from "./WorkflowsSetting";
 import type { FolderOption } from "../onboarding/types";
 import { ToastStack } from "../ui/Toast";
 import type { AgentCatalogActions } from "../../hooks/useAgentCatalogActions";
@@ -178,6 +179,10 @@ export function SettingsPage({
             <AgentToolsSetting
               isOn={settings.agentTools !== false}
               onChange={(agentTools) => updateSettings({ agentTools })}
+            />
+            <WorkflowsSetting
+              isOn={settings.workflows === true}
+              onChange={(workflows) => updateSettings({ workflows })}
             />
             {computerUse && (
               <ComputerUseGroup

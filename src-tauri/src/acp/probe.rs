@@ -24,7 +24,7 @@ use super::connection::AcpConnection;
 use super::key_env::missing_key_variables;
 use super::manager::{
     auth_methods_of, auth_required_error, failure_message, initialize, open_request,
-    spawn_unrouted, AcpLaunch, AcpManager, OpenError,
+    spawn_unrouted, with_launch_meta, AcpLaunch, AcpManager, OpenError,
 };
 use crate::pty_session::validate_cwd;
 
@@ -146,7 +146,7 @@ impl AcpManager {
                     &connection,
                     &init,
                     "session/new",
-                    json!({ "cwd": cwd, "mcpServers": [] }),
+                    with_launch_meta(json!({ "cwd": cwd, "mcpServers": [] }), launch),
                     launch,
                     |_| {},
                 )?;

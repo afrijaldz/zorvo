@@ -475,6 +475,69 @@ fn plain_launch(env: &[(&str, &str)]) -> AcpLaunch {
             .collect(),
         private: false,
         mcp_servers: Vec::new(),
+        workflows: None,
+    }
+}
+
+#[test]
+fn workflows_off_forces_qwen_off_and_asks_claude_for_off() {
+    let qwen = with_workflows(
+        plain_launch(&[("QWEN_CODE_ENABLE_WORKFLOWS", "1"), ("PATH", "/usr/bin")]),
+        "qwen",
+        false,
+    );
+    let switches: Vec<(&str, &str)> = qwen
+        .env
+        .iter()
+        .filter(|(name, _)| {
+            name == "QWEN_CODE_ENABLE_WORKFLOWS" || name == "QWEN_CODE_DISABLE_WORKFLOWS"
+        })
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    assert_eq!(switches, [("QWEN_CODE_DISABLE_WORKFLOWS", "1")]);
+    assert_eq!(qwen.workflows, None);
+
+    let claude = with_workflows(plain_launch(&[]), "claude-code", false);
+    assert_eq!(claude.workflows, Some(false));
+}
+
+#[test]
+fn workflows_on_gives_qwen_one_enable_and_no_disable() {
+    let launch = with_workflows(
+        plain_launch(&[
+            ("QWEN_CODE_ENABLE_WORKFLOWS", "0"),
+            ("QWEN_CODE_DISABLE_WORKFLOWS", "1"),
+        ]),
+        "qwen",
+        true,
+    );
+
+    let switches: Vec<(&str, &str)> = launch
+        .env
+        .iter()
+        .filter(|(name, _)| {
+            name == "QWEN_CODE_ENABLE_WORKFLOWS" || name == "QWEN_CODE_DISABLE_WORKFLOWS"
+        })
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    assert_eq!(switches, [("QWEN_CODE_ENABLE_WORKFLOWS", "1")]);
+    assert_eq!(launch.workflows, None);
+}
+
+#[test]
+fn workflows_on_asks_claude_for_its_workflows_setting() {
+    let launch = with_workflows(plain_launch(&[]), "claude-code", true);
+
+    assert_eq!(launch.workflows, Some(true));
+    assert!(launch.env.is_empty());
+}
+
+#[test]
+fn workflows_leave_other_agents_alone() {
+    let base = plain_launch(&[]);
+
+    for is_on in [true, false] {
+        assert_eq!(with_workflows(base.clone(), "codex-acp", is_on), base);
     }
 }
 

@@ -482,7 +482,40 @@ const handlers = {
       return;
     }
     // FAKE_ACP_INIT_LOG: writes the client's capabilities to the file it names, as JSON.
-    if (process.env.FAKE_ACP_INIT_LOG) writeFileSync(process.env.FAKE_ACP_INIT_LOG, JSON.stringify(params?.clientCapabilities));
+    if (process.env.FAKE_ACP_INIT_LOG) writeFileSync(process.env.FAKE_ACP_INIT_LOG, JSON.stringify(params?.clientCapabilities ?? params?.capabilities ?? {}));
+    // FAKE_ACP_INIT_SHAPE_LOG: writes the whole initialize request, so a test can check its version and shape.
+    if (process.env.FAKE_ACP_INIT_SHAPE_LOG) writeFileSync(process.env.FAKE_ACP_INIT_SHAPE_LOG, JSON.stringify(params));
+    const protocol = process.env.FAKE_ACP_PROTOCOL ?? "1";
+    if (protocol === "reject") {
+      send({
+        id,
+        error: {
+          code: -32022,
+          message: "Unsupported protocol version",
+          data: { requested: params?.protocolVersion ?? 1, supported: [1] },
+        },
+      });
+      return;
+    }
+    if (protocol === "2") {
+      reply(id, {
+        protocolVersion: 2,
+        info: { name: "fake-acp-agent", version: "0.0.0" },
+        capabilities: {
+          session: {
+            prompt: { image: {}, embeddedContext: {} },
+            mcp: { stdio: {}, http: {} },
+            delete: {},
+            fork: {},
+            title: {},
+            additionalDirectories: {},
+          },
+          auth: { status: {} },
+        },
+        authMethods: [{ methodId: "browser", type: "agent", name: "Sign in with a browser" }],
+      });
+      return;
+    }
     // FAKE_ACP_AUTH_STATUS: pushes who is signed in, like Claude Code's adapter.
     const authStatus = process.env.FAKE_ACP_AUTH_STATUS;
     reply(id, {

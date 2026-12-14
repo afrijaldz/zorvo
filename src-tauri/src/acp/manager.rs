@@ -19,6 +19,7 @@ use super::elicitation::{Pending, PendingElicitations};
 use super::permission_response::permission_response;
 use super::pool::{IdlePool, PoolKey, PooledConnection, PooledKind};
 use super::prompt_blocks::prompt_blocks;
+use super::protocol::{capabilities_value, AcpVersion};
 use super::terminal_auth::SignInAttempts;
 use crate::private_mode::PrivateError;
 use crate::pty_session::validate_cwd;
@@ -44,7 +45,7 @@ use routing::route_event;
 use sign_in::{is_auth_required, offers_sign_in};
 
 /// ACP protocol version this client speaks.
-pub const PROTOCOL_VERSION: u64 = 1;
+pub const PROTOCOL_VERSION: u64 = AcpVersion::V1.requested();
 /// The first start of a uvx agent may download it, so allow a long handshake. (An npx agent
 /// is installed beforehand and downloads nothing here.)
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(180);
@@ -76,6 +77,8 @@ pub struct AcpLaunch {
     /// reads it through the adapter's `_meta` (see [`with_launch_meta`]); Qwen Code takes the
     /// launch's `QWEN_CODE_ENABLE_WORKFLOWS` or `QWEN_CODE_DISABLE_WORKFLOWS` instead.
     pub workflows: Option<bool>,
+    /// The ACP version this launch asks for; the agent selects one at `initialize`.
+    pub protocol: AcpVersion,
 }
 
 /// The `mcpServers` a session is opened with: a private launch's own (its credits server), then the
@@ -113,6 +116,7 @@ impl std::fmt::Debug for AcpLaunch {
             .field("env", &env)
             .field("private", &self.private)
             .field("workflows", &self.workflows)
+            .field("protocol", &self.protocol)
             .finish()
     }
 }
@@ -212,6 +216,8 @@ struct SessionEntry {
     model_options: Vec<String>,
     /// The MCP servers the session was opened with; a native fork passes the same ones.
     mcp_servers: Vec<serde_json::Value>,
+    /// The ACP version this connection negotiated at `initialize`.
+    protocol: AcpVersion,
 }
 
 /// What opening a session learned that its entry keeps: the sign-in methods
@@ -222,6 +228,7 @@ struct EntryTraits {
     pool_key: Option<PoolKey>,
     private: bool,
     mcp_servers: Vec<serde_json::Value>,
+    protocol: AcpVersion,
 }
 
 #[derive(Default)]
@@ -382,7 +389,7 @@ impl AcpManager {
                     launch,
                     self.route_on_answer(key, app_session_id, None, true, false),
                 )?;
-                started_session(session, init["agentCapabilities"].clone())
+                started_session(session, capabilities_value(init))
                     .map_err(OpenError::Agent)
             },
         )
@@ -438,7 +445,7 @@ impl AcpManager {
                 return Err(err);
             }
         };
-        let init = match initialize(&connection) {
+        let init = match initialize(&connection, launch.protocol) {
             Ok(init) => init,
             Err(err) => {
                 connection.kill();
@@ -448,6 +455,13 @@ impl AcpManager {
                 return Err(err);
             }
         };
+        if AcpVersion::selected(&init).ok() != Some(launch.protocol) {
+            connection.kill();
+            if let Ok(mut routes) = self.routes.lock() {
+                routes.prewarming.remove(&key);
+            }
+            return Ok(());
+        }
 
         let mut to_kill = Vec::new();
         let parked_any = {
@@ -569,12 +583,14 @@ impl AcpManager {
                 self.tell_process(app_session_id, connection.pid());
                 match open_session(&connection, &init, connection_key) {
                     Ok(started) => {
+                        let protocol = AcpVersion::selected(&init).unwrap_or(launch.protocol);
                         let traits = EntryTraits {
                             auth_methods: auth_methods_of(&init),
                             init,
                             pool_key: Some(key.clone()),
                             private: launch.private,
                             mcp_servers: launch.mcp_servers.clone(),
+                            protocol,
                         };
                         if !self.register(
                             app_session_id,
@@ -637,35 +653,25 @@ impl AcpManager {
             }
         }
 
-        let connection_key = self.next_connection_key.fetch_add(1, Ordering::SeqCst);
-        let connection = AcpConnection::spawn(
-            &launch.program,
-            &launch.args,
-            cwd,
-            &launch.env,
-            |connection| self.connection_sink(connection_key, connection),
-        )?;
-        self.set_opening(connection_key, app_session_id, true);
+        let (connection, connection_key, init) =
+            self.spawn_negotiated(app_session_id, cwd, launch)?;
         self.tell_process(app_session_id, connection.pid());
 
-        let opened = initialize(&connection)
-            .map_err(OpenError::Transport)
-            .and_then(|init| {
-                open_session(&connection, &init, connection_key).map(|started| (started, init))
-            });
-        let (started, init) = match opened {
-            Ok(opened) => opened,
+        let started = match open_session(&connection, &init, connection_key) {
+            Ok(started) => started,
             Err(error) => {
                 self.cleanup_failed_open(connection_key, app_session_id);
                 return Err(failure_message(&connection, error));
             }
         };
+        let protocol = AcpVersion::selected(&init).unwrap_or(launch.protocol);
         let traits = EntryTraits {
             auth_methods: auth_methods_of(&init),
             init,
             pool_key,
             private: launch.private,
             mcp_servers: launch.mcp_servers.clone(),
+            protocol,
         };
         if !self.register(
             app_session_id,
@@ -681,6 +687,53 @@ impl AcpManager {
         }
         self.set_opening(connection_key, app_session_id, false);
         Ok(started)
+    }
+
+    /// Spawns an agent and initializes ACP at `launch.protocol`. A v2 request
+    /// answered with v1 reconnects with v1, so the v1 client capabilities
+    /// (terminal authentication) are not lost; any other mismatch is an error.
+    fn spawn_negotiated(
+        &self,
+        app_session_id: &str,
+        cwd: &str,
+        launch: &AcpLaunch,
+    ) -> Result<(Arc<AcpConnection>, u64, Value), String> {
+        let mut requested = launch.protocol;
+        loop {
+            let connection_key = self.next_connection_key.fetch_add(1, Ordering::SeqCst);
+            let connection = AcpConnection::spawn(
+                &launch.program,
+                &launch.args,
+                cwd,
+                &launch.env,
+                |connection| self.connection_sink(connection_key, connection),
+            )?;
+            // Marked before the handshake: a stop during a slow initialize must
+            // keep the session from registering when the answer lands.
+            self.set_opening(connection_key, app_session_id, true);
+            let init = match initialize(&connection, requested) {
+                Ok(init) => init,
+                Err(message) => {
+                    self.set_opening(connection_key, app_session_id, false);
+                    return Err(failure_message(&connection, OpenError::Transport(message)));
+                }
+            };
+            let selected = AcpVersion::selected(&init)?;
+            if selected == requested {
+                return Ok((connection, connection_key, init));
+            }
+            self.set_opening(connection_key, app_session_id, false);
+            connection.kill();
+            if requested == AcpVersion::V2 && selected == AcpVersion::V1 {
+                requested = AcpVersion::V1;
+                continue;
+            }
+            return Err(format!(
+                "The agent selected ACP version {} but this session asked for {}",
+                selected.requested(),
+                requested.requested()
+            ));
+        }
     }
 
     fn take_reusable(&self, key: &PoolKey) -> Option<(Arc<AcpConnection>, u64, Value, bool)> {
@@ -755,7 +808,7 @@ impl AcpManager {
     ) -> Result<(), String> {
         validate_cwd(cwd)?;
         let connection = spawn_unrouted(cwd, launch, |_, _| {})?;
-        let result = initialize(&connection).and_then(|init| {
+        let result = initialize(&connection, launch.protocol).and_then(|init| {
             if is_terminal_method(&init, method_id) {
                 return Err(TERMINAL_METHOD_MESSAGE.to_string());
             }
@@ -791,6 +844,7 @@ impl AcpManager {
                         pool_key: e.pool_key.clone(),
                         private: e.private,
                         mcp_servers: e.mcp_servers.clone(),
+                        protocol: e.protocol,
                     },
                 )
             })?;
@@ -1271,6 +1325,7 @@ impl AcpManager {
                     private: traits.private,
                     model_options: model_option_ids(&started.config_options),
                     mcp_servers: traits.mcp_servers,
+                    protocol: traits.protocol,
                 },
             );
             return true;

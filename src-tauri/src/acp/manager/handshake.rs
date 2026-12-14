@@ -11,10 +11,10 @@ use super::private_errors::private_credits_error;
 use super::routing::answer;
 use super::sign_in::{is_auth_required, offers_sign_in};
 use super::{
-    AcpLaunch, OpenError, StartedSession, AUTH_REQUIRED_PREFIX, HANDSHAKE_TIMEOUT,
-    METHOD_NOT_FOUND, PROTOCOL_VERSION,
+    AcpLaunch, OpenError, StartedSession, AUTH_REQUIRED_PREFIX, HANDSHAKE_TIMEOUT, METHOD_NOT_FOUND,
 };
 use crate::acp::connection::{error_message, AcpConnection, ConnectionEvent, EventSink};
+use crate::acp::protocol::AcpVersion;
 use crate::acp::terminal_auth::{terminal_method, TerminalMethodError};
 
 /// Opens a session for `launch`; an "authentication required" answer becomes
@@ -133,11 +133,18 @@ pub(in crate::acp) fn spawn_unrouted(
 }
 
 /// Initializes ACP and returns the agent's answer: capabilities and auth methods.
-pub(in crate::acp) fn initialize(connection: &AcpConnection) -> Result<Value, String> {
-    connection.request(
-        "initialize",
-        json!({
-            "protocolVersion": PROTOCOL_VERSION,
+///
+/// The request is written for `requested`; the answer names the version the
+/// agent selected, which may be lower. Callers that need v1 client
+/// capabilities (terminal authentication) reconnect with v1 when a v2 request
+/// is answered with v1.
+pub(in crate::acp) fn initialize(
+    connection: &AcpConnection,
+    requested: AcpVersion,
+) -> Result<Value, String> {
+    let params = match requested {
+        AcpVersion::V1 => json!({
+            "protocolVersion": AcpVersion::V1.requested(),
             "clientCapabilities": {
                 "fs": { "readTextFile": false, "writeTextFile": false },
                 "terminal": false,
@@ -149,8 +156,20 @@ pub(in crate::acp) fn initialize(connection: &AcpConnection) -> Result<Value, St
             },
             "clientInfo": { "name": "zorvo", "version": env!("CARGO_PKG_VERSION") },
         }),
-        HANDSHAKE_TIMEOUT,
-    )
+        AcpVersion::V2 => json!({
+            "protocolVersion": AcpVersion::V2.requested(),
+            "info": { "name": "zorvo", "version": env!("CARGO_PKG_VERSION") },
+            "capabilities": {
+                "auth": { "terminal": {} },
+                "elicitation": { "form": {}, "url": {} },
+                // OpenCode's child-session updates remain an extension in v2.
+                "_meta": { "opencode/child-session-updates": true },
+            },
+        }),
+    };
+    let init = connection.request("initialize", params, HANDSHAKE_TIMEOUT)?;
+    AcpVersion::selected(&init)?;
+    Ok(init)
 }
 
 pub(super) fn started_session(

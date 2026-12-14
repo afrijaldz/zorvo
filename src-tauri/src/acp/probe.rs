@@ -123,7 +123,7 @@ impl AcpManager {
             let _ = tx.send(pushed);
         })?;
 
-        let result = initialize(&connection)
+        let result = initialize(&connection, launch.protocol)
             .map_err(OpenError::Transport)
             .and_then(|init| {
                 let reports_auth = init["agentCapabilities"]["_meta"]["authStatus"].is_object();
@@ -210,7 +210,7 @@ impl AcpManager {
                 let _ = tx.send(Pushed::AuthStatus(kind.to_string()));
             }
         })?;
-        let result = initialize(&connection)
+        let result = initialize(&connection, launch.protocol)
             .map_err(OpenError::Transport)
             .and_then(|init| {
                 if !init["agentCapabilities"]["_meta"]["authStatus"].is_object() {

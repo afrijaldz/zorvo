@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 use super::connection::AcpConnection;
 use super::manager::AcpLaunch;
+use super::protocol::AcpVersion;
 
 /// Maximum number of warm-idle connections kept after their last session detaches.
 pub const MAX_IDLE_CONNECTIONS: usize = 3;
@@ -39,6 +40,7 @@ pub struct PoolKey {
     pub args: Vec<String>,
     pub env_hash: [u8; 32],
     pub tools_scope: u8,
+    pub protocol: AcpVersion,
 }
 
 impl PoolKey {
@@ -52,6 +54,7 @@ impl PoolKey {
             args: launch.args.clone(),
             env_hash: hash_env(&launch.env),
             tools_scope,
+            protocol: launch.protocol,
         }
     }
 }
@@ -239,6 +242,7 @@ impl IdlePool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::acp::protocol::AcpVersion;
 
     fn sample_launch(program: &str, env: Vec<(&str, &str)>) -> AcpLaunch {
         AcpLaunch {
@@ -251,6 +255,7 @@ mod tests {
             private: false,
             mcp_servers: Vec::new(),
             workflows: None,
+            protocol: AcpVersion::V1,
         }
     }
 
@@ -288,6 +293,11 @@ mod tests {
             TOOLS_SCOPE_MCP,
         );
         assert_ne!(a, diff_prog);
+
+        let mut v2 = sample_launch("opencode", vec![("A", "1"), ("B", "2")]);
+        v2.protocol = AcpVersion::V2;
+        let diff_protocol = PoolKey::from_launch("/tmp", &v2, TOOLS_SCOPE_MCP);
+        assert_ne!(a, diff_protocol);
     }
 
     #[test]

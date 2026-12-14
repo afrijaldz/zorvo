@@ -476,6 +476,7 @@ fn plain_launch(env: &[(&str, &str)]) -> AcpLaunch {
         private: false,
         mcp_servers: Vec::new(),
         workflows: None,
+        protocol: AcpVersion::V1,
     }
 }
 

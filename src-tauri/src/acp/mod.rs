@@ -17,6 +17,7 @@ pub mod pool;
 pub mod private_sessions;
 pub mod probe;
 pub mod prompt_blocks;
+pub mod protocol;
 pub mod qwen_log;
 pub mod session_list;
 pub mod terminal_auth;

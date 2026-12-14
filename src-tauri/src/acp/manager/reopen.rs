@@ -82,7 +82,7 @@ impl AcpManager {
             launch,
             pool_tools_scope,
             |connection, init, key| {
-            let capabilities = init["agentCapabilities"].clone();
+            let capabilities = crate::acp::protocol::capabilities_value(init);
             let Some(method) = reopen_method(&capabilities, purpose) else {
                 return Err(OpenError::Agent(CANNOT_REOPEN.to_string()));
             };

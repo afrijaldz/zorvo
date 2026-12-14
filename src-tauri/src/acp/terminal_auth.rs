@@ -157,6 +157,7 @@ pub fn login_command(launch: &AcpLaunch, method: &TerminalMethod) -> AcpLaunch {
         private: false,
         mcp_servers: Vec::new(),
         workflows: None,
+        protocol: launch.protocol,
     }
 }
 
@@ -277,7 +278,7 @@ impl AcpManager {
             connection.kill();
             return Err(CANCELLED_MESSAGE.to_string());
         }
-        let init = initialize(&connection)
+        let init = initialize(&connection, launch.protocol)
             .map_err(|message| failure_message(&connection, OpenError::Transport(message)))?;
         connection.kill();
         match terminal_method(&init, method_id) {
@@ -305,7 +306,7 @@ impl AcpManager {
             connection.kill();
             return Err(CANCELLED_MESSAGE.to_string());
         }
-        let init = initialize(&connection)
+        let init = initialize(&connection, launch.protocol)
             .map_err(|message| failure_message(&connection, OpenError::Transport(message)))?;
         connection.kill();
         if has_interactive_setup(&init) {
@@ -319,6 +320,7 @@ impl AcpManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::acp::protocol::AcpVersion;
 
     fn offered(method: Value) -> Value {
         json!({ "authMethods": [method] })
@@ -422,6 +424,7 @@ mod tests {
             private: false,
             mcp_servers: Vec::new(),
             workflows: None,
+            protocol: AcpVersion::V1,
         };
         let method = TerminalMethod {
             args: vec!["--cli".into(), "auth".into(), "login".into()],

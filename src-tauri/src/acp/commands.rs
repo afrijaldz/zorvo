@@ -13,6 +13,7 @@ use super::manager::{AcpEvent, AcpLaunch, AcpManager, ReopenPurpose, StartedSess
 use super::pool::{TOOLS_SCOPE_AGENT_TOOLS, TOOLS_SCOPE_MCP, TOOLS_SCOPE_NONE};
 use super::private_sessions::{note_if_private, open_session, without_private};
 use super::probe::{ProbedAgent, SignInProbe};
+use super::protocol::AcpVersion;
 use super::qwen_log::{self, QwenApiError};
 use super::session_list::ListedSessions;
 use super::terminal_auth::{is_sign_in_terminal_id, CANCELLED_MESSAGE};
@@ -239,6 +240,7 @@ fn launch_from(
         private: false,
         mcp_servers: Vec::new(),
         workflows: None,
+        protocol: AcpVersion::V1,
     })
 }
 

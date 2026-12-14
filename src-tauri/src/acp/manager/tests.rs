@@ -1,6 +1,7 @@
 use serde_json::json;
 
 use super::*;
+use crate::acp::protocol::AcpVersion;
 
 /// A session may answer only the permission requests asked for it, even when it shares a connection.
 #[test]
@@ -112,6 +113,7 @@ fn a_workflows_launch_opens_with_claude_workflows_on_or_off() {
         private: false,
         mcp_servers: Vec::new(),
         workflows: Some(true),
+        protocol: AcpVersion::V1,
     };
 
     let on = with_launch_meta(json!({ "cwd": "/w" }), &launch);
@@ -146,6 +148,7 @@ fn debug_of_a_launch_shows_env_names_only_never_values() {
         private: true,
         mcp_servers: Vec::new(),
         workflows: None,
+        protocol: AcpVersion::V1,
     };
 
     let text = format!("{launch:?} {launch:#?}");

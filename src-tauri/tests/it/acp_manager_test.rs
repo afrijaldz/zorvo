@@ -9,6 +9,7 @@ use zorvo_lib::acp::manager::{
     AcpEvent, AcpLaunch, AcpManager, ReopenPurpose, ELICITATION_GONE, ELICITATION_INVALID_PREFIX,
     ELICITATION_UNDELIVERED,
 };
+use zorvo_lib::acp::protocol::AcpVersion;
 use zorvo_lib::acp::terminal_auth::SignInAttempts;
 
 use crate::common::{agent_text, cwd, eventually, fake_agent, is_alive, manager, wait_for, WAIT};
@@ -25,6 +26,65 @@ fn starts_a_session_and_reports_its_modes() {
     assert_eq!(started.modes["currentModeId"], "default");
     assert!(started.agent_capabilities["sessionCapabilities"]["fork"].is_object());
     manager.stop("s-1");
+}
+
+#[test]
+fn a_v2_launch_negotiates_v2_with_a_v2_agent() {
+    let (manager, _rx) = manager();
+    let shape =
+        std::env::temp_dir().join(format!("zorvo-acp-v2-shape-{}.json", std::process::id()));
+    let calls = std::env::temp_dir().join(format!("zorvo-acp-v2-calls-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&shape);
+    let _ = std::fs::remove_file(&calls);
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let launch = with_env(launch, "FAKE_ACP_INIT_SHAPE_LOG", shape.to_str().unwrap());
+    let launch = with_env(launch, "FAKE_ACP_CALL_LOG", calls.to_str().unwrap());
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    let started = manager
+        .start("s-v2", &cwd(), &launch, json!([]))
+        .expect("start");
+    assert!(started.agent_capabilities["session"].is_object());
+
+    let params: Value = serde_json::from_str(&std::fs::read_to_string(&shape).unwrap()).unwrap();
+    assert_eq!(params["protocolVersion"], 2);
+    assert!(params["info"].is_object());
+    assert!(params["capabilities"]["auth"]["terminal"].is_object());
+    assert!(params.get("clientCapabilities").is_none());
+
+    let calls = std::fs::read_to_string(&calls).unwrap();
+    assert_eq!(
+        calls.lines().filter(|line| *line == "initialize").count(),
+        1
+    );
+    manager.stop("s-v2");
+}
+
+#[test]
+fn a_v2_launch_reconnects_with_v1_when_the_agent_selects_v1() {
+    let (manager, _rx) = manager();
+    let caps = std::env::temp_dir().join(format!("zorvo-acp-v1-caps-{}.json", std::process::id()));
+    let calls = std::env::temp_dir().join(format!("zorvo-acp-v1-calls-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&caps);
+    let _ = std::fs::remove_file(&calls);
+    let launch = with_env(fake_agent(), "FAKE_ACP_INIT_LOG", caps.to_str().unwrap());
+    let launch = with_env(launch, "FAKE_ACP_CALL_LOG", calls.to_str().unwrap());
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    manager
+        .start("s-v1", &cwd(), &launch, json!([]))
+        .expect("start");
+
+    let calls = std::fs::read_to_string(&calls).unwrap();
+    assert_eq!(
+        calls.lines().filter(|line| *line == "initialize").count(),
+        2
+    );
+    let caps: Value = serde_json::from_str(&std::fs::read_to_string(&caps).unwrap()).unwrap();
+    assert_eq!(caps["auth"]["terminal"], true);
+    manager.stop("s-v1");
 }
 
 #[test]
@@ -552,6 +612,7 @@ fn rejects_bad_starts_and_unknown_sessions() {
         private: false,
         mcp_servers: Vec::new(),
         workflows: None,
+        protocol: AcpVersion::V1,
     };
     assert!(manager.start("s-2", &cwd(), &missing, json!([])).is_err());
     assert!(manager.prompt("nope", "hi", &[]).is_err());
@@ -1357,6 +1418,7 @@ fn agent_copied_under(tag: &str) -> (AgentDir, AcpLaunch) {
         private: false,
         mcp_servers: Vec::new(),
         workflows: None,
+        protocol: AcpVersion::V1,
     };
     (AgentDir(dir), launch)
 }
@@ -2394,6 +2456,7 @@ fn agent_setup_runs_the_setup_launch_as_given_when_the_agent_offers_a_setup() {
         private: false,
         mcp_servers: Vec::new(),
         workflows: None,
+        protocol: AcpVersion::V1,
     };
 
     let run = manager
@@ -2417,6 +2480,7 @@ fn agent_setup_is_refused_for_an_agent_that_offers_none() {
         private: false,
         mcp_servers: Vec::new(),
         workflows: None,
+        protocol: AcpVersion::V1,
     };
 
     let error = manager

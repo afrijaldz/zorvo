@@ -21,8 +21,9 @@ export function WorkflowsSetting({ isOn, onChange }: WorkflowsSettingProps) {
         label={<span id={labelId}>Let agents run dynamic workflows</span>}
         description={
           <span id={descriptionId}>
-            Lets Claude Code offer Ultracode and Qwen Code offer Workflow in sessions you start or reopen from now
-            on. Pick it per session beside the model; the agents' own settings are left alone.
+            Turns Claude Code's Ultracode and Qwen Code's Workflow on or off in sessions Zorvo starts, even when the
+            agent itself has them on. Applies to sessions you start or reopen from now on, and does not change the
+            agents' own settings files.
           </span>
         }
         control={

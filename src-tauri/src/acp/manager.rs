@@ -71,10 +71,11 @@ pub struct AcpLaunch {
     /// MCP servers to pass to session/new, session/load and session/resume. Only a private launch
     /// has one; every plain launch and the probe pass none.
     pub mcp_servers: Vec<serde_json::Value>,
-    /// Open sessions with the agent's dynamic workflows available. Claude Code reads it as
-    /// its `enableWorkflows` setting, through the adapter's `_meta` (see [`with_launch_meta`]);
-    /// Qwen Code takes the launch's `QWEN_CODE_ENABLE_WORKFLOWS` instead.
-    pub workflows: bool,
+    /// The direction sessions open with for the agent's dynamic workflows: `Some(true)` on,
+    /// `Some(false)` off, `None` to leave the agent's own configuration alone. Claude Code
+    /// reads it through the adapter's `_meta` (see [`with_launch_meta`]); Qwen Code takes the
+    /// launch's `QWEN_CODE_ENABLE_WORKFLOWS` or `QWEN_CODE_DISABLE_WORKFLOWS` instead.
+    pub workflows: Option<bool>,
 }
 
 /// The `mcpServers` a session is opened with: a private launch's own (its credits server), then the
@@ -86,13 +87,14 @@ pub(super) fn all_servers(own: &[Value], given: &Value) -> Value {
 
 /// The params of a request that opens a session, with the launch's `_meta` when it carries one.
 /// Claude Code's adapter reads `claudeCode.options.settings` as programmatic settings, which is
-/// where [`AcpLaunch::workflows`] turns its workflow setting on for that session alone.
+/// where [`AcpLaunch::workflows`] sets its workflow setting on or off for that session alone.
 pub(super) fn with_launch_meta(mut params: Value, launch: &AcpLaunch) -> Value {
-    if launch.workflows {
-        params["_meta"] = json!({
-            "claudeCode": { "options": { "settings": { "enableWorkflows": true } } }
-        });
-    }
+    let Some(workflows) = launch.workflows else {
+        return params;
+    };
+    params["_meta"] = json!({
+        "claudeCode": { "options": { "settings": { "enableWorkflows": workflows } } }
+    });
     params
 }
 

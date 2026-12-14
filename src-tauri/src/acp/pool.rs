@@ -250,7 +250,7 @@ mod tests {
                 .collect(),
             private: false,
             mcp_servers: Vec::new(),
-            workflows: false,
+            workflows: None,
         }
     }
 

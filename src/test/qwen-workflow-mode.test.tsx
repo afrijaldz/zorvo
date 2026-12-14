@@ -33,12 +33,12 @@ const session = (raw: unknown): AcpSessionInfo => ({
 
 const noActions = { setMode: vi.fn(), setModel: vi.fn(), setConfigOption: vi.fn() };
 
-describe("Qwen Code's Workflow mode when workflows are off in its settings", () => {
-  it("marks On as unavailable, saying where to turn workflows on", () => {
+describe("Qwen Code's Workflow mode when workflows are off for the session", () => {
+  it("marks On as unavailable, saying to turn on Zorvo's switch", () => {
     const [option] = toConfigOptions([workflowOption({ available: false, effective: false, reason: "workflow_unavailable" })]);
 
     expect(option.options.find((c) => c.value === "off")?.unavailable).toBeUndefined();
-    expect(option.options.find((c) => c.value === "on")?.unavailable).toBe("Turn on workflows in Qwen Code's settings first.");
+    expect(option.options.find((c) => c.value === "on")?.unavailable).toBe("Turn on Workflows in Zorvo's settings, then reopen this session.");
   });
 
   it("marks On with a plainer reason for any other refusal", () => {
@@ -69,7 +69,7 @@ describe("Qwen Code's Workflow mode when workflows are off in its settings", () 
 
     const on = screen.getByRole("option", { name: /On/ });
     expect(on).toBeDisabled();
-    expect(within(on).getByText("Turn on workflows in Qwen Code's settings first.")).toBeTruthy();
+    expect(within(on).getByText("Turn on Workflows in Zorvo's settings, then reopen this session.")).toBeTruthy();
     fireEvent.click(on);
     expect(onSelect).not.toHaveBeenCalled();
     expect(screen.getByRole("option", { name: /Off/ })).toBeEnabled();

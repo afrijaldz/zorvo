@@ -105,9 +105,10 @@ pub struct Settings {
     /// state says `true`: any other value, or none, reads as off.
     #[serde(deserialize_with = "strict_on")]
     pub computer_use: bool,
-    /// Whether new sessions may use the agent's dynamic workflows: Claude
-    /// Code's Ultracode and Qwen Code's Workflow. Off unless the state says
-    /// `true`: any other value, or none, reads as off.
+    /// Whether the sessions Zorvo starts run with the agent's dynamic
+    /// workflows on or off: Claude Code's Ultracode and Qwen Code's Workflow.
+    /// Off unless the state says `true`, and off forces them off even when the
+    /// agent's own settings enable them.
     #[serde(deserialize_with = "strict_on")]
     pub workflows: bool,
 }

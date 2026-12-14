@@ -259,7 +259,7 @@ export interface Settings {
   agentTools?: boolean;
   /** Whether agents may use apps on this Mac (computer use). Off unless `true`. */
   computerUse?: boolean;
-  /** Whether new sessions may use the agent's dynamic workflows: Claude Code's Ultracode and Qwen Code's Workflow. Off unless `true`. */
+  /** Whether the sessions Zorvo starts run with the agent's dynamic workflows on or off: Claude Code's Ultracode and Qwen Code's Workflow. Off unless `true`. */
   workflows?: boolean;
 }
 

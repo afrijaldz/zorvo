@@ -6,7 +6,7 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ### Added
 
-- **Workflows, from Zorvo.** A new switch in Settings, under Agents, makes Claude Code offer Ultracode and Qwen Code offer Workflow in the sessions you start or reopen from now on; you still pick it per session beside the model. Zorvo sets it for the session it launches and never edits either agent's own settings file.
+- **Workflows, from Zorvo.** A new switch in Settings, under Agents, turns Claude Code's Ultracode and Qwen Code's Workflow on or off in the sessions Zorvo starts or reopens, even when the agent itself has them on. Zorvo sets it for the session it launches and never edits either agent's own settings file.
 
 ### Fixed
 

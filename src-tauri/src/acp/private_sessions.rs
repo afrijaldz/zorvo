@@ -125,7 +125,7 @@ mod tests {
             env: Vec::new(),
             private: false,
             mcp_servers: Vec::new(),
-            workflows: false,
+            workflows: None,
         }
     }
 

@@ -551,7 +551,7 @@ fn rejects_bad_starts_and_unknown_sessions() {
         env: vec![],
         private: false,
         mcp_servers: Vec::new(),
-        workflows: false,
+        workflows: None,
     };
     assert!(manager.start("s-2", &cwd(), &missing, json!([])).is_err());
     assert!(manager.prompt("nope", "hi", &[]).is_err());
@@ -1356,7 +1356,7 @@ fn agent_copied_under(tag: &str) -> (AgentDir, AcpLaunch) {
         env: vec![],
         private: false,
         mcp_servers: Vec::new(),
-        workflows: false,
+        workflows: None,
     };
     (AgentDir(dir), launch)
 }
@@ -2393,7 +2393,7 @@ fn agent_setup_runs_the_setup_launch_as_given_when_the_agent_offers_a_setup() {
         env: vec![("A".to_string(), "1".to_string())],
         private: false,
         mcp_servers: Vec::new(),
-        workflows: false,
+        workflows: None,
     };
 
     let run = manager
@@ -2416,7 +2416,7 @@ fn agent_setup_is_refused_for_an_agent_that_offers_none() {
         env: vec![],
         private: false,
         mcp_servers: Vec::new(),
-        workflows: false,
+        workflows: None,
     };
 
     let error = manager

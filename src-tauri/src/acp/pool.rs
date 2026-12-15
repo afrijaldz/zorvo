@@ -31,8 +31,9 @@ pub const TOOLS_SCOPE_AGENT_TOOLS: u8 = 2;
 
 /// Launch fingerprint for pooling and sharing ACP connections.
 ///
-/// Any change to working directory, executable, arguments, environment variables, or
-/// tool scope produces a distinct key and spawns a fresh process.
+/// Any change to working directory, executable, arguments, environment variables,
+/// tool scope, protocol or agent version produces a distinct key and spawns a
+/// fresh process.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PoolKey {
     pub cwd: PathBuf,
@@ -41,6 +42,7 @@ pub struct PoolKey {
     pub env_hash: [u8; 32],
     pub tools_scope: u8,
     pub protocol: AcpVersion,
+    pub protocol_cache_key: Option<(String, String)>,
 }
 
 impl PoolKey {
@@ -55,6 +57,7 @@ impl PoolKey {
             env_hash: hash_env(&launch.env),
             tools_scope,
             protocol: launch.protocol,
+            protocol_cache_key: launch.protocol_cache_key.clone(),
         }
     }
 }
@@ -299,6 +302,24 @@ mod tests {
         v2.protocol = AcpVersion::V2;
         let diff_protocol = PoolKey::from_launch("/tmp", &v2, TOOLS_SCOPE_MCP);
         assert_ne!(a, diff_protocol);
+    }
+
+    #[test]
+    fn pool_key_distinguishes_agent_versions() {
+        let old = sample_launch("opencode", vec![("A", "1")]);
+        let mut next = old.clone();
+        next.protocol_cache_key = Some(("opencode".to_string(), "2.0.0".to_string()));
+        let mut old_keyed = old.clone();
+        old_keyed.protocol_cache_key = Some(("opencode".to_string(), "1.0.0".to_string()));
+
+        let a = PoolKey::from_launch("/tmp", &old_keyed, TOOLS_SCOPE_MCP);
+        let b = PoolKey::from_launch("/tmp", &next, TOOLS_SCOPE_MCP);
+        assert_ne!(a, b);
+        assert_ne!(
+            a,
+            PoolKey::from_launch("/tmp", &old, TOOLS_SCOPE_MCP),
+            "a keyed launch must not share a pooled connection with an unkeyed one"
+        );
     }
 
     #[test]

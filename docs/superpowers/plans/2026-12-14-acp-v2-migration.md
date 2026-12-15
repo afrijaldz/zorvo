@@ -12,7 +12,7 @@
 
 ## Protocol matrix
 
-Zorvo asked `protocolVersion: 1` when this plan was written. Phase 6 makes every launch ask for ACP v2 by default (`src-tauri/src/acp/manager/handshake.rs::initialize`, `PROTOCOL_VERSION` in `src-tauri/src/acp/manager.rs`) and keeps a one-step, per-agent fallback to v1, cached by `(profile id, installed version)` for the app run.
+Zorvo asked `protocolVersion: 1` when this plan was written. Phase 6 makes every fresh launch ask for ACP v2 by default (`src-tauri/src/acp/manager/handshake.rs::initialize`, `PROTOCOL_VERSION` in `src-tauri/src/acp/manager.rs`) and keeps a one-step, per-agent fallback to v1, cached in memory by `(profile id, profile.version)` for the app run (system-provided agents whose binary changes separately from `profile.version` get one run's cache entry and the one-step retry self-corrects).
 
 Probed locally against the installed adapters with `protocolVersion: 2` (2026-12-14):
 
@@ -152,18 +152,18 @@ Exit: v2 features that the current UI can express work; everything else is ignor
 - [x] Keep v1 forever for Qwen and older agents until their adapters ship v2.
 - [x] Update `CLAUDE.md`, the Settings design note, and the protocol matrix.
 
-Exit: every launch asks for ACP v2; Qwen Code and older v1 agents reconnect once with v1 and are cached for the app run by `(profile id, installed version)`; Settings has no ACP protocol switch.
+Exit: every fresh launch asks for ACP v2 unless cached as v1; Qwen Code and older v1 agents reconnect once with v1 and are cached for the app run by `(profile id, profile.version)`; Settings has no ACP protocol switch.
 
 ## Risks and open decisions
 
-- **Turn end is the sharp edge.** v2 moves stop reasons to `state_update`; a mistake leaves the composer busy or ends a turn early. Phase 2 gets its own tests before the preview switch is offered.
+- **Turn end is the sharp edge.** v2 moves stop reasons to `state_update`; a mistake leaves the composer busy or ends a turn early. This was the gate for Phase 2.
 - **Resume must be in Phase 1.** Without it, a v2 session cannot reopen. It is not "extras".
-- **v1 fallback cost.** A v2 probe against a v1-only agent costs one extra spawn. The per-agent cache makes it once per run. Do not cache across launches in `state.json`: the installed version can change.
-- **Global vs per-agent switch.** Recommendation: one global preview switch, with automatic fallback per agent. A per-agent switch adds UI without changing the wire.
+- **v1 fallback cost.** A v2 probe against a v1-only agent costs one extra spawn. The per-agent cache makes it once per run, keyed by `(profile id, profile.version)`. Do not cache across launches in `state.json`: the installed version can change. For system-provided agents whose binary moves separately from `profile.version`, the entry lasts one run and the one-step retry self-corrects.
+- **Global vs per-agent switch (settled in Phase 6).** The preview switch was removed: every fresh launch asks for v2 and falls back per agent; there is no per-agent switch.
 - **v2 message model vs the saved transcript.** Phase 3 must keep old transcripts readable; add IDs as optional fields.
-- **Boolean options.** Claude v2 makes `fast` and `ultracode` booleans; without Task 1.3 they disappear from the composer. Do not enable the preview switch before it.
-- **Preview status.** The migration guide is explicit that v2 is Preview. The switch stays off by default until the adapters and this plan's phases settle.
-- **Plan size.** Phase 1 and Phase 2 are each large PRs. Split by task if review gets heavy; the switch stays off until Phase 2.5.
+- **Boolean options.** Claude v2 makes `fast` and `ultracode` booleans; without Task 1.3 they disappear from the composer. The boolean composer handling stays in Phase 6.
+- **Preview status (superseded by Phase 6).** The migration guide calls v2 Preview; Phase 6 made it the default with v1 fallback and no switch.
+- **Plan size.** Phase 1 and Phase 2 are each large PRs. Split by task if review gets heavy.
 
 ## Test plan
 

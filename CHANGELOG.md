@@ -4,6 +4,8 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-15
+
 ### Added
 
 - **ACP v2, preview.** Settings → Agents has an opt-in switch that asks agents supporting ACP v2 to use it; agents that select v1, or do not offer v2, stay on v1. It applies to sessions you start or reopen from then on.
@@ -739,7 +741,8 @@ Tagged but never published; its fix shipped in 0.11.2.
 
 - Approval safety, terminal handling, the stream parser and working folders. ([#1])
 
-[Unreleased]: https://github.com/zakyirsyaad/zorvo/compare/v0.26.0...HEAD
+[Unreleased]: https://github.com/zakyirsyaad/zorvo/compare/v0.27.0...HEAD
+[0.27.0]: https://github.com/zakyirsyaad/zorvo/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/zakyirsyaad/zorvo/compare/v0.25.4...v0.26.0
 [0.25.4]: https://github.com/zakyirsyaad/zorvo/compare/v0.25.3...v0.25.4
 [0.25.3]: https://github.com/zakyirsyaad/zorvo/compare/v0.25.2...v0.25.3

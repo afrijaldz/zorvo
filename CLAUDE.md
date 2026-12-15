@@ -64,7 +64,7 @@ The Rust ACP tests spawn `src-tauri/tests/fixtures/fake_acp_agent.mjs` with Node
 | Qwen Code 0.30.0 | 2 | 1 | v1 fallback, cached for the run |
 | Antigravity `agy` 1.5.23 | 2 | 1 | v1 fallback, cached for the run |
 | OpenCode 2.5.1 | 2 | 1 | v1 fallback, cached for the run; `opencode/child-session-updates` |
-| Codex `codex-acp` 2.12.1 (npx) | — | — | not installed locally; system `codex` 0.172.0 has no `acp` subcommand |
+| Codex `codex-acp` 2.12.1 (npx) | 2 | 2 | v2 capabilities: auth status, providers, session prompt/mcp, delete, fork, title, options, systemPrompt, additionalDirectories; `session/new` needs Codex sign-in |
 
 **ACP backend** (`src-tauri/src/acp/`): `jsonrpc.rs` framing, `connection.rs` one agent process (its `kill` ends the whole process tree through `background_processes::end_tree`, TERM then KILL after a grace period, since an agent may run its real process as a child, as Qwen Code's launcher does, and a stuck one ignores TERM), `manager.rs` maps app session ids onto ACP sessions. `reopen` (`acp/manager/reopen.rs`) continues a session with `session/resume` when the agent offers it, else with `session/load`. One agent process can host several ACP sessions (a native fork lives in its source's process), so connections are shared and killed only when their last session stops. Auth-required errors are surfaced to the UI as `ACP_AUTH_REQUIRED:` + JSON (parsed in `src/lib/acp-auth.ts`), both when a session opens and when a prompt is refused (Claude Code's adapter opens sessions signed out and refuses only the prompt).
 

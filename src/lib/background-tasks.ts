@@ -643,8 +643,11 @@ function terminalIdOf(task: BackgroundTask): string | undefined {
 export function terminalTaskFor(task: BackgroundTask, messages: readonly ChatMessage[]): ShellTerminal | undefined {
   const terminalId = terminalIdOf(task);
   if (terminalId === undefined) return undefined;
-  const state = messages.find((message) => message.terminal?.terminalId === terminalId)?.terminal;
-  return { terminalId, ...(state ? { state } : {}) };
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const state = messages[index].terminal;
+    if (state?.terminalId === terminalId) return { terminalId, state };
+  }
+  return { terminalId };
 }
 
 /**

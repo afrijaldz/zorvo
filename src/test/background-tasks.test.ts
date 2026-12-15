@@ -480,4 +480,14 @@ describe("terminalTaskFor", () => {
     expect(terminalTaskFor(task("tool:s1:term-1"), [])).toBeUndefined();
     expect(terminalTaskFor(task("process:77"), [])).toBeUndefined();
   });
+
+  it("uses the newest terminal message when a transcript holds more than one", () => {
+    const older = { terminalId: "term-1", output: Buffer.from("old").toString("base64") };
+    const newer = { terminalId: "term-1", output: Buffer.from("new").toString("base64") };
+    const messages = [
+      message([], { terminal: older }),
+      message([], { terminal: newer }),
+    ];
+    expect(terminalTaskFor(task("v2-terminal:s1:term-1"), messages)).toEqual({ terminalId: "term-1", state: newer });
+  });
 });

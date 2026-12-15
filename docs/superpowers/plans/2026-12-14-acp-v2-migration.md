@@ -14,13 +14,15 @@
 
 Zorvo asked `protocolVersion: 1` when this plan was written. Phase 6 makes every fresh launch ask for ACP v2 by default (`src-tauri/src/acp/manager/handshake.rs::initialize`, `PROTOCOL_VERSION` in `src-tauri/src/acp/manager.rs`) and keeps a one-step, per-agent fallback to v1, cached in memory by `(profile id, profile.version)` for the app run (system-provided agents whose binary changes separately from `profile.version` get one run's cache entry and the one-step retry self-corrects).
 
-Probed locally against the installed adapters with `protocolVersion: 2` (2026-12-14):
+Probed locally against the installed adapters with `protocolVersion: 2` (Claude Code, Qwen Code on 2026-12-14; Antigravity and OpenCode on 2026-12-15):
 
 | Agent | Version | Asked | Selected | Notes |
 | - | - | - | - | - |
 | Claude Code | `claude-agent-acp` 0.117.1 | 2 | **2** | `capabilities.session` has `delete`, `fork`, `title`, `status`, `options`, `systemPrompt`, `additionalDirectories`; `session/new` returns `sessionId`, `configOptions`, `availableCommands` (37), no `modes`/`models` |
 | Qwen Code | `qwen-code` 0.30.0 | 2 | **1** | v1 `loadSession`, `promptCapabilities`, `sessionCapabilities`, `mcpCapabilities`; reconnects with v1 and is cached for the run |
-| Codex, Antigravity, OpenCode | not probed locally | 2 (default) | v2 if selected, else v1 fallback | Phase 0 Task 0.6 stays open; the fallback covers agents that select v1 or answer `-32022` with `supported: [1]` |
+| Antigravity | `agy` CLI 1.5.23 (registry 1.5.2) | 2 | **1** | v1 `loadSession`, `sessionCapabilities` (`resume`, `close`, `load`, `list`, `additionalDirectories`, `fork`), auth `oauth-personal`/`oauth-business`/`gemini-api-key`/`agent-platform`; reconnects with v1 and is cached for the run |
+| OpenCode | `opencode` 2.5.1 | 2 | **1** | v1 `loadSession`, `mcpCapabilities.http`, `sessionCapabilities` (`additionalDirectories`, `close`, `delete`, `fork`, `list`, `resume`), `_meta` `opencode/child-session-updates: true`, auth `opencode-login`; reconnects with v1 and is cached for the run |
+| Codex | `codex-acp` 2.12.1 (`npx`) | — | — | Adapter not installed locally; system `codex` CLI 0.172.0 has no `acp` subcommand. The v2 default and one-step v1 fallback cover it once installed |
 
 Claude v2 config options already use `configId`, `type` and `category`: `model`, `effort`, `fast` (`boolean`, `speed`), `ultracode` (`boolean`, `model_config`), `mode`. Zorvo's composer only renders `select` options today, so `fast` and `ultracode` would be invisible until Task 1.3.
 
@@ -78,7 +80,7 @@ Ships alone. The preview switch stays off, so every connection still speaks v1.
 - [ ] **Task 0.3: fallback.** When a v2 request is answered with `protocolVersion: 1`, close the connection and reconnect with a v1 initialize, so v1 terminal auth and client capabilities are not lost. Cache `(profile id, installed version) -> AcpVersion` in `AcpManager`; a v1-only agent pays the extra spawn once per app run. If the response is `-32022`, use its `supported` list the same way. If a v1 request gets `-32022` with only `[2]` supported while the preview switch is off, fail with a plain message that ACP v2 must be turned on for this agent.
 - [ ] **Task 0.4: dual fake agent.** `fake_acp_agent.mjs` reads `FAKE_ACP_PROTOCOL` (`1`, `2`, `reject`) and answers with the matching shape, logging the requested version and shape. Tests: v2 request to a v2 fake uses one spawn; v2 request to a v1 fake reconnects once and speaks v1; reject lists fall back or fail as documented.
 - [ ] **Task 0.5: envelope checks.** Assert Zorvo never sends a `null` request id or a JSON array (ACP has no batches), and that an incoming array is rejected. Tests at the connection layer.
-- [ ] **Task 0.6: probe the rest.** Run the version probe against the installed Codex, Antigravity and OpenCode adapters; record the matrix in this file and in `CLAUDE.md`.
+- [ ] **Task 0.6: probe the rest.** Run the version probe against the installed Codex, Antigravity and OpenCode adapters; record the matrix in this file and in `CLAUDE.md`. Antigravity (`agy` 1.5.23) and OpenCode (`2.5.1`) probed on 2026-12-15 and both selected v1 on a v2 request; the Codex adapter (`codex-acp` 2.12.1 npx) is not installed on this Mac, so its row is recorded as unprobed.
 
 Exit: no user-visible change; `cargo test` green; the matrix is complete.
 

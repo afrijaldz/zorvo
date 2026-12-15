@@ -3,6 +3,7 @@ import {
   applyAcpUpdate,
   applyPermissionRequest,
   applyReplayUpdate,
+  cancelPermissionRequest,
   closeImportedTurn,
   closeTurn,
   runningTurnReplyIndexes,
@@ -13,6 +14,7 @@ import {
   resolvePermissionCard,
   type AcpReducerContext,
 } from "../lib/acp-events";
+import { applyAcpV2Update } from "../lib/acp-v2-events";
 import type { ChatMessage, ToolExecution } from "../types";
 
 function ctx(): AcpReducerContext {
@@ -326,18 +328,18 @@ describe("tool call details", () => {
 });
 
 describe("ACP v2 updates", () => {
-  it("folds a whole agent message into the open reply", () => {
-    const result = applyAcpUpdate(
+  it("folds a whole agent message into its reply", () => {
+    const result = applyAcpV2Update(
       [],
       { sessionUpdate: "agent_message", messageId: "m1", content: [{ type: "text", text: "hello" }] },
       ctx(),
     );
 
-    expect(result[0].content).toBe("hello");
+    expect(result[0]).toMatchObject({ content: "hello", acpMessageId: "m1" });
   });
 
   it("creates a tool call from its first tool_call_update", () => {
-    const result = applyAcpUpdate(
+    const result = applyAcpV2Update(
       [],
       { sessionUpdate: "tool_call_update", toolCallId: "t1", title: "Read file", status: "completed" },
       ctx(),
@@ -347,7 +349,7 @@ describe("ACP v2 updates", () => {
   });
 
   it("reads a v2 plan_update items plan", () => {
-    const result = applyAcpUpdate(
+    const result = applyAcpV2Update(
       [],
       {
         sessionUpdate: "plan_update",
@@ -364,7 +366,7 @@ describe("ACP v2 updates", () => {
   });
 
   it("takes a whole agent thought update", () => {
-    const result = applyAcpUpdate(
+    const result = applyAcpV2Update(
       [],
       { sessionUpdate: "agent_thought", messageId: "m2", content: [{ type: "text", text: "thinking" }] },
       ctx(),
@@ -374,12 +376,12 @@ describe("ACP v2 updates", () => {
   });
 
   it("appends a tool_call_content_chunk to its tool", () => {
-    const withTool = applyAcpUpdate(
+    const withTool = applyAcpV2Update(
       [],
       { sessionUpdate: "tool_call_update", toolCallId: "t1", title: "Read file", status: "running" },
       ctx(),
     );
-    const result = applyAcpUpdate(
+    const result = applyAcpV2Update(
       withTool,
       {
         sessionUpdate: "tool_call_content_chunk",
@@ -393,7 +395,7 @@ describe("ACP v2 updates", () => {
   });
 
   it("clears the open plan only when its plan id is removed", () => {
-    const withPlan = applyAcpUpdate(
+    const withPlan = applyAcpV2Update(
       [],
       {
         sessionUpdate: "plan_update",
@@ -401,10 +403,10 @@ describe("ACP v2 updates", () => {
       },
       ctx(),
     );
-    const other = applyAcpUpdate(withPlan, { sessionUpdate: "plan_removed", planId: "other" }, ctx());
+    const other = applyAcpV2Update(withPlan, { sessionUpdate: "plan_removed", planId: "other" }, ctx());
     expect(other[0].plan).toBeDefined();
 
-    const result = applyAcpUpdate(withPlan, { sessionUpdate: "plan_removed", planId: "p1" }, ctx());
+    const result = applyAcpV2Update(withPlan, { sessionUpdate: "plan_removed", planId: "p1" }, ctx());
     expect(result[0].plan).toBeUndefined();
   });
 });
@@ -994,5 +996,17 @@ describe("a permission request's tool call", () => {
   it("leaves it out when the agent names none, or not as a string", () => {
     expect(applyPermissionRequest([], request({ title: "Run" }), ctx())[0].actionCard).not.toHaveProperty("toolCallId");
     expect(applyPermissionRequest([], request({ toolCallId: 9 }), ctx())[0].actionCard).not.toHaveProperty("toolCallId");
+  });
+
+  it("settles only the pending card the agent cancels", () => {
+    const c = ctx();
+    let messages = applyPermissionRequest([], { requestId: "p-1", toolCall: { title: "One" }, options: [] }, c);
+    messages = applyPermissionRequest(messages, { requestId: "p-2", toolCall: { title: "Two" }, options: [] }, c);
+
+    const result = cancelPermissionRequest(messages, "p-1");
+    expect(result[0].actionCard).toMatchObject({ status: "rejected" });
+    expect(result[0].actionCard?.chosenOptionId).toBeUndefined();
+    expect(result[1].actionCard?.status).toBe("pending");
+    expect(cancelPermissionRequest(result, "p-1")).toBe(result);
   });
 });

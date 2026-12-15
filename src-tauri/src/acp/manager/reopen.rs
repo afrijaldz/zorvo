@@ -83,70 +83,78 @@ impl AcpManager {
             launch,
             pool_tools_scope,
             |connection, init, key| {
-            let version = AcpVersion::selected(init).unwrap_or(AcpVersion::V1);
-            let capabilities = crate::acp::protocol::capabilities_value(init);
-            // v2 has one reopen method, `session/resume`, and asks for the
-            // history with `replayFrom`; v1 still chooses load or resume.
-            let (method, replay) = if version == AcpVersion::V2 {
-                (ReopenMethod::Resume, purpose == ReopenPurpose::Import)
-            } else {
-                let Some(method) = reopen_method(&capabilities, purpose) else {
-                    return Err(OpenError::Agent(CANNOT_REOPEN.to_string()));
+                let version = AcpVersion::selected(init).unwrap_or(AcpVersion::V1);
+                let capabilities = crate::acp::protocol::capabilities_value(init);
+                let supports_stdio = crate::acp::protocol::capabilities_of(init, version).mcp_stdio;
+                // v2 has one reopen method, `session/resume`, and asks for the
+                // history with `replayFrom`; v1 still chooses load or resume.
+                let (method, replay) = if version == AcpVersion::V2 {
+                    (ReopenMethod::Resume, purpose == ReopenPurpose::Import)
+                } else {
+                    let Some(method) = reopen_method(&capabilities, purpose) else {
+                        return Err(OpenError::Agent(CANNOT_REOPEN.to_string()));
+                    };
+                    (
+                        method,
+                        purpose == ReopenPurpose::Import && method == ReopenMethod::Load,
+                    )
                 };
-                (
-                    method,
-                    purpose == ReopenPurpose::Import && method == ReopenMethod::Load,
-                )
-            };
-            // An import needs the history the agent replays, so it goes to the
-            // app session until the answer. Its requests stay unrouted: they
-            // are answered as during any open (see `Routes::replaying`).
-            let replay_routed = replay;
-            if replay_routed {
-                begin_replay(&self.routes, key, acp_session_id, app_session_id);
-            }
-            let mut params = json!({
-                "sessionId": acp_session_id,
-                "cwd": cwd,
-                "mcpServers": super::mcp_servers_for(version, &launch.mcp_servers, &mcp_servers),
-            });
-            if version == AcpVersion::V2 && replay {
-                params["replayFrom"] = json!({ "type": "start" });
-            }
-            let response = open_request(
-                connection,
-                init,
-                method.acp_method(),
-                with_launch_meta(params, launch),
-                launch,
-                self.route_on_answer(
-                    key,
-                    app_session_id,
-                    Some(acp_session_id),
-                    true,
-                    replay_routed,
-                ),
-            )?;
-            let reopened_with = if version == AcpVersion::V2 && replay {
-                // The frontend routes a replay for `load`; v2 replays through resume.
-                ReopenMethod::Load
-            } else {
-                method
-            };
-            Ok(StartedSession {
-                // Neither answer names the session: it is the one asked for.
-                acp_session_id: acp_session_id.to_string(),
-                agent_capabilities: capabilities,
-                modes: response["modes"].clone(),
-                // A resume answer carries no models, which the UI handles.
-                models: response["models"].clone(),
-                config_options: config_options_for_webview(&response["configOptions"], version),
-                commands: response["availableCommands"].clone(),
-                reopened_with: Some(reopened_with),
-                tools_path: None,
-                agent_tools: false,
-            })
-        })
+                // An import needs the history the agent replays, so it goes to the
+                // app session until the answer. Its requests stay unrouted: they
+                // are answered as during any open (see `Routes::replaying`).
+                let replay_routed = replay;
+                if replay_routed {
+                    begin_replay(&self.routes, key, acp_session_id, app_session_id, version);
+                }
+                let mut params = json!({
+                    "sessionId": acp_session_id,
+                    "cwd": cwd,
+                    "mcpServers": super::mcp_servers_for(
+                        version,
+                        supports_stdio,
+                        &launch.mcp_servers,
+                        &mcp_servers,
+                    ),
+                });
+                if version == AcpVersion::V2 && replay {
+                    params["replayFrom"] = json!({ "type": "start" });
+                }
+                let response = open_request(
+                    connection,
+                    init,
+                    method.acp_method(),
+                    with_launch_meta(params, launch),
+                    launch,
+                    self.route_on_answer(
+                        key,
+                        app_session_id,
+                        Some(acp_session_id),
+                        true,
+                        replay_routed,
+                    ),
+                )?;
+                let reopened_with = if version == AcpVersion::V2 && replay {
+                    // The frontend routes a replay for `load`; v2 replays through resume.
+                    ReopenMethod::Load
+                } else {
+                    method
+                };
+                Ok(StartedSession {
+                    // Neither answer names the session: it is the one asked for.
+                    acp_session_id: acp_session_id.to_string(),
+                    agent_capabilities: capabilities,
+                    modes: response["modes"].clone(),
+                    // A resume answer carries no models, which the UI handles.
+                    models: response["models"].clone(),
+                    config_options: config_options_for_webview(&response["configOptions"], version),
+                    commands: response["availableCommands"].clone(),
+                    reopened_with: Some(reopened_with),
+                    tools_path: None,
+                    agent_tools: false,
+                    protocol: version,
+                })
+            },
+        )
     }
 }
 

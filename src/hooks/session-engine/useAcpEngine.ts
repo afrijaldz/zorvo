@@ -4,6 +4,7 @@ import {
   applyAcpUpdate,
   applyPermissionRequest,
   applyReplayUpdate,
+  cancelPermissionRequest,
   closeImportedTurn,
   closeTurn,
   markEmptyCommandReply,
@@ -14,6 +15,7 @@ import {
   settlePermissionCards,
   type PermissionRequestPayload,
 } from '../../lib/acp-events';
+import { acceptPromptMessage, applyAcpV2Update, applyReplayV2Update } from '../../lib/acp-v2-events';
 import { changesToApply, NO_CHOICES, type AcpChange, type AcpChoices, type AgentOptions } from '../../lib/acp-draft';
 import { findCard, titleFromPrompt, titleSourceFor, userMessage, withoutMessage } from '../../lib/session-helpers';
 import {
@@ -56,6 +58,11 @@ export interface FirstMessage {
 }
 
 export type AttentionReason = 'needs-answer' | 'finished' | 'failed';
+
+function withPendingPrompt(message: ChatMessage): ChatMessage {
+  const { acpMessageId: _id, ...rest } = message;
+  return { ...rest, acpPending: true, acpOptimistic: true };
+}
 
 /** How a turn that came back normally ended, with the agent's own words when it failed. */
 function settledEnd(stopReason: string | undefined, notice: string | null, error: string | undefined) {
@@ -286,6 +293,8 @@ export function useAcpEngine({
   // Sessions whose `session/load` replay is still streaming: their user chunks
   // open a turn instead of landing in the agent's current reply.
   const replayingRef = useRef(new Set<string>());
+  const replayCompleteRef = useRef(new Set<string>());
+  const protocolRef = useRef(new Map<string, 'v1' | 'v2'>());
   // Each session's launch token: a newer launch (or a stop) replaces it, so a
   // continuation that settles later can tell it was superseded and must not
   // touch the session, which may belong to another launch by then.
@@ -326,7 +335,20 @@ export function useAcpEngine({
   };
 
   const acp = useAcpSessions({
-    onUpdate: unlessStopped((sessionId, update: unknown) => {
+    onUpdate: unlessStopped((sessionId, update: unknown, protocol?: 'v1' | 'v2') => {
+      if (protocol) protocolRef.current.set(sessionId, protocol);
+      const version = protocol ?? protocolRef.current.get(sessionId) ?? 'v1';
+      if (
+        replayingRef.current.has(sessionId) &&
+        version === 'v2' &&
+        typeof update === 'object' &&
+        update !== null &&
+        (update as Record<string, unknown>).sessionUpdate === 'replay_complete'
+      ) {
+        replayingRef.current.delete(sessionId);
+        replayCompleteRef.current.add(sessionId);
+        return;
+      }
       const title = sessionTitleOf(update);
       if (title) {
         // A title cut from Zorvo's hidden note is not the agent's summary: the name from the first message stays.
@@ -376,9 +398,21 @@ export function useAcpEngine({
           else pendingBgUpdatesRef.current.set(sessionId, [update]);
         }
       }
-      queued.update(sessionId, (prev) =>
-        isReplaying ? applyReplayUpdate(prev, update, ctx(sessionId)) : applyAcpUpdate(prev, update, ctx(sessionId)),
-      );
+      queued.update(sessionId, (prev) => {
+        const updateCtx = ctx(sessionId);
+        if (version === 'v2') {
+          return isReplaying
+            ? applyReplayV2Update(prev, update, updateCtx)
+            : applyAcpV2Update(prev, update, updateCtx);
+        }
+        return isReplaying
+          ? applyReplayUpdate(prev, update, updateCtx)
+          : applyAcpUpdate(prev, update, updateCtx);
+      });
+    }),
+    onPromptAccepted: unlessStopped((sessionId, messageId: string) => {
+      if ((protocolRef.current.get(sessionId) ?? 'v1') !== 'v2') return;
+      updateNow(sessionId, (prev) => acceptPromptMessage(prev, messageId));
     }),
     onChildUpdate: unlessStopped((sessionId, childUpdate: unknown) => {
       const now = Date.now();
@@ -403,6 +437,12 @@ export function useAcpEngine({
     }),
     onElicitationComplete: unlessStopped((sessionId, key: string) => {
       updateNow(sessionId, (prev) => completeElicitation(prev, key));
+    }),
+    onPermissionCancelled: unlessStopped((sessionId, requestId: string | number) => {
+      updateNow(sessionId, (prev) => cancelPermissionRequest(prev, requestId));
+    }),
+    onElicitationCancelled: unlessStopped((sessionId, key: string) => {
+      updateNow(sessionId, (prev) => dismissPendingElicitations(prev, new Set([key])));
     }),
     onTurnEnd: unlessStopped((sessionId, { stopReason, error }: TurnResult) => {
       // End agent is the user's own stop: its turn end reads cancelled, not failed or exited.
@@ -658,6 +698,18 @@ export function useAcpEngine({
       }
     }
     const hidden = toolsDue ? withToolsContext(carried, toolsDue) : carried;
+    if ((protocolRef.current.get(sessionId) ?? 'v1') === 'v2') {
+      updateNow(sessionId, (prev) =>
+        prev.map((m) => {
+          if (m.id === promptMessage.id) return withPendingPrompt(m);
+          if (m.role === 'user' && m.acpPending) {
+            const { acpPending: _pending, ...rest } = m;
+            return rest;
+          }
+          return m;
+        }),
+      );
+    }
     try {
       await acp.prompt(sessionId, hidden ? `${hidden}\n\n${promptMessage.content}` : promptMessage.content, promptMessage.attachments);
       markPreparing(sessionId, false);
@@ -830,6 +882,7 @@ export function useAcpEngine({
         if (message) updateNow(session.id, (prev) => withoutMessage(prev, message.id));
         return true;
       }
+      protocolRef.current.set(session.id, info.protocol === 'v2' ? 'v2' : 'v1');
       noteToolsPath(session, info);
       // A reopened session may not repeat the models: what is remembered stays then. A private session's
       // options (its TEE model) are not what the agent offers an ordinary draft, so they are not remembered.
@@ -914,6 +967,7 @@ export function useAcpEngine({
     }
     // The replay's user chunks open turns only while the import is opening.
     replayingRef.current.add(id);
+    replayCompleteRef.current.delete(id);
     let reopenedWith: AcpSessionInfo['reopenedWith'];
     let gen = 0;
     try {
@@ -937,12 +991,22 @@ export function useAcpEngine({
       if (isOpened) {
         if (sessionsRef.current.some((s) => s.id === id)) updateNow(id, closeImportedTurn);
         if (reopenedWith === 'resume') patchSession(id, { historyElsewhere: true });
+        if (
+          reopenedWith === 'load' &&
+          protocolRef.current.get(id) === 'v2' &&
+          !replayCompleteRef.current.has(id)
+        ) {
+          reportError("The agent's history replay was cut off before it finished.");
+        }
       }
       return isOpened;
     } finally {
       // Only the launch that still owns the session clears its replay route: a newer
       // import of the same id has its own.
-      if (isCurrentLaunch(id, gen)) replayingRef.current.delete(id);
+      if (isCurrentLaunch(id, gen)) {
+        replayingRef.current.delete(id);
+        replayCompleteRef.current.delete(id);
+      }
     }
   };
 
@@ -1081,6 +1145,8 @@ export function useAcpEngine({
     if (!replayingRef.current.has(sessionId)) bumpLaunchGen(sessionId);
     // A stopped import no longer replays: if the session is resumed, its updates fold normally.
     replayingRef.current.delete(sessionId);
+    replayCompleteRef.current.delete(sessionId);
+    protocolRef.current.delete(sessionId);
     // Stopped while opening: it is no longer starting, so its row can be deleted before the open settles.
     markStarting(sessionId, false);
     lastPromptRef.current.delete(sessionId);

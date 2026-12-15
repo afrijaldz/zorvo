@@ -23,7 +23,7 @@ pub(super) fn route_event(
 ) {
     match event {
         ConnectionEvent::Notification { method, params } if method == "session/update" => {
-            if let Some(session_id) = update_session(routes, connection_key, &params) {
+            if let Some((session_id, protocol)) = update_session(routes, connection_key, &params) {
                 if params["update"]["sessionUpdate"] == "config_option_update"
                     && params["update"]["configOptions"].is_array()
                 {
@@ -71,6 +71,7 @@ pub(super) fn route_event(
                 sink(AcpEvent::Update {
                     session_id,
                     update: params["update"].clone(),
+                    protocol,
                 });
             }
         }
@@ -86,6 +87,9 @@ pub(super) fn route_event(
         }
         ConnectionEvent::Notification { method, params } if method == "elicitation/complete" => {
             route_complete(routes, sink, connection_key, &params)
+        }
+        ConnectionEvent::Notification { method, params } if method == "$/cancel_request" => {
+            route_cancel_request(routes, sink, connection, connection_key, &params)
         }
         ConnectionEvent::Notification { .. } => {}
         ConnectionEvent::Request { id, method, params } if method == "elicitation/create" => {
@@ -110,6 +114,7 @@ pub(super) fn route_event(
                     r.by_acp_id.retain(|(key, _), _| *key != connection_key);
                     // Its replay has nowhere to go any more.
                     r.replaying.retain(|(key, _), _| *key != connection_key);
+                    // The replay's protocol goes with it.
                     // Nobody is left to answer: covers a session that never registered.
                     r.elicitations.take_connection(connection_key);
                     r.opening.remove(&connection_key);
@@ -124,6 +129,75 @@ pub(super) fn route_event(
     }
 }
 
+/// Handles an agent's `$/cancel_request`: dismiss its pending permission or
+/// elicitation request, answer it with the cancellation result, and tell the
+/// webview so any waiting card is settled.
+fn route_cancel_request(
+    routes: &Arc<Mutex<Routes>>,
+    sink: &Arc<AcpEventSink>,
+    connection: &Weak<AcpConnection>,
+    connection_key: u64,
+    params: &Value,
+) {
+    let Some(request_id) = params.get("requestId").cloned().filter(|id| !id.is_null()) else {
+        return;
+    };
+    let key = request_id.to_string();
+    let owners = routes
+        .lock()
+        .ok()
+        .map(|mut routes| {
+            let Some(current) = routes.permissions.remove(&key) else {
+                return Vec::new();
+            };
+            let (matching, others): (Vec<_>, Vec<_>) =
+                current.into_iter().partition(|(owner, _)| {
+                    routes.sessions.get(owner).map_or_else(
+                        || {
+                            routes
+                                .opening
+                                .get(&connection_key)
+                                .is_some_and(|opening| opening.contains(owner))
+                        },
+                        |entry| entry.connection_key == connection_key,
+                    )
+                });
+            if !others.is_empty() {
+                routes.permissions.insert(key, others);
+            }
+            matching
+        })
+        .unwrap_or_default();
+    if !owners.is_empty() {
+        let reply_id = request_id.clone();
+        answer(connection, move |c| {
+            c.respond(&reply_id, json!({ "outcome": { "outcome": "cancelled" } }))
+        });
+        for session_id in owners.into_iter().map(|(owner, _)| owner) {
+            sink(AcpEvent::PermissionCancelled {
+                session_id,
+                request_id: request_id.clone(),
+            });
+        }
+        return;
+    }
+    let cancelled = routes.lock().ok().and_then(|mut routes| {
+        routes
+            .elicitations
+            .take_cancelled(connection_key, &request_id)
+    });
+    if let Some((key, pending)) = cancelled {
+        let reply_id = pending.request_id.clone();
+        answer(connection, move |c| {
+            c.respond(&reply_id, json!({ "action": "cancel" }))
+        });
+        sink(AcpEvent::ElicitationCancelled {
+            session_id: pending.app_session_id,
+            key,
+        });
+    }
+}
+
 /// Starts routing the `session/update`s of `connection_key`'s `acp_session_id`
 /// to `app_session_id` while an import's `session/load` replays. The route is
 /// installed only while the session is still opening: once it was stopped
@@ -133,6 +207,7 @@ pub(super) fn begin_replay(
     connection_key: u64,
     acp_session_id: &str,
     app_session_id: &str,
+    protocol: AcpVersion,
 ) {
     let app_session_id = app_session_id.to_string();
     if let Ok(mut routes) = routes.lock() {
@@ -143,28 +218,34 @@ pub(super) fn begin_replay(
         if !is_opening {
             return;
         }
-        routes
-            .replaying
-            .insert((connection_key, acp_session_id.to_string()), app_session_id);
+        routes.replaying.insert(
+            (connection_key, acp_session_id.to_string()),
+            (app_session_id, protocol),
+        );
     }
 }
 
-/// The app session a `session/update` is for: the session it belongs to, or
-/// the import whose `session/load` replay is streaming into it. Requests keep
-/// to [`app_id_for`], so one sent mid-replay is answered as during any open.
+/// The app session and protocol a `session/update` is for: the session it
+/// belongs to, or the import whose `session/load` replay is streaming into it.
+/// Requests keep to [`app_id_for`], so one sent mid-replay is answered as
+/// during any open.
 fn update_session(
     routes: &Arc<Mutex<Routes>>,
     connection_key: u64,
     params: &Value,
-) -> Option<String> {
+) -> Option<(String, AcpVersion)> {
     let acp_id = params["sessionId"].as_str()?;
     let key = (connection_key, acp_id.to_string());
     let routes = routes.lock().ok()?;
-    routes
-        .by_acp_id
-        .get(&key)
-        .or_else(|| routes.replaying.get(&key))
-        .cloned()
+    if let Some(session_id) = routes.by_acp_id.get(&key) {
+        let protocol = routes
+            .sessions
+            .get(session_id)
+            .map(|entry| entry.protocol)
+            .unwrap_or(AcpVersion::V1);
+        return Some((session_id.clone(), protocol));
+    }
+    routes.replaying.get(&key).cloned()
 }
 
 /// The app session an `opencode/session/child_update` belongs to, keyed by its `rootSessionId`.

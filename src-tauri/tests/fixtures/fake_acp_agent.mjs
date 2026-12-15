@@ -246,11 +246,32 @@ function handlePrompt(id, params) {
     if (process.env.FAKE_ACP_PROMPT_LOG) appendFileSync(process.env.FAKE_ACP_PROMPT_LOG, `${JSON.stringify(params)}\n`);
     const text = params.prompt.map((block) => block.text ?? "").join("");
     const messageId = `msg-${nextMessage++}`;
+    const agentId = `msg-${nextMessage++}`;
     // v2 accepts the message first; the turn ends on the idle state update.
     reply(id, { messageId });
+    update(params.sessionId, { sessionUpdate: "user_message", messageId, content: params.prompt });
     update(params.sessionId, { sessionUpdate: "state_update", state: "running" });
+    if (text === "cancel-permission") {
+      pendingPermission = { promptId: id, sessionId: params.sessionId, isV2: true };
+      send({
+        id: "perm-cancel",
+        method: "session/request_permission",
+        params: {
+          sessionId: params.sessionId,
+          title: "Run the build?",
+          subject: { type: "tool_call", toolCall: { toolCallId: "t-1", title: "Run the build?", status: "pending" } },
+          options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+        },
+      });
+      send({ method: "$/cancel_request", params: { requestId: "perm-cancel" } });
+      return;
+    }
     setTimeout(() => {
-      say(params.sessionId, `echo: ${text}`);
+      update(params.sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        messageId: agentId,
+        content: { type: "text", text: `echo: ${text}` },
+      });
       update(params.sessionId, { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
     }, 0);
     return;
@@ -500,13 +521,17 @@ const handlers = {
     // FAKE_ACP_INIT_SHAPE_LOG: writes the whole initialize request, so a test can check its version and shape.
     if (process.env.FAKE_ACP_INIT_SHAPE_LOG) writeFileSync(process.env.FAKE_ACP_INIT_SHAPE_LOG, JSON.stringify(params));
     const protocol = process.env.FAKE_ACP_PROTOCOL ?? "1";
-    if (protocol === "reject") {
+    const requestedVersion = params?.protocolVersion ?? 1;
+    if (protocol === "reject" || (protocol === "reject-v2" && requestedVersion >= 2)) {
+      const supported = process.env.FAKE_ACP_REJECT_SUPPORTED
+        ? JSON.parse(process.env.FAKE_ACP_REJECT_SUPPORTED)
+        : [1];
       send({
         id,
         error: {
           code: -32022,
           message: "Unsupported protocol version",
-          data: { requested: params?.protocolVersion ?? 1, supported: [1] },
+          data: { requested: requestedVersion, supported },
         },
       });
       return;
@@ -519,7 +544,7 @@ const handlers = {
         capabilities: {
           session: {
             prompt: { image: {}, embeddedContext: {} },
-            mcp: { stdio: {}, http: {} },
+            ...(process.env.FAKE_ACP_NO_MCP_STDIO ? {} : { mcp: { stdio: {}, http: {} } }),
             delete: {},
             fork: {},
             title: {},
@@ -623,6 +648,24 @@ const handlers = {
   // FAKE_ACP_RESUME: reopens the session and answers without replaying anything.
   "session/resume": (id, params) => {
     sessionMcpServers.set(params.sessionId, params.mcpServers ?? []);
+    if (process.env.FAKE_ACP_PROTOCOL === "2") {
+      if (params?.replayFrom?.type === "start") {
+        update(params.sessionId, {
+          sessionUpdate: "user_message",
+          messageId: "replay-user-1",
+          content: [{ type: "text", text: "earlier question" }],
+        });
+        update(params.sessionId, {
+          sessionUpdate: "agent_message",
+          messageId: "replay-agent-1",
+          content: [{ type: "text", text: "replayed history" }],
+        });
+        update(params.sessionId, { sessionUpdate: "replay_complete" });
+      }
+      update(params.sessionId, { sessionUpdate: "state_update", state: "idle" });
+      reply(id, {});
+      return;
+    }
     reply(id, { modes: defaultModes() });
   },
   // FAKE_ACP_LIST_PAGES: serves the pages from the JSON file it names. A missing
@@ -924,6 +967,22 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     say(pendingQuestion.sessionId, `question:${outcome?.optionId ?? outcome?.outcome}:${JSON.stringify(message.result?.answers ?? null)}`);
     reply(pendingQuestion.promptId, { stopReason: "end_turn" });
     pendingQuestion = null;
+    return;
+  }
+  if (message.id === "perm-cancel" && pendingPermission) {
+    const outcome = message.result?.outcome?.outcome ?? `error ${message.error?.code}`;
+    if (pendingPermission.isV2) {
+      update(pendingPermission.sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        messageId: `msg-${nextMessage++}`,
+        content: { type: "text", text: `cancelled:${outcome}` },
+      });
+      update(pendingPermission.sessionId, { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
+    } else {
+      say(pendingPermission.sessionId, `cancelled:${outcome}`);
+      reply(pendingPermission.promptId, { stopReason: "end_turn" });
+    }
+    pendingPermission = null;
     return;
   }
   if (message.id === "perm-1" && pendingPermission) {

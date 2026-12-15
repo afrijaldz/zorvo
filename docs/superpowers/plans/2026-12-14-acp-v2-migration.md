@@ -118,10 +118,10 @@ Exit: Claude works end to end on v2 with the switch on; v1 and Qwen are unchange
 
 ## Phase 3: native v2 message model
 
-- [ ] **Task 3.1: message IDs.** Add `acpMessageId` to `ChatMessage`; key agent, user and thought messages by `(type, id)`; reconcile the optimistic user message with the `user_message` update and prompt response.
-- [ ] **Task 3.2: upserts.** Whole-message updates replace or clear content; chunks append; `_meta` patches by key; tool calls create on first `tool_call_update` and patch; `plan_update`/`plan_removed` by `planId`; `usage_update` patch fields; `session_info_update` `_meta` patches.
-- [ ] **Task 3.3: replay.** `replay_complete` ends a resume replay; a replay that ends without it is truncated. Persistence round-trips the new IDs.
-- [ ] **Task 3.4: reducer tests.** Golden fixtures for live, replay, replacement, clearing, interleaved chunks, `_meta` patches and unknown variants.
+- [x] **Task 3.1: message IDs.** Add `acpMessageId` to `ChatMessage`; key agent, user and thought messages by `(type, id)`; reconcile the optimistic user message with the `user_message` update and prompt response.
+- [x] **Task 3.2: upserts.** Whole-message updates replace or clear content; chunks append; `_meta` patches by key; tool calls create on first `tool_call_update` and patch; `plan_update`/`plan_removed` by `planId`; `usage_update` patch fields; `session_info_update` `_meta` patches.
+- [x] **Task 3.3: replay.** `replay_complete` ends a resume replay; a replay that ends without it is truncated. Persistence round-trips the new IDs.
+- [x] **Task 3.4: reducer tests.** Golden fixtures for live, replay, replacement, clearing, interleaved chunks, `_meta` patches and unknown variants.
 
 Exit: v2 sessions use the native model; the Phase 2 adapter is deleted for v2.
 

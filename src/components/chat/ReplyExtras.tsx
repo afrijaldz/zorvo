@@ -1,5 +1,5 @@
 import { memo, useEffect, useState } from "react";
-import { CheckCircle2, ChevronDown, ChevronRight, Circle, CircleDot, ListTodo } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, Circle, CircleDot, CircleX, ListTodo } from "lucide-react";
 import { formatElapsed } from "../../lib/background-tasks";
 import { ZorvoSymbol } from "../ui/ZorvoSymbol";
 import type { PlanEntry } from "../../types";
@@ -85,12 +85,14 @@ const PLAN_ICON: Record<PlanEntry["status"], typeof Circle> = {
   pending: Circle,
   in_progress: CircleDot,
   completed: CheckCircle2,
+  cancelled: CircleX,
 };
 
 const PLAN_TONE: Record<PlanEntry["status"], string> = {
   pending: "text-fg-subtle",
   in_progress: "text-fg",
   completed: "text-status-running",
+  cancelled: "text-fg-subtle",
 };
 
 /** The agent's current plan, one line per step with its status. */

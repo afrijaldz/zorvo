@@ -36,30 +36,30 @@ export interface PermissionRequestPayload {
   description?: string;
 }
 
-type Json = Record<string, unknown>;
+export type Json = Record<string, unknown>;
 
-function isObject(value: unknown): value is Json {
+export function isObject(value: unknown): value is Json {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function str(value: unknown): string | undefined {
+export function str(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
 /** The time fields for a new message: a replay's messages carry no known time. */
-function messageTime(ctx: AcpReducerContext): Pick<ChatMessage, 'timestamp' | 'hasKnownTime'> {
+export function messageTime(ctx: AcpReducerContext): Pick<ChatMessage, 'timestamp' | 'hasKnownTime'> {
   return ctx.hasKnownTime === false
     ? { timestamp: ctx.now, hasKnownTime: false }
     : { timestamp: ctx.now };
 }
 
 /** The text of a content block, or undefined for images, audio and the like. */
-function textOf(content: unknown): string | undefined {
+export function textOf(content: unknown): string | undefined {
   return isObject(content) && content.type === 'text' ? str(content.text) : undefined;
 }
 
 /** Replaces a reply's text with a whole-message update's text, keeping its tools. */
-function replaceText(reply: ChatMessage, text: string): ChatMessage {
+export function replaceText(reply: ChatMessage, text: string): ChatMessage {
   const parts = partsOf(reply).filter((part) => part.kind !== 'text');
   const next: ChatMessagePart[] = text ? [...parts, { kind: 'text', text }] : parts;
   return { ...reply, parts: next, content: textOfParts(next) };
@@ -115,7 +115,7 @@ export function partsOf(reply: ChatMessage): ChatMessagePart[] {
 }
 
 /** Appends a text chunk; a chunk after tools starts a new text part. */
-function appendText(reply: ChatMessage, chunk: string): ChatMessage {
+export function appendText(reply: ChatMessage, chunk: string): ChatMessage {
   const parts = partsOf(reply);
   const last = parts[parts.length - 1];
   const next: ChatMessagePart[] =
@@ -126,7 +126,7 @@ function appendText(reply: ChatMessage, chunk: string): ChatMessage {
 }
 
 /** Appends a tool call to the reply and to the open tools part, or starts one. */
-function appendTool(reply: ChatMessage, tool: ToolExecution): ChatMessage {
+export function appendTool(reply: ChatMessage, tool: ToolExecution): ChatMessage {
   const parts = partsOf(reply);
   const last = parts[parts.length - 1];
   const next: ChatMessagePart[] =
@@ -147,7 +147,7 @@ function boundedText(text: string): string {
 }
 
 /** Diffs and text output from a tool's `content`; terminals (not offered by this client) are skipped. */
-function toDetails(content: unknown): ToolDetail[] | undefined {
+export function toDetails(content: unknown): ToolDetail[] | undefined {
   if (!Array.isArray(content)) return undefined;
   return content.filter(isObject).flatMap((item): ToolDetail[] => {
     if (item.type === 'diff') {
@@ -198,7 +198,7 @@ export function commandOf(rawInput: unknown): string | undefined {
   return command.length > MAX_COMMAND_LENGTH ? `${command.slice(0, MAX_COMMAND_LENGTH - 1)}…` : command;
 }
 
-function toLocations(locations: unknown): string[] | undefined {
+export function toLocations(locations: unknown): string[] | undefined {
   if (!Array.isArray(locations)) return undefined;
   return locations.filter(isObject).flatMap((location) => {
     const path = str(location.path);
@@ -208,7 +208,7 @@ function toLocations(locations: unknown): string[] | undefined {
 }
 
 /** The tool's own name from the adapter's metadata: Claude nests it, Qwen sends it at the top. */
-function providerToolNameOf(meta: unknown): string | undefined {
+export function providerToolNameOf(meta: unknown): string | undefined {
   if (!isObject(meta)) return undefined;
   const claude = isObject(meta.claudeCode) ? str(meta.claudeCode.toolName) : undefined;
   return claude ?? str(meta.toolName);
@@ -457,7 +457,7 @@ function qwenGoalNote(state: unknown, card: unknown): ChatMessage['note'] | unde
  * that are not a message: OpenCode's goal, Qwen's goal and stop hooks. Empty chunks
  * carry these, so they are read before the empty-chunk rule drops them.
  */
-function noteOf(update: Json): ChatMessage['note'] | undefined {
+export function noteOf(update: Json): ChatMessage['note'] | undefined {
   const meta = update._meta;
   if (!isObject(meta)) return undefined;
   if ('opencode/goal' in meta) return openCodeGoalNote(meta['opencode/goal']);
@@ -491,7 +491,7 @@ function noteOf(update: Json): ChatMessage['note'] | undefined {
  * Shows a note as Zorvo's own row, once. A note that arrives after the turn ended
  * explains the silence, so it also takes back the empty-command mark.
  */
-function withNote(messages: ChatMessage[], note: NonNullable<ChatMessage['note']>, ctx: AcpReducerContext): ChatMessage[] {
+export function withNote(messages: ChatMessage[], note: NonNullable<ChatMessage['note']>, ctx: AcpReducerContext): ChatMessage[] {
   if (messages.some((message) => message.note?.key === note.key)) return messages;
   const cleared = messages.map((message) => {
     if (!message.emptyCommandReply) return message;
@@ -533,62 +533,15 @@ export function applyAcpUpdate(
         withOpenReply(messages, ctx, (reply) => ({ ...reply, thinking: (reply.thinking ?? '') + chunk }))
       );
     }
-    case 'agent_message': {
-      const text = textOfBlocks(update.content);
-      return text === undefined
-        ? messages
-        : withOpenReply(messages, ctx, (reply) => replaceText(reply, text));
-    }
-    case 'agent_thought': {
-      const text = textOfBlocks(update.content);
-      return text === undefined
-        ? messages
-        : withOpenReply(messages, ctx, (reply) => ({ ...reply, thinking: text }));
-    }
     case 'tool_call':
       return addToolCall(messages, update, ctx);
     case 'tool_call_update': {
       const id = str(update.toolCallId);
       const exists = id !== undefined && messages.some((message) => message.tools?.some((tool) => tool.id === id));
-      return exists ? updateToolCall(messages, update) : addToolCall(messages, update, ctx);
-    }
-    case 'tool_call_content_chunk': {
-      const id = str(update.toolCallId);
-      if (!id) return messages;
-      const details = toDetails([update.content]) ?? [];
-      if (details.length === 0) return messages;
-      return messages.map((message) => {
-        if (!message.tools?.some((tool) => tool.id === id)) return message;
-        return {
-          ...message,
-          tools: message.tools.map((tool) =>
-            tool.id === id ? { ...tool, details: [...(tool.details ?? []), ...details] } : tool,
-          ),
-        };
-      });
+      return exists ? updateToolCall(messages, update) : messages;
     }
     case 'plan':
       return withOpenReply(messages, ctx, (reply) => ({ ...reply, plan: toPlan(update.entries) }));
-    case 'plan_update': {
-      const plan = isObject(update.plan) ? update.plan : {};
-      if (plan.type !== 'items') return messages;
-      return withOpenReply(messages, ctx, (reply) => ({
-        ...reply,
-        plan: toPlan(plan.entries),
-        planId: str(plan.planId),
-      }));
-    }
-    case 'plan_removed': {
-      const planId = str(update.planId);
-      return messages.map((message) =>
-        message.role === 'agent' &&
-        !message.isComplete &&
-        message.plan &&
-        (!planId || message.planId === planId)
-          ? { ...message, plan: undefined, planId: undefined }
-          : message,
-      );
-    }
     case 'session_info_update': {
       const messageId = completedCompactionOf(update);
       if (messageId) return withCompactionRow(messages, { messageId, status: 'completed' }, ctx);
@@ -760,6 +713,21 @@ export function settlePermissionCards(messages: ChatMessage[], cardId?: string):
   return messages.map((message) => {
     const card = message.actionCard;
     if (!card || !isSettled(card)) return message;
+    return { ...message, actionCard: { ...card, status: 'rejected' as const, chosenOptionId: undefined } };
+  });
+}
+
+/** Settles the waiting permission card the agent cancelled with `$/cancel_request`. */
+export function cancelPermissionRequest(
+  messages: ChatMessage[],
+  requestId: string | number,
+): ChatMessage[] {
+  const matches = (card: ActionCard | undefined) =>
+    card?.status === 'pending' && card.requestId !== undefined && String(card.requestId) === String(requestId);
+  if (!messages.some((message) => matches(message.actionCard))) return messages;
+  return messages.map((message) => {
+    const card = message.actionCard;
+    if (!matches(card) || !card) return message;
     return { ...message, actionCard: { ...card, status: 'rejected' as const, chosenOptionId: undefined } };
   });
 }

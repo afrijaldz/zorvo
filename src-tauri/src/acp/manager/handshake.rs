@@ -162,6 +162,34 @@ pub(in crate::acp) fn spawn_unrouted(
     )
 }
 
+/// The plain error for a v1 request to an agent that only speaks ACP v2.
+pub(in crate::acp) const ACP_V2_REQUIRED: &str =
+    "This agent requires ACP v2. Turn on ACP v2 (preview) in Settings > Agents to use it.";
+
+/// Why `initialize` failed: a transport failure or the agent's message, plus
+/// the supported list of a `-32022` rejection when it carried one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::acp) struct InitializeError {
+    pub message: String,
+    pub supported: Option<Vec<u64>>,
+}
+
+impl InitializeError {
+    fn other(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            supported: None,
+        }
+    }
+
+    /// Whether a `-32022` rejection listed `version` as supported.
+    pub fn supports(&self, version: AcpVersion) -> bool {
+        self.supported
+            .as_ref()
+            .is_some_and(|list| list.contains(&version.requested()))
+    }
+}
+
 /// Initializes ACP and returns the agent's answer: capabilities and auth methods.
 ///
 /// The request is written for `requested`; the answer names the version the
@@ -171,7 +199,7 @@ pub(in crate::acp) fn spawn_unrouted(
 pub(in crate::acp) fn initialize(
     connection: &AcpConnection,
     requested: AcpVersion,
-) -> Result<Value, String> {
+) -> Result<Value, InitializeError> {
     let params = match requested {
         AcpVersion::V1 => json!({
             "protocolVersion": AcpVersion::V1.requested(),
@@ -197,14 +225,30 @@ pub(in crate::acp) fn initialize(
             },
         }),
     };
-    let init = connection.request("initialize", params, HANDSHAKE_TIMEOUT)?;
-    AcpVersion::selected(&init)?;
+    let init = connection
+        .request_raw("initialize", params, HANDSHAKE_TIMEOUT)
+        .map_err(InitializeError::other)?
+        .map_err(|error| {
+            let supported = if error["code"].as_i64() == Some(-32022) {
+                error["data"]["supported"]
+                    .as_array()
+                    .map(|values| values.iter().filter_map(Value::as_u64).collect())
+            } else {
+                None
+            };
+            InitializeError {
+                message: error_message(&error),
+                supported,
+            }
+        })?;
+    AcpVersion::selected(&init).map_err(InitializeError::other)?;
     Ok(init)
 }
 
 pub(super) fn started_session(
     response: Value,
     agent_capabilities: Value,
+    protocol: AcpVersion,
 ) -> Result<StartedSession, String> {
     let acp_session_id = response["sessionId"]
         .as_str()
@@ -220,5 +264,6 @@ pub(super) fn started_session(
         reopened_with: None,
         tools_path: None,
         agent_tools: false,
+        protocol,
     })
 }

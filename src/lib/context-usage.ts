@@ -181,6 +181,57 @@ export function withTurnPoint(points: readonly number[] | undefined, used: numbe
   return [...(points ?? []), used].slice(-MAX_TURN_POINTS);
 }
 
+function isCountValue(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+/**
+ * Applies an ACP v2 `usage_update`: `used`, `size` and `cost` are patch fields,
+ * so an omitted field stays, `null` clears it, and a value replaces it.
+ */
+export function patchUsage(
+  current: ContextUsage | undefined,
+  update: Record<string, unknown>,
+): ContextUsage | undefined {
+  const has = (key: string) => Object.prototype.hasOwnProperty.call(update, key);
+  let used = current?.used;
+  let size = current?.size;
+  let cost = current?.cost;
+  let touched = false;
+  if (has('used')) {
+    touched = true;
+    if (isCountValue(update.used)) used = update.used;
+    else if (update.used === null) used = undefined;
+  }
+  if (has('size')) {
+    touched = true;
+    if (isCountValue(update.size)) size = update.size;
+    else if (update.size === null) size = undefined;
+  }
+  if (has('cost')) {
+    touched = true;
+    const raw = update.cost;
+    if (raw === null) cost = undefined;
+    else if (
+      typeof raw === 'object' &&
+      raw !== null &&
+      !Array.isArray(raw) &&
+      typeof (raw as { amount?: unknown }).amount === 'number' &&
+      Number.isFinite((raw as { amount: number }).amount) &&
+      typeof (raw as { currency?: unknown }).currency === 'string'
+    ) {
+      cost = { amount: (raw as { amount: number }).amount, currency: (raw as { currency: string }).currency };
+    }
+  }
+  if (!touched) return current;
+  if (used === undefined && size === undefined && cost === undefined) return undefined;
+  return {
+    used: used ?? 0,
+    size: size ?? 0,
+    ...(cost ? { cost } : {}),
+  };
+}
+
 const COMPACT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 
 /** "577k", "1M", "48.1k". */

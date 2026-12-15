@@ -1,0 +1,180 @@
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { renderHook, act } from "@testing-library/react";
+
+type Listener = (event: { payload: unknown }) => void;
+const listeners = new Map<string, Listener>();
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: (event: string, cb: Listener) => {
+    listeners.set(event, cb);
+    return Promise.resolve(() => listeners.delete(event));
+  },
+}));
+
+import { useAcpEngine } from "../hooks/session-engine/useAcpEngine";
+import { NO_CHOICES } from "../lib/acp-draft";
+import { fakeProfiles } from "./fixtures/agents";
+import type { ChatMessage, Session } from "../types";
+
+type TauriInternals = { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
+const internals = () => (window as unknown as { __TAURI_INTERNALS__: TauriInternals }).__TAURI_INTERNALS__;
+
+const V2_STARTED = {
+  acpSessionId: "acp-v2",
+  agentCapabilities: { session: {} },
+  modes: null,
+  models: null,
+  configOptions: [],
+  protocol: "v2",
+};
+
+const SESSION: Session = {
+  id: "s-1",
+  name: "V2 session",
+  profileId: "claude-acp",
+  cwd: "/Users/test/developer/zorvo",
+  status: "running",
+  createdAt: 1,
+  transport: "acp",
+};
+
+function renderEngine(session: Session = SESSION) {
+  let transcript: ChatMessage[] = [];
+  const reportError = vi.fn();
+  const { result } = renderHook(() =>
+    useAcpEngine({
+      sessions: [session],
+      agents: fakeProfiles,
+      updateMessages: (_id, change) => {
+        transcript = change(transcript);
+      },
+      patchSession: () => {},
+      reportError,
+      rememberOptions: () => {},
+      onAuthRequired: () => {},
+      onTurnFailed: () => {},
+    }),
+  );
+  const emit = (payload: Record<string, unknown>) =>
+    act(async () => {
+      listeners.get("acp-event")?.({ payload });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  const emitUpdate = (update: unknown, protocol?: "v1" | "v2") =>
+    emit({ sessionId: session.id, kind: "update", update, ...(protocol ? { protocol } : {}) });
+  return {
+    result,
+    reportError,
+    messages: () => transcript,
+    emit,
+    emitUpdate,
+    start: (text: string) =>
+      act(async () => {
+        await result.current.start(session, { text });
+      }),
+    send: (text: string) =>
+      act(async () => {
+        await result.current.send(session.id, text);
+      }),
+    promptAccepted: (messageId: string) => emit({ sessionId: session.id, kind: "prompt-accepted", messageId }),
+  };
+}
+
+function stubStart(started: Record<string, unknown> = V2_STARTED) {
+  const original = internals().invoke;
+  return vi.spyOn(internals(), "invoke").mockImplementation((cmd, args) =>
+    cmd === "acp_start_session" || cmd === "acp_import_session" || cmd === "acp_reopen_session"
+      ? Promise.resolve(started)
+      : original(cmd, args),
+  );
+}
+
+describe("ACP v2 engine flows", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    listeners.clear();
+  });
+
+  it("reconciles the optimistic user message with the prompt acceptance and agent echo", async () => {
+    stubStart();
+    const engine = renderEngine();
+    await engine.start("hidden prompt");
+    await engine.promptAccepted("msg-u1");
+    await engine.emitUpdate(
+      { sessionUpdate: "user_message", messageId: "msg-u1", content: [{ type: "text", text: "hidden prompt" }] },
+      "v2",
+    );
+    await engine.emit({ sessionId: SESSION.id, kind: "turn-end", stopReason: "end_turn" });
+    await engine.send("shown prompt");
+
+    const optimistic = engine.messages().filter((m) => m.role === "user");
+    expect(optimistic).toHaveLength(2);
+    expect(optimistic[1]).toMatchObject({ content: "shown prompt", acpPending: true });
+
+    await engine.promptAccepted("msg-u2");
+    await engine.emitUpdate(
+      { sessionUpdate: "user_message", messageId: "msg-u2", content: [{ type: "text", text: "hidden context" }] },
+      "v2",
+    );
+
+    const users = engine.messages().filter((m) => m.role === "user");
+    expect(users).toHaveLength(2);
+    expect(users[1]).toMatchObject({ content: "shown prompt", acpMessageId: "msg-u2" });
+    expect(users[1].acpPending).toBeUndefined();
+  });
+
+  it("ends replay mode on replay_complete so earlier updates are replayed and later ones are live", async () => {
+    const original = internals().invoke;
+    let importedId = "";
+    vi.spyOn(internals(), "invoke").mockImplementation(async (cmd, args) => {
+      if (cmd !== "acp_import_session") return original(cmd, args);
+      importedId = String(args?.sessionId);
+      const replay = (update: unknown) =>
+        listeners.get("acp-event")?.({
+          payload: { sessionId: importedId, kind: "update", update, protocol: "v2" },
+        });
+      replay({ sessionUpdate: "user_message", messageId: "u1", content: [{ type: "text", text: "older" }] });
+      replay({ sessionUpdate: "agent_message", messageId: "a1", content: [{ type: "text", text: "replayed" }] });
+      replay({ sessionUpdate: "replay_complete" });
+      replay({ sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: " now" } });
+      return { acpSessionId: "listed-1", agentCapabilities: {}, modes: null, models: null, configOptions: [], protocol: "v2", reopenedWith: "load" };
+    });
+
+    const session: Session = { ...SESSION, id: "s-import", name: "Imported", acpSessionId: "listed-1" };
+    const engine = renderEngine(session);
+    await act(async () => {
+      await engine.result.current.importSession(session, NO_CHOICES, vi.fn());
+    });
+
+    expect(engine.messages().map((m) => [m.role, m.content, m.hasKnownTime])).toEqual([
+      ["user", "older", false],
+      ["agent", "replayed now", false],
+    ]);
+    expect(engine.reportError).not.toHaveBeenCalled();
+  });
+
+  it("reports a replay that finishes without replay_complete", async () => {
+    const original = internals().invoke;
+    vi.spyOn(internals(), "invoke").mockImplementation(async (cmd, args) => {
+      if (cmd !== "acp_import_session") return original(cmd, args);
+      const importedId = String(args?.sessionId);
+      listeners.get("acp-event")?.({
+        payload: {
+          sessionId: importedId,
+          kind: "update",
+          protocol: "v2",
+          update: { sessionUpdate: "agent_message", messageId: "a1", content: [{ type: "text", text: "partial" }] },
+        },
+      });
+      return { acpSessionId: "listed-1", agentCapabilities: {}, modes: null, models: null, configOptions: [], protocol: "v2", reopenedWith: "load" };
+    });
+
+    const session: Session = { ...SESSION, id: "s-import", name: "Imported", acpSessionId: "listed-1" };
+    const engine = renderEngine(session);
+    await act(async () => {
+      await engine.result.current.importSession(session, NO_CHOICES, vi.fn());
+    });
+
+    expect(engine.reportError).toHaveBeenCalledWith("The agent's history replay was cut off before it finished.");
+  });
+});

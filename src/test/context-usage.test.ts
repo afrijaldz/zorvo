@@ -7,6 +7,7 @@ import {
   contextTotals,
   MAX_TURN_POINTS,
   parseBreakdown,
+  patchUsage,
   percentText,
   transcriptChars,
   withTurnPoint,
@@ -20,6 +21,28 @@ const breakdown = (categories: ContextBreakdown["categories"]): ContextBreakdown
   windowSize: 1_000_000,
   isEstimated: true,
   categories,
+});
+
+describe("patchUsage", () => {
+  it("applies omitted/null/value patch fields", () => {
+    const first = patchUsage(undefined, { used: 10, size: 100, cost: { amount: 1.5, currency: "USD" } });
+    expect(first).toEqual({ used: 10, size: 100, cost: { amount: 1.5, currency: "USD" } });
+
+    expect(patchUsage(first, { used: 20 })).toEqual({ used: 20, size: 100, cost: { amount: 1.5, currency: "USD" } });
+    expect(patchUsage(first, { _meta: { "x/y": 1 } })).toBe(first);
+    expect(patchUsage(first, { size: null, cost: null })).toEqual({ used: 10, size: 0 });
+    expect(patchUsage(first, { used: 5, size: 50, cost: { amount: 2, currency: "EUR" } })).toEqual({
+      used: 5,
+      size: 50,
+      cost: { amount: 2, currency: "EUR" },
+    });
+  });
+
+  it("clears the usage when every field is null and ignores malformed values", () => {
+    const current = { used: 10, size: 100 };
+    expect(patchUsage(current, { used: null, size: null })).toBeUndefined();
+    expect(patchUsage(current, { used: "lots", size: -1, cost: "free" })).toEqual(current);
+  });
 });
 
 describe("contextTotals", () => {

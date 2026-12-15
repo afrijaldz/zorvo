@@ -11,7 +11,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   },
 }));
 
-import { toModels, useAcpSessions, type AcpHandlers } from "../hooks/useAcpSessions";
+import { toInfo, toModels, useAcpSessions, type AcpHandlers } from "../hooks/useAcpSessions";
 import { sweepOrphans } from "../lib/orphan-sweep";
 
 type TauriInternals = { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
@@ -97,6 +97,32 @@ describe("toModels", () => {
     for (const raw of [null, undefined, "auto", [], {}, { currentModelId: "a" }, { availableModels: [] }, { currentModelId: 1, availableModels: [] }]) {
       expect(toModels(raw)).toBeNull();
     }
+  });
+});
+
+describe("toInfo with ACP v2", () => {
+  it("reports the negotiated protocol and reads v2 capabilities for reopen and fork", () => {
+    const info = toInfo({
+      acpSessionId: "acp-1",
+      protocol: "v2",
+      agentCapabilities: {
+        session: { fork: {} },
+      },
+    });
+
+    expect(info.protocol).toBe("v2");
+    expect(info.canReopen).toBe(true);
+    expect(info.canFork).toBe(true);
+  });
+
+  it("keeps v1 capability reads when the protocol is absent or v1", () => {
+    const info = toInfo({
+      acpSessionId: "acp-1",
+      agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+    });
+    expect(info.protocol).toBe("v1");
+    expect(info.canReopen).toBe(true);
+    expect(info.canFork).toBe(false);
   });
 });
 
@@ -214,6 +240,59 @@ describe("useAcpSessions", () => {
     expect(h.onUpdate).toHaveBeenCalledWith("s-1", { sessionUpdate: "agent_message_chunk" });
     expect(h.onPermission).toHaveBeenCalledWith("s-1", { requestId: "p-1", toolCall: {}, options: [] });
     expect(h.onExit).toHaveBeenCalledWith("s-1", 0);
+  });
+
+  it("forwards cancelled permission and elicitation requests", async () => {
+    const h = { ...handlers(), onPermissionCancelled: vi.fn(), onElicitationCancelled: vi.fn() };
+    renderHook(() => useAcpSessions(h));
+
+    await emit({ sessionId: "s-1", kind: "permission-cancelled", requestId: "perm-1" });
+    await emit({ sessionId: "s-1", kind: "elicitation-cancelled", key: "el-1" });
+
+    expect(h.onPermissionCancelled).toHaveBeenCalledWith("s-1", "perm-1");
+    expect(h.onElicitationCancelled).toHaveBeenCalledWith("s-1", "el-1");
+  });
+
+  it("forwards the negotiated protocol with v2 updates and accepts prompts with a message id", async () => {
+    stubInvoke({ acp_start_session: () => Promise.resolve({ ...STARTED, protocol: "v2" }) });
+    const h = { ...handlers(), onPromptAccepted: vi.fn() };
+    const { result } = renderHook(() => useAcpSessions(h));
+    await act(async () => {
+      await result.current.start("s-1", "/w", "claude-acp", "coordinator");
+    });
+
+    await emit({ sessionId: "s-1", kind: "update", update: { sessionUpdate: "agent_message_chunk", messageId: "m-1" } });
+    expect(h.onUpdate).toHaveBeenCalledWith("s-1", { sessionUpdate: "agent_message_chunk", messageId: "m-1" }, "v2");
+
+    await emit({ sessionId: "s-1", kind: "prompt-accepted", messageId: "msg-u1" });
+    expect(h.onPromptAccepted).toHaveBeenCalledWith("s-1", "msg-u1");
+  });
+
+  it("patches v2 usage fields and session metadata by key", async () => {
+    stubInvoke({ acp_start_session: () => Promise.resolve({ ...STARTED, protocol: "v2" }) });
+    const { result } = renderHook(() => useAcpSessions(handlers()));
+    await act(async () => {
+      await result.current.start("s-1", "/w", "claude-acp", "coordinator");
+    });
+
+    const emitUpdate = (update: unknown, protocol: "v1" | "v2" = "v2") => emit({ sessionId: "s-1", kind: "update", update, protocol });
+    await emitUpdate({ sessionUpdate: "usage_update", used: 10, size: 100, _meta: { origin: "api" } });
+    expect(result.current.info["s-1"].usage).toEqual({ used: 10, size: 100 });
+    expect(result.current.info["s-1"].usageMeta).toEqual({ origin: "api" });
+
+    await emitUpdate({ sessionUpdate: "usage_update", used: 25, _meta: { origin: null, extra: 2 } });
+    expect(result.current.info["s-1"].usage).toEqual({ used: 25, size: 100 });
+    expect(result.current.info["s-1"].usageMeta).toEqual({ extra: 2 });
+
+    await emitUpdate({ sessionUpdate: "usage_update", size: null });
+    expect(result.current.info["s-1"].usage).toEqual({ used: 25, size: 0 });
+
+    await emitUpdate({ sessionUpdate: "session_info_update", title: "T", _meta: { a: 1, b: 2 } });
+    expect(result.current.info["s-1"].meta).toEqual({ a: 1, b: 2 });
+    await emitUpdate({ sessionUpdate: "session_info_update", _meta: { a: null, c: 3 } });
+    expect(result.current.info["s-1"].meta).toEqual({ b: 2, c: 3 });
+    await emitUpdate({ sessionUpdate: "session_info_update", _meta: null });
+    expect(result.current.info["s-1"].meta).toBeUndefined();
   });
 
   it("tracks the agent's current mode and changes it on request", async () => {

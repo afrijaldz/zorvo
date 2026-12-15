@@ -942,3 +942,53 @@ describe("a continued-from mark's taking agent", () => {
     expect(dropped.continuedFrom).toEqual({ sessionId: "s-1", agentId: "qwen-code" });
   });
 });
+
+describe("normalizeTranscript - ACP v2 fields", () => {
+  const base = { id: "m-1", role: "agent", content: "hello", timestamp: 1 };
+  const tool = { id: "t-1", name: "Run", status: "completed" };
+
+  it("round-trips ACP v2 message, thought and tool ids and metadata", () => {
+    const saved = [
+      {
+        ...base,
+        acpMessageId: "a-1",
+        acpThoughtId: "t-1",
+        acpMeta: { "claudeCode/toolName": "Read", nested: { ok: true } },
+        acpThoughtMeta: { raw: 1 },
+        tools: [{ ...tool, acpMeta: { keep: "yes" } }],
+      },
+    ];
+
+    const loaded = normalizeTranscript(JSON.parse(JSON.stringify(saved)));
+    expect(loaded).toEqual(saved);
+
+    const [optimistic] = normalizeTranscript([
+      { ...base, role: "user", acpOptimistic: true, acpPending: true },
+    ]);
+    expect(optimistic).not.toHaveProperty("acpOptimistic");
+    expect(optimistic).not.toHaveProperty("acpPending");
+  });
+
+  it("drops malformed ids and metadata and the transient pending flag", () => {
+    const [message] = normalizeTranscript([
+      {
+        ...base,
+        role: "user",
+        acpMessageId: 3,
+        acpThoughtId: "",
+        acpMeta: "not-an-object",
+        acpThoughtMeta: [],
+        acpPending: true,
+        tools: [{ ...tool, acpMeta: "bad" }, { ...tool, id: "t-2", acpMeta: {} }],
+      },
+    ]);
+
+    expect(message).not.toHaveProperty("acpMessageId");
+    expect(message).not.toHaveProperty("acpThoughtId");
+    expect(message).not.toHaveProperty("acpMeta");
+    expect(message).not.toHaveProperty("acpThoughtMeta");
+    expect(message).not.toHaveProperty("acpPending");
+    expect(message.tools?.[0]).not.toHaveProperty("acpMeta");
+    expect(message.tools?.[1]).not.toHaveProperty("acpMeta");
+  });
+});

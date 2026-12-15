@@ -4,6 +4,8 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-16
+
 ### Added
 
 - **Stop a background subagent.** An ACP v2 child session that advertises cancel now has a Stop button on its background agent row, which cancels only that child's foreground work.
@@ -756,7 +758,8 @@ Tagged but never published; its fix shipped in 0.11.2.
 
 - Approval safety, terminal handling, the stream parser and working folders. ([#1])
 
-[Unreleased]: https://github.com/zakyirsyaad/zorvo/compare/v0.27.0...HEAD
+[Unreleased]: https://github.com/zakyirsyaad/zorvo/compare/v0.28.0...HEAD
+[0.28.0]: https://github.com/zakyirsyaad/zorvo/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/zakyirsyaad/zorvo/compare/v0.26.0...v0.27.0
 [0.26.0]: https://github.com/zakyirsyaad/zorvo/compare/v0.25.4...v0.26.0
 [0.25.4]: https://github.com/zakyirsyaad/zorvo/compare/v0.25.3...v0.25.4

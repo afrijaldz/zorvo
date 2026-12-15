@@ -117,6 +117,8 @@ const reply = (id, result) => send({ id, result });
 const update = (sessionId, update) => send({ method: "session/update", params: { sessionId, update } });
 const say = (sessionId, text) =>
   update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+const isV2Protocol = () =>
+  process.env.FAKE_ACP_PROTOCOL === "2" || process.env.FAKE_ACP_PROTOCOL === "v2-only";
 
 // Acts as an MCP client against `server` (an ACP mcpServers entry) and runs the call the
 // FAKE_ACP_MCP_CALL flag describes. Resolves with the text of the tools/call result.
@@ -244,7 +246,7 @@ function reportUsage(sessionId) {
 }
 
 function handlePrompt(id, params) {
-  if (process.env.FAKE_ACP_PROTOCOL === "2") {
+  if (isV2Protocol()) {
     if (process.env.FAKE_ACP_PROMPT_LOG) appendFileSync(process.env.FAKE_ACP_PROMPT_LOG, `${JSON.stringify(params)}\n`);
     const text = params.prompt.map((block) => block.text ?? "").join("");
     const messageId = `msg-${nextMessage++}`;
@@ -632,10 +634,16 @@ const handlers = {
     if (process.env.FAKE_ACP_INIT_SHAPE_LOG) writeFileSync(process.env.FAKE_ACP_INIT_SHAPE_LOG, JSON.stringify(params));
     const protocol = process.env.FAKE_ACP_PROTOCOL ?? "1";
     const requestedVersion = params?.protocolVersion ?? 1;
-    if (protocol === "reject" || (protocol === "reject-v2" && requestedVersion >= 2)) {
+    if (
+      protocol === "reject" ||
+      (protocol === "reject-v2" && requestedVersion >= 2) ||
+      (protocol === "v2-only" && requestedVersion < 2)
+    ) {
       const supported = process.env.FAKE_ACP_REJECT_SUPPORTED
         ? JSON.parse(process.env.FAKE_ACP_REJECT_SUPPORTED)
-        : [1];
+        : protocol === "v2-only"
+          ? [2]
+          : [1];
       send({
         id,
         error: {
@@ -646,7 +654,7 @@ const handlers = {
       });
       return;
     }
-    if (protocol === "2") {
+    if (isV2Protocol()) {
       const authStatus = process.env.FAKE_ACP_AUTH_STATUS;
       reply(id, {
         protocolVersion: 2,
@@ -759,7 +767,7 @@ const handlers = {
   // FAKE_ACP_RESUME: reopens the session and answers without replaying anything.
   "session/resume": (id, params) => {
     sessionMcpServers.set(params.sessionId, params.mcpServers ?? []);
-    if (process.env.FAKE_ACP_PROTOCOL === "2") {
+    if (isV2Protocol()) {
       if (params?.replayFrom?.type === "start") {
         update(params.sessionId, {
           sessionUpdate: "user_message",
@@ -826,7 +834,7 @@ const handlers = {
     });
   },
   "session/set_config_option": (id, params) => {
-    if (process.env.FAKE_ACP_PROTOCOL !== "2") {
+    if (!isV2Protocol()) {
       send({ id, error: { code: -32601, message: "Method not found" } });
       return;
     }
@@ -883,7 +891,7 @@ const handlers = {
     const sessionId = `fake-${nextSession++}`;
     sessionFolders.set(sessionId, params?.cwd);
     sessionMcpServers.set(sessionId, params?.mcpServers ?? []);
-    if (process.env.FAKE_ACP_PROTOCOL === "2") {
+    if (isV2Protocol()) {
       reply(id, {
         sessionId,
         configOptions: [

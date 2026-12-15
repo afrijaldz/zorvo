@@ -10,17 +10,19 @@
 
 **Tech stack:** Rust (hand-written JSON-RPC ACP client, Tauri), TypeScript/React webview, Vitest, Cargo tests, a fake ACP agent fixture.
 
-## What we know today (2026-12-14)
+## Protocol matrix
 
-Zorvo sends `protocolVersion: 1` with the v1 `clientCapabilities` / `clientInfo` shape (`src-tauri/src/acp/manager/handshake.rs::initialize`, `PROTOCOL_VERSION` in `src-tauri/src/acp/manager.rs`).
+Zorvo asked `protocolVersion: 1` when this plan was written. Phase 6 makes every fresh launch ask for ACP v2 by default (`src-tauri/src/acp/manager/handshake.rs::initialize`, `PROTOCOL_VERSION` in `src-tauri/src/acp/manager.rs`) and keeps a one-step, per-agent fallback to v1, cached in memory by `(profile id, profile.version)` for the app run (system-provided agents whose binary changes separately from `profile.version` get one run's cache entry and the one-step retry self-corrects).
 
-Probed locally against the installed adapters with `protocolVersion: 2`:
+Probed locally against the installed adapters with `protocolVersion: 2` (Claude Code, Qwen Code on 2026-12-14; Antigravity and OpenCode on 2026-12-15):
 
 | Agent | Version | Asked | Selected | Notes |
 | - | - | - | - | - |
 | Claude Code | `claude-agent-acp` 0.117.1 | 2 | **2** | `capabilities.session` has `delete`, `fork`, `title`, `status`, `options`, `systemPrompt`, `additionalDirectories`; `session/new` returns `sessionId`, `configOptions`, `availableCommands` (37), no `modes`/`models` |
-| Qwen Code | `qwen-code` 0.30.0 | 2 | **1** | v1 `loadSession`, `promptCapabilities`, `sessionCapabilities`, `mcpCapabilities` |
-| Codex, Antigravity, OpenCode | not probed | | | Phase 0 records each one |
+| Qwen Code | `qwen-code` 0.30.0 | 2 | **1** | v1 `loadSession`, `promptCapabilities`, `sessionCapabilities`, `mcpCapabilities`; reconnects with v1 and is cached for the run |
+| Antigravity | `agy` CLI 1.5.23 (registry 1.5.2) | 2 | **1** | v1 `loadSession`, `sessionCapabilities` (`resume`, `close`, `load`, `list`, `additionalDirectories`, `fork`), auth `oauth-personal`/`oauth-business`/`gemini-api-key`/`agent-platform`; reconnects with v1 and is cached for the run |
+| OpenCode | `opencode` 2.5.1 | 2 | **1** | v1 `loadSession`, `mcpCapabilities.http`, `sessionCapabilities` (`additionalDirectories`, `close`, `delete`, `fork`, `list`, `resume`), `_meta` `opencode/child-session-updates: true`, auth `opencode-login`; reconnects with v1 and is cached for the run |
+| Codex | `codex-acp` 2.12.1 (`npx`) | — | — | Adapter not installed locally; system `codex` CLI 0.172.0 has no `acp` subcommand. The v2 default and one-step v1 fallback cover it once installed |
 
 Claude v2 config options already use `configId`, `type` and `category`: `model`, `effort`, `fast` (`boolean`, `speed`), `ultracode` (`boolean`, `model_config`), `mode`. Zorvo's composer only renders `select` options today, so `fast` and `ultracode` would be invisible until Task 1.3.
 
@@ -42,7 +44,7 @@ Current v1-only points that v2 changes:
 ## Constraints
 
 - **v1 stays.** Qwen 0.30.0 is v1 and is a default agent. No phase may break a v1 session.
-- **Preview opt-in.** ACP v2 is Preview; the guide recommends an opt-in while feedback comes in. The setting defaults off.
+- **Preview opt-in (superseded by Phase 6).** ACP v2 is Preview; the guide recommended an opt-in while feedback came in. Phase 6 makes v2 the default with automatic v1 fallback and removes the switch.
 - **One version per connection.** Never mix shapes on one connection after `initialize`.
 - **Untrusted input.** Agent updates stay parsed, never rendered as HTML, never executed.
 - **No silent override of agent settings.** The existing Workflows switch is the only per-session override.
@@ -78,7 +80,7 @@ Ships alone. The preview switch stays off, so every connection still speaks v1.
 - [ ] **Task 0.3: fallback.** When a v2 request is answered with `protocolVersion: 1`, close the connection and reconnect with a v1 initialize, so v1 terminal auth and client capabilities are not lost. Cache `(profile id, installed version) -> AcpVersion` in `AcpManager`; a v1-only agent pays the extra spawn once per app run. If the response is `-32022`, use its `supported` list the same way. If a v1 request gets `-32022` with only `[2]` supported while the preview switch is off, fail with a plain message that ACP v2 must be turned on for this agent.
 - [ ] **Task 0.4: dual fake agent.** `fake_acp_agent.mjs` reads `FAKE_ACP_PROTOCOL` (`1`, `2`, `reject`) and answers with the matching shape, logging the requested version and shape. Tests: v2 request to a v2 fake uses one spawn; v2 request to a v1 fake reconnects once and speaks v1; reject lists fall back or fail as documented.
 - [ ] **Task 0.5: envelope checks.** Assert Zorvo never sends a `null` request id or a JSON array (ACP has no batches), and that an incoming array is rejected. Tests at the connection layer.
-- [ ] **Task 0.6: probe the rest.** Run the version probe against the installed Codex, Antigravity and OpenCode adapters; record the matrix in this file and in `CLAUDE.md`.
+- [ ] **Task 0.6: probe the rest.** Run the version probe against the installed Codex, Antigravity and OpenCode adapters; record the matrix in this file and in `CLAUDE.md`. Antigravity (`agy` 1.5.23) and OpenCode (`2.5.1`) probed on 2026-12-15 and both selected v1 on a v2 request; the Codex adapter (`codex-acp` 2.12.1 npx) is not installed on this Mac, so its row is recorded as unprobed.
 
 Exit: no user-visible change; `cargo test` green; the matrix is complete.
 
@@ -148,20 +150,22 @@ Exit: v2 features that the current UI can express work; everything else is ignor
 
 ## Phase 6: make v2 the default
 
-- [ ] Remove the preview switch, request v2 by default, keep the v1 fallback and the per-agent cache.
-- [ ] Keep v1 forever for Qwen and older agents until their adapters ship v2.
-- [ ] Update `CLAUDE.md`, the Settings design note, and the protocol matrix.
+- [x] Remove the preview switch, request v2 by default, keep the v1 fallback and the per-agent cache.
+- [x] Keep v1 forever for Qwen and older agents until their adapters ship v2.
+- [x] Update `CLAUDE.md`, the Settings design note, and the protocol matrix.
+
+Exit: every fresh launch asks for ACP v2 unless cached as v1; Qwen Code and older v1 agents reconnect once with v1 and are cached for the app run by `(profile id, profile.version)`; Settings has no ACP protocol switch.
 
 ## Risks and open decisions
 
-- **Turn end is the sharp edge.** v2 moves stop reasons to `state_update`; a mistake leaves the composer busy or ends a turn early. Phase 2 gets its own tests before the preview switch is offered.
+- **Turn end is the sharp edge.** v2 moves stop reasons to `state_update`; a mistake leaves the composer busy or ends a turn early. This was the gate for Phase 2.
 - **Resume must be in Phase 1.** Without it, a v2 session cannot reopen. It is not "extras".
-- **v1 fallback cost.** A v2 probe against a v1-only agent costs one extra spawn. The per-agent cache makes it once per run. Do not cache across launches in `state.json`: the installed version can change.
-- **Global vs per-agent switch.** Recommendation: one global preview switch, with automatic fallback per agent. A per-agent switch adds UI without changing the wire.
+- **v1 fallback cost.** A v2 probe against a v1-only agent costs one extra spawn. The per-agent cache makes it once per run, keyed by `(profile id, profile.version)`. Do not cache across launches in `state.json`: the installed version can change. For system-provided agents whose binary moves separately from `profile.version`, the entry lasts one run and the one-step retry self-corrects.
+- **Global vs per-agent switch (settled in Phase 6).** The preview switch was removed: every fresh launch asks for v2 and falls back per agent; there is no per-agent switch.
 - **v2 message model vs the saved transcript.** Phase 3 must keep old transcripts readable; add IDs as optional fields.
-- **Boolean options.** Claude v2 makes `fast` and `ultracode` booleans; without Task 1.3 they disappear from the composer. Do not enable the preview switch before it.
-- **Preview status.** The migration guide is explicit that v2 is Preview. The switch stays off by default until the adapters and this plan's phases settle.
-- **Plan size.** Phase 1 and Phase 2 are each large PRs. Split by task if review gets heavy; the switch stays off until Phase 2.5.
+- **Boolean options.** Claude v2 makes `fast` and `ultracode` booleans; without Task 1.3 they disappear from the composer. The boolean composer handling stays in Phase 6.
+- **Preview status (superseded by Phase 6).** The migration guide calls v2 Preview; Phase 6 made it the default with v1 fallback and no switch.
+- **Plan size.** Phase 1 and Phase 2 are each large PRs. Split by task if review gets heavy.
 
 ## Test plan
 

@@ -351,6 +351,22 @@ fn a_launch_without_the_login_path_falls_back_to_the_process_path() {
 }
 
 #[test]
+fn a_launch_asks_for_acp_v2_with_the_agent_version_key() {
+    let mut profile = agent_on_zorvos_node();
+    profile.id = "demo-agent".to_string();
+    profile.version = Some("1.2.3".to_string());
+
+    let launch =
+        launch_from(profile, BTreeMap::new, None, |_, _| BTreeMap::new()).expect("it launches");
+
+    assert_eq!(launch.protocol, AcpVersion::V2);
+    assert_eq!(
+        launch.protocol_cache_key,
+        Some(("demo-agent".to_string(), "1.2.3".to_string()))
+    );
+}
+
+#[test]
 fn a_legacy_id_launches_its_registry_agent() {
     let scratch = Scratch::new("legacy");
     let bin = scratch.root.join("bin");
@@ -479,6 +495,7 @@ fn plain_launch(env: &[(&str, &str)]) -> AcpLaunch {
         mcp_servers: Vec::new(),
         workflows: None,
         protocol: AcpVersion::V1,
+        protocol_cache_key: None,
     }
 }
 

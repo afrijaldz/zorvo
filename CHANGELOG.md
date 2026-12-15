@@ -4,9 +4,13 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ## [Unreleased]
 
+### Changed
+
+- **ACP v2 by default.** Zorvo now asks agents for ACP v2 when they support it; Qwen Code and older agents that select v1, or reject v2 with only v1 supported, stay on v1. The v1 fallback is remembered per agent and installed version for the run, and the ACP v2 preview switch is gone.
+
 ### Fixed
 
-- **ACP v2 preview keeps its message model.** ACP v2 sessions now key messages, thoughts, tool calls, plans and usage by the agent's ids, apply whole-message upserts and `_meta` patches, reconcile the sent prompt with the agent's acknowledgement, and end a replayed history on `replay_complete`; agents that answer a protocol request with `-32022` fall back to a supported version, MCP servers respect `session.mcp.stdio` and duplicate names, and `$/cancel_request` dismisses a cancelled card.
+- **ACP v2 keeps its message model.** ACP v2 sessions now key messages, thoughts, tool calls, plans and usage by the agent's ids, apply whole-message upserts and `_meta` patches, reconcile the sent prompt with the agent's acknowledgement, and end a replayed history on `replay_complete`; agents that answer a protocol request with `-32022` fall back to a supported version, MCP servers respect `session.mcp.stdio` and duplicate names, and `$/cancel_request` dismisses a cancelled card.
 - **Agent sessions close cleanly.** Stopping an ACP v2 session sends `session/close`; deleting or renaming a session tells agents that advertise `session/delete` / `session/set_title`, a gone agent session counts as deleted, session-scoped requests for it report that the session ended, and v2 `session/list` accepts an empty-string cursor.
 - **ACP v2 extras work.** Zorvo reads v2 subagent child sessions and session-directed messages, background snapshots and paused tool calls, capability-gated cancel for background tool calls and terminals, structured `git_patch` diffs and patch-less file rows, agent-owned display terminals with sanitized output, and v2 notices and compaction updates; elicitation forms no longer evaluate the removed `pattern` keyword, unknown answers cancel, and session-scoped elicitations follow `requires_action`.
 

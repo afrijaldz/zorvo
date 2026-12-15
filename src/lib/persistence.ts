@@ -330,8 +330,6 @@ export function normalizePersistedState(raw: unknown): PersistedState {
       computerUse: settings.computerUse === true,
       // Off unless the user turned it on: any other value reads as off.
       workflows: settings.workflows === true,
-      // Off unless the user turned it on: any other value reads as off.
-      acpV2: settings.acpV2 === true,
     },
     recentFolders: Array.isArray(raw.recentFolders)
       ? raw.recentFolders.filter(

@@ -268,6 +268,10 @@ fn launch_from(
     if let Some(version) = &profile.version {
         env.extend(registry_env(&profile.id, version));
     }
+    let protocol_cache_key = Some((
+        profile.id.clone(),
+        profile.version.clone().unwrap_or_default(),
+    ));
     Ok(AcpLaunch {
         program,
         args: profile.acp_args,
@@ -275,7 +279,8 @@ fn launch_from(
         private: false,
         mcp_servers: Vec::new(),
         workflows: None,
-        protocol: AcpVersion::V1,
+        protocol: AcpVersion::V2,
+        protocol_cache_key,
     })
 }
 
@@ -317,19 +322,11 @@ fn launch_with_store(store: &AppStore, profile_id: &str) -> Result<AcpLaunch, St
 fn launch_in_workspace(store: &AppStore, cwd: &str, profile_id: &str) -> Result<AcpLaunch, String> {
     ensure_known_workspace(cwd, |path| store.is_known_workspace(path))?;
     let state = store.load_state()?;
-    let launch = with_workflows(
+    Ok(with_workflows(
         launch_with_store(store, profile_id)?,
         profile_id,
         state.settings.workflows,
-    );
-    Ok(AcpLaunch {
-        protocol: if state.settings.acp_v2 {
-            AcpVersion::V2
-        } else {
-            AcpVersion::V1
-        },
-        ..launch
-    })
+    ))
 }
 
 /// Claude Code's registry id; its legacy id maps to it.

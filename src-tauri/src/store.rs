@@ -111,10 +111,6 @@ pub struct Settings {
     /// agent's own settings enable them.
     #[serde(deserialize_with = "strict_on")]
     pub workflows: bool,
-    /// Whether launches ask agents for ACP v2 when they support it. Off unless
-    /// the state says `true`; the preview switch is not shown yet.
-    #[serde(deserialize_with = "strict_on")]
-    pub acp_v2: bool,
 }
 
 impl Default for Settings {
@@ -131,7 +127,6 @@ impl Default for Settings {
             agent_tools: true,
             computer_use: false,
             workflows: false,
-            acp_v2: false,
             payment_source: String::new(),
             secret_guard: true,
             private_low_balance_notified: false,
@@ -1240,13 +1235,9 @@ mod tests {
     }
 
     #[test]
-    fn acp_v2_reads_false_unless_set_to_true() {
-        let missing: Settings = serde_json::from_value(serde_json::json!({})).unwrap();
-        assert!(!missing.acp_v2);
-        let on: Settings = serde_json::from_value(serde_json::json!({ "acpV2": true })).unwrap();
-        assert!(on.acp_v2);
-        let odd: Settings = serde_json::from_value(serde_json::json!({ "acpV2": "yes" })).unwrap();
-        assert!(!odd.acp_v2);
+    fn settings_ignore_the_removed_acp_v2_switch() {
+        let old: Settings = serde_json::from_value(serde_json::json!({ "acpV2": true })).unwrap();
+        assert_eq!(old, Settings::default());
     }
 
     /// A panic while a save holds the lock must not stop every later save:

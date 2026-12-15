@@ -114,6 +114,7 @@ fn a_workflows_launch_opens_with_claude_workflows_on_or_off() {
         mcp_servers: Vec::new(),
         workflows: Some(true),
         protocol: AcpVersion::V1,
+        protocol_cache_key: None,
     };
 
     let on = with_launch_meta(json!({ "cwd": "/w" }), &launch);
@@ -184,6 +185,7 @@ fn debug_of_a_launch_shows_env_names_only_never_values() {
         mcp_servers: Vec::new(),
         workflows: None,
         protocol: AcpVersion::V1,
+        protocol_cache_key: None,
     };
 
     let text = format!("{launch:?} {launch:#?}");

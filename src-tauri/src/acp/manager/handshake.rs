@@ -162,10 +162,6 @@ pub(in crate::acp) fn spawn_unrouted(
     )
 }
 
-/// The plain error for a v1 request to an agent that only speaks ACP v2.
-pub(in crate::acp) const ACP_V2_REQUIRED: &str =
-    "This agent requires ACP v2. Turn on ACP v2 (preview) in Settings > Agents to use it.";
-
 /// Why `initialize` failed: a transport failure or the agent's message, plus
 /// the supported list of a `-32022` rejection when it carried one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,6 +183,15 @@ impl InitializeError {
         self.supported
             .as_ref()
             .is_some_and(|list| list.contains(&version.requested()))
+    }
+
+    /// The other ACP version a `-32022` rejection says it supports, if any.
+    pub fn fallback(&self, requested: AcpVersion) -> Option<AcpVersion> {
+        match requested {
+            AcpVersion::V2 if self.supports(AcpVersion::V1) => Some(AcpVersion::V1),
+            AcpVersion::V1 if self.supports(AcpVersion::V2) => Some(AcpVersion::V2),
+            _ => None,
+        }
     }
 }
 

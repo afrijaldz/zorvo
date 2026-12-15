@@ -24,6 +24,7 @@ pub fn fake_agent() -> AcpLaunch {
         mcp_servers: Vec::new(),
         workflows: None,
         protocol: AcpVersion::V1,
+        protocol_cache_key: None,
     }
 }
 

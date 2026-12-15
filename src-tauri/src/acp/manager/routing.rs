@@ -152,10 +152,15 @@ fn route_cancel_request(
             };
             let (matching, others): (Vec<_>, Vec<_>) =
                 current.into_iter().partition(|(owner, _)| {
-                    routes
-                        .sessions
-                        .get(owner)
-                        .is_some_and(|entry| entry.connection_key == connection_key)
+                    routes.sessions.get(owner).map_or_else(
+                        || {
+                            routes
+                                .opening
+                                .get(&connection_key)
+                                .is_some_and(|opening| opening.contains(owner))
+                        },
+                        |entry| entry.connection_key == connection_key,
+                    )
                 });
             if !others.is_empty() {
                 routes.permissions.insert(key, others);

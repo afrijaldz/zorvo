@@ -43,6 +43,7 @@ describe("ACP v2 prompt reconciliation", () => {
     content: "shown prompt",
     timestamp: 1,
     acpPending: true,
+    acpOptimistic: true,
   });
 
   it("binds the optimistic message from a user_message update and keeps its shown content", () => {
@@ -74,6 +75,40 @@ describe("ACP v2 prompt reconciliation", () => {
   it("acceptPromptMessage does not duplicate an already bound message", () => {
     const once = acceptPromptMessage([optimistic("u")], "m-user");
     expect(acceptPromptMessage(once, "m-user")).toBe(once);
+  });
+
+  it("binds the newest pending message when an older prompt was never acknowledged", () => {
+    const stale = { ...optimistic("u1"), acpMessageId: undefined };
+    const fresh = { ...optimistic("u2"), content: "newer prompt" };
+    const messages = applyAcpV2Update(
+      [stale, fresh],
+      { sessionUpdate: "user_message", messageId: "m-new", content: [textBlock("echo")] },
+      ctx(),
+    );
+    expect(messages[0].acpMessageId).toBeUndefined();
+    expect(messages[1]).toMatchObject({ acpMessageId: "m-new", content: "newer prompt" });
+
+    const accepted = acceptPromptMessage([stale, fresh], "m-ack");
+    expect(accepted[0].acpMessageId).toBeUndefined();
+    expect(accepted[1].acpMessageId).toBe("m-ack");
+  });
+
+  it("appends chunks to a non-optimistic live user message, but keeps an optimistic prompt shown", () => {
+    const c = ctx();
+    let live = applyAcpV2Update(
+      [],
+      { sessionUpdate: "user_message", messageId: "u-live", content: [textBlock("hel")] },
+      c,
+    );
+    live = applyAcpV2Update(live, userChunk("u-live", "lo"), c);
+    expect(live[0].content).toBe("hello");
+
+    const kept = applyAcpV2Update(
+      [optimistic("u")],
+      userChunk("m-user", "hidden context"),
+      c,
+    );
+    expect(kept[0]).toMatchObject({ content: "shown prompt", acpMessageId: "m-user" });
   });
 });
 

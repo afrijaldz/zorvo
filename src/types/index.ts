@@ -509,6 +509,8 @@ export interface ChatMessage {
   acpThoughtMeta?: Record<string, unknown>;
   /** A user prompt sent in ACP v2 whose agent message id has not been bound yet. */
   acpPending?: true;
+  /** The visible content of this user message is Zorvo's sent prompt, not the agent echo. */
+  acpOptimistic?: true;
   /** A report from a delegated session in A's transcript; the chat labels it From <agent>. */
   delegationReport?: { agentName: string; agentId?: string; handle?: string };
   /** One message that reports on several workers; the chat labels it Worker reports and lists them. */

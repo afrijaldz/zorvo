@@ -131,10 +131,18 @@ function ensureThoughtMessage(messages: ChatMessage[], id: string, ctx: AcpReduc
   return { messages: [...messages, fresh], index: messages.length, created: true, bound: false };
 }
 
+function lastPendingUserIndex(messages: readonly ChatMessage[]): number {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (message.role === 'user' && message.acpPending === true && message.acpMessageId === undefined) return index;
+  }
+  return -1;
+}
+
 function ensureUserMessage(messages: ChatMessage[], id: string, ctx: AcpReducerContext): Found {
   let index = messages.findIndex((m) => m.role === 'user' && m.acpMessageId === id);
   if (index >= 0) return { messages, index, created: false, bound: false };
-  index = messages.findIndex((m) => m.role === 'user' && m.acpPending === true && m.acpMessageId === undefined);
+  index = lastPendingUserIndex(messages);
   if (index >= 0) {
     return {
       messages: messages.map((m, i) => (i === index ? bindPending(m, id) : m)),
@@ -163,7 +171,7 @@ function upsertUserMessage(messages: ChatMessage[], update: Json, ctx: AcpReduce
   let message = found.messages[found.index];
   if (has(update, 'content')) {
     const text = userContentText(update.content);
-    if (text !== undefined && (found.created || message.hasKnownTime === false)) {
+    if (text !== undefined && !message.acpOptimistic) {
       message = { ...message, content: text };
     }
   }
@@ -178,7 +186,7 @@ function appendUserChunk(messages: ChatMessage[], update: Json, ctx: AcpReducerC
   if (!id || !chunk) return messages;
   const found = ensureUserMessage(messages, id, ctx);
   const message = found.messages[found.index];
-  if (!found.created && message.hasKnownTime !== false) return found.messages;
+  if (message.acpOptimistic) return found.messages;
   return found.messages.map((m, i) => (i === found.index ? { ...m, content: m.content + chunk } : m));
 }
 
@@ -443,7 +451,7 @@ export function acceptPromptMessage(messages: ChatMessage[], messageId: string):
     if (!messages[existing].acpPending) return messages;
     return messages.map((m, i) => (i === existing ? bindPending(m, messageId) : m));
   }
-  const pending = messages.findIndex((m) => m.role === 'user' && m.acpPending === true && m.acpMessageId === undefined);
+  const pending = lastPendingUserIndex(messages);
   if (pending < 0) return messages;
   return messages.map((m, i) => (i === pending ? bindPending(m, messageId) : m));
 }

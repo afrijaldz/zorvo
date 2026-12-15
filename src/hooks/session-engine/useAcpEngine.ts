@@ -61,7 +61,7 @@ export type AttentionReason = 'needs-answer' | 'finished' | 'failed';
 
 function withPendingPrompt(message: ChatMessage): ChatMessage {
   const { acpMessageId: _id, ...rest } = message;
-  return { ...rest, acpPending: true };
+  return { ...rest, acpPending: true, acpOptimistic: true };
 }
 
 /** How a turn that came back normally ended, with the agent's own words when it failed. */

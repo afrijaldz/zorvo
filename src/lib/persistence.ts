@@ -665,11 +665,12 @@ function withOnlyTools(message: ChatMessage): ChatMessage {
 
 /** Keeps valid ACP v2 ids and metadata; a pending flag is live-only and is dropped on load. */
 function withValidAcpFields(message: ChatMessage): ChatMessage {
-  const { acpMessageId, acpThoughtId, acpMeta, acpThoughtMeta, acpPending: _pending, tools, ...rest } =
-    message as ChatMessage & { acpPending?: unknown };
+  const { acpMessageId, acpThoughtId, acpMeta, acpThoughtMeta, acpPending: _pending, acpOptimistic, tools, ...rest } =
+    message as ChatMessage & { acpPending?: unknown; acpOptimistic?: unknown };
   const kept: ChatMessage = { ...rest };
   if (typeof acpMessageId === 'string' && acpMessageId !== '') kept.acpMessageId = acpMessageId;
   if (typeof acpThoughtId === 'string' && acpThoughtId !== '') kept.acpThoughtId = acpThoughtId;
+  if (acpOptimistic === true) kept.acpOptimistic = true;
   const meta = validMeta(acpMeta);
   if (meta) kept.acpMeta = meta;
   const thoughtMeta = validMeta(acpThoughtMeta);

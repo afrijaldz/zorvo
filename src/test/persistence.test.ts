@@ -953,6 +953,7 @@ describe("normalizeTranscript - ACP v2 fields", () => {
         ...base,
         acpMessageId: "a-1",
         acpThoughtId: "t-1",
+        acpOptimistic: true,
         acpMeta: { "claudeCode/toolName": "Read", nested: { ok: true } },
         acpThoughtMeta: { raw: 1 },
         tools: [{ ...tool, acpMeta: { keep: "yes" } }],

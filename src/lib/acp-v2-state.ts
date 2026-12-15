@@ -22,6 +22,7 @@ export interface V2ChildSession {
   cwd?: string;
   cancel: boolean;
   state?: V2WorkState;
+  background: V2BackgroundState;
   startedAt: number;
   updatedAt: number;
   lastText?: string;
@@ -94,6 +95,7 @@ function applySubagentUpdate(
         sessionId,
         ...(outerChildSessionId ? { parentSessionId: outerChildSessionId } : {}),
         cancel: false,
+        background: { reported: false, items: [] },
         startedAt: now,
         updatedAt: now,
         activities: [],
@@ -202,9 +204,12 @@ function applyChildUpdate(
   switch (update.sessionUpdate) {
     case 'state_update': {
       const state = str(update.state);
-      if (!state) return runtime;
-      const stopReason = str(update.stopReason);
-      child.state = { state, ...(stopReason ? { stopReason } : {}) };
+      if (!state && !has(update, 'background')) return runtime;
+      if (state) {
+        const stopReason = str(update.stopReason);
+        child.state = { state, ...(stopReason ? { stopReason } : {}) };
+      }
+      child.background = backgroundStateOf(update.background);
       break;
     }
     case 'agent_message':
@@ -246,6 +251,15 @@ function applyChildUpdate(
   return { ...runtime, children: { ...runtime.children, [childSessionId]: child } };
 }
 
+function backgroundStateOf(value: unknown): V2BackgroundState {
+  if (!Array.isArray(value)) return { reported: false, items: [] };
+  const items = value.flatMap((item) => {
+    const parsed = parseBackgroundItem(item);
+    return parsed ? [parsed] : [];
+  });
+  return { reported: true, items };
+}
+
 function parseBackgroundItem(raw: unknown): V2BackgroundItem | undefined {
   if (!isObject(raw)) return undefined;
   const type = raw.type;
@@ -284,15 +298,7 @@ export function applyV2RuntimeUpdate(
         const stopReason = str(update.stopReason);
         next.state = { state, ...(stopReason ? { stopReason } : {}) };
       }
-      if (Array.isArray(update.background)) {
-        const items = update.background.flatMap((item) => {
-          const parsed = parseBackgroundItem(item);
-          return parsed ? [parsed] : [];
-        });
-        next.background = { reported: true, items };
-      } else {
-        next.background = { reported: false, items: [] };
-      }
+      next.background = backgroundStateOf(update.background);
       return next;
     }
     default:
@@ -307,6 +313,10 @@ export function hasV2BackgroundWork(runtime: V2SessionRuntime | undefined): bool
 
 function isWorkingState(state: V2WorkState | undefined): boolean {
   return state?.state === 'running' || state?.state === 'requires_action';
+}
+
+function childHasBackgroundWork(child: V2ChildSession): boolean {
+  return child.background.reported && child.background.items.length > 0;
 }
 
 function taskStatusOf(state: V2WorkState | undefined): AgentTaskStatus {
@@ -333,9 +343,17 @@ export function v2ChildTasks(runtime: V2SessionRuntime | undefined): AgentTasks 
       : [],
   );
   const tasks: AgentTask[] = Object.values(runtime.children)
-    .filter((child) => isWorkingState(child.state) || listed.has(child.sessionId))
+    .filter(
+      (child) =>
+        isWorkingState(child.state) ||
+        childHasBackgroundWork(child) ||
+        listed.has(child.sessionId),
+    )
     .map((child): AgentTask => {
-      const status = taskStatusOf(child.state);
+      const status =
+        isWorkingState(child.state) || childHasBackgroundWork(child)
+          ? 'working'
+          : taskStatusOf(child.state);
       const ended = status === 'working' || status === 'unknown' ? undefined : child.updatedAt;
       const activities: AgentActivity[] = child.activities.map((activity) => ({
         name: activity.name,

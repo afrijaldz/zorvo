@@ -961,11 +961,13 @@ const handlers = {
   },
   "tool_call/cancel": (id, params) => {
     reply(id, {});
+    if (process.env.FAKE_ACP_CANCEL_SILENT) return;
     update(params.sessionId, { sessionUpdate: "tool_call_update", toolCallId: params.toolCallId, status: "cancelled", capabilities: null });
     update(params.sessionId, { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn", background: [{ type: "terminal", terminalId: "term-bg-1" }] });
   },
   "terminal/cancel": (id, params) => {
     reply(id, {});
+    if (process.env.FAKE_ACP_CANCEL_SILENT) return;
     update(params.sessionId, { sessionUpdate: "terminal_update", terminalId: params.terminalId, exitStatus: { signal: "SIGTERM" }, capabilities: null });
     update(params.sessionId, { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn", background: [] });
   },

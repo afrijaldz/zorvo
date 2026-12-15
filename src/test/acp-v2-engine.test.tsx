@@ -294,6 +294,9 @@ describe("ACP v2 engine extras", () => {
       { sessionId: SESSION.id, kind: "tool_call", itemId: "bg-1", childSessionId: null },
       undefined,
     );
+    expect(
+      engine.messages().flatMap((m) => m.tools ?? []).find((t) => t.id === "bg-1")?.canCancel,
+    ).toBeUndefined();
 
     await engine.emitUpdate(
       { sessionUpdate: "tool_call_update", toolCallId: "bg-1", status: "cancelled", capabilities: null },

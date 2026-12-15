@@ -2546,6 +2546,47 @@ fn v2_background_tool_and_terminal_can_be_cancelled_only_when_advertised() {
 }
 
 #[test]
+fn cancelling_v2_work_clears_its_cancel_capability_even_without_a_final_update() {
+    let (manager, rx) = manager();
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let launch = with_env(launch, "FAKE_ACP_CANCEL_SILENT", "1");
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+    manager
+        .start("s-v2-bg-silent", &cwd(), &launch, json!([]))
+        .expect("start");
+    manager
+        .prompt("s-v2-bg-silent", "background", &[])
+        .expect("prompt");
+    let _ = wait_for(&rx, |event| matches!(event, AcpEvent::TurnEnded { .. }));
+
+    assert!(eventually(Duration::from_secs(5), || {
+        manager
+            .cancel_work("s-v2-bg-silent", "tool_call", "bg-tool-1", None)
+            .is_ok()
+    }));
+    assert_eq!(
+        manager
+            .cancel_work("s-v2-bg-silent", "tool_call", "bg-tool-1", None)
+            .unwrap_err(),
+        "That work can no longer be cancelled."
+    );
+
+    assert!(eventually(Duration::from_secs(5), || {
+        manager
+            .cancel_work("s-v2-bg-silent", "terminal", "term-bg-1", None)
+            .is_ok()
+    }));
+    assert_eq!(
+        manager
+            .cancel_work("s-v2-bg-silent", "terminal", "term-bg-1", None)
+            .unwrap_err(),
+        "That work can no longer be cancelled."
+    );
+    manager.stop("s-v2-bg-silent");
+}
+
+#[test]
 fn a_v2_session_scoped_elicitation_reports_requires_action_and_ends_on_idle() {
     let (manager, rx) = manager();
     let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");

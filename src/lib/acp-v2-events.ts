@@ -684,6 +684,37 @@ export function applyAcpV2Update(
   }
 }
 
+/** Drops the live cancel capability of a work item after the agent accepted its cancel. */
+export function clearWorkCancel(messages: ChatMessage[], kind: string, itemId: string): ChatMessage[] {
+  if (kind === 'terminal') {
+    let changed = false;
+    const next = messages.map((message) => {
+      if (message.terminal?.terminalId !== itemId || !message.terminal.canCancel) return message;
+      changed = true;
+      const { canCancel: _cancel, ...terminal } = message.terminal;
+      return { ...message, terminal };
+    });
+    return changed ? next : messages;
+  }
+  if (kind === 'tool_call') {
+    let changed = false;
+    const next = messages.map((message) => {
+      if (!message.tools?.some((tool) => tool.id === itemId && tool.canCancel)) return message;
+      changed = true;
+      return {
+        ...message,
+        tools: message.tools.map((tool) => {
+          if (tool.id !== itemId || !tool.canCancel) return tool;
+          const { canCancel: _cancel, ...rest } = tool;
+          return rest;
+        }),
+      };
+    });
+    return changed ? next : messages;
+  }
+  return messages;
+}
+
 /** Applies one ACP v2 update replayed from history: its messages carry no known time. */
 export function applyReplayV2Update(
   messages: ChatMessage[],

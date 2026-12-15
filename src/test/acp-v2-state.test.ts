@@ -193,6 +193,50 @@ describe("ACP v2 runtime background snapshots", () => {
     expect(hasV2BackgroundWork(unknownOnly)).toBe(true);
   });
 
+  it("keeps a child with a reported background snapshot and clears it when omitted", () => {
+    const runtime = fold([
+      {
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "child-bg",
+          title: "Worker",
+          state: { state: "running" },
+        },
+      },
+      {
+        childSessionId: "child-bg",
+        update: {
+          sessionUpdate: "state_update",
+          state: "idle",
+          stopReason: "end_turn",
+          background: [{ type: "terminal", terminalId: "term-1" }, { type: "_future" }],
+        },
+      },
+    ]);
+    expect(runtime.children["child-bg"].background).toEqual({
+      reported: true,
+      items: [
+        { type: "terminal", terminalId: "term-1" },
+        { type: "unknown", rawType: "_future" },
+      ],
+    });
+    expect(v2ChildTasks(runtime)?.tasks).toEqual([
+      expect.objectContaining({ id: "child-bg", label: "Worker", status: "working" }),
+    ]);
+
+    const cleared = fold(
+      [
+        {
+          childSessionId: "child-bg",
+          update: { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" },
+        },
+      ],
+      runtime,
+    );
+    expect(cleared.children["child-bg"].background).toEqual({ reported: false, items: [] });
+    expect(v2ChildTasks(cleared)).toBeNull();
+  });
+
   it("turns listed or working children into background agent tasks", () => {
     const runtime = fold([
       { update: { sessionUpdate: "subagent_update", sessionId: "child-run", title: "Runner", state: { state: "running" } } },

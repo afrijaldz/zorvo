@@ -15,7 +15,12 @@ import {
   settlePermissionCards,
   type PermissionRequestPayload,
 } from '../../lib/acp-events';
-import { acceptPromptMessage, applyAcpV2Update, applyReplayV2Update } from '../../lib/acp-v2-events';
+import {
+  acceptPromptMessage,
+  applyAcpV2Update,
+  applyReplayV2Update,
+  clearWorkCancel,
+} from '../../lib/acp-v2-events';
 import { changesToApply, NO_CHOICES, type AcpChange, type AcpChoices, type AgentOptions } from '../../lib/acp-draft';
 import { findCard, titleFromPrompt, titleSourceFor, userMessage, withoutMessage } from '../../lib/session-helpers';
 import {
@@ -1242,7 +1247,11 @@ export function useAcpEngine({
 
   /** Cancels ACP v2 work that advertises its own cancel capability. */
   const cancelWork = (sessionId: string, kind: string, itemId: string, childSessionId?: string) =>
-    acp.cancelWork(sessionId, kind, itemId, childSessionId);
+    acp.cancelWork(sessionId, kind, itemId, childSessionId).then(() => {
+      if (kind === 'tool_call' || kind === 'terminal') {
+        updateNow(sessionId, (prev) => clearWorkCancel(prev, kind, itemId));
+      }
+    });
 
   /**
    * Ends the agent's process for a Stop it did not act on (it waits on a stuck

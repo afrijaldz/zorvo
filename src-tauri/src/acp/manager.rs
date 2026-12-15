@@ -1463,9 +1463,24 @@ impl AcpManager {
         if !allowed {
             return Err(WORK_NOT_CANCELLABLE.to_string());
         }
-        let params = json!({ "sessionId": acp_session_id, field: item_id });
+        let params = json!({
+            "sessionId": acp_session_id,
+            field: item_id,
+        });
         match connection.request_raw(method, params, SESSION_REQUEST_TIMEOUT)? {
-            Ok(_) => Ok(()),
+            Ok(_) => {
+                // The agent accepted this cancel; do not send a second one unless
+                // it advertises the capability again in a later update.
+                if let Ok(mut routes) = self.routes.lock() {
+                    routes.cancellable.remove(&(
+                        connection_key,
+                        acp_session_id,
+                        kind.to_string(),
+                        item_id.to_string(),
+                    ));
+                }
+                Ok(())
+            }
             Err(error) if error["code"].as_i64() == Some(UNKNOWN_SESSION) => {
                 Err(SESSION_ENDED.to_string())
             }

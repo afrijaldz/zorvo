@@ -129,9 +129,9 @@ Exit: v2 sessions use the native model; the Phase 2 adapter is deleted for v2.
 
 Resume already ships in Phase 1, because v2 has no `session/load` and a v2 session must be able to reopen.
 
-- [ ] **Task 4.1: close, delete, title.** Add `session/close` on stop for v2; use `session/delete` and `session/set_title` when advertised; map v2 `session_info_update`. `session/delete` treats `-32002` as success; session-scoped requests for a gone session surface as "session ended", not a generic failure.
-- [ ] **Task 4.2: fork.** Gate `session/fork` on `capabilities.session.fork`; keep the v1 path. Tests for the capability gate.
-- [ ] **Task 4.3: session list.** v2 `session/list` fields and cursors; import path uses the negotiated shape.
+- [x] **Task 4.1: close, delete, title.** Add `session/close` on stop for v2; use `session/delete` and `session/set_title` when advertised; map v2 `session_info_update`. `session/delete` treats `-32002` as success; session-scoped requests for a gone session surface as "session ended", not a generic failure.
+- [x] **Task 4.2: fork.** Gate `session/fork` on `capabilities.session.fork`; keep the v1 path. Tests for the capability gate.
+- [x] **Task 4.3: session list.** v2 `session/list` fields and cursors; import path uses the negotiated shape.
 
 Exit: reopen, import, delete, title and fork work on both versions.
 

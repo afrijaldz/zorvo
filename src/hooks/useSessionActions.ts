@@ -60,9 +60,33 @@ export function useSessionActions(deps: SessionActionsDeps): SessionActions {
         : current,
     );
 
+  /** What the agent's `session/delete` and `session/set_title` need, when the session has one and is not private. */
+  const agentSessionCall = (session: Session | undefined) => {
+    if (!session?.acpSessionId || session.privateMode) return null;
+    return {
+      sessionId: session.id,
+      profileId: session.profileId,
+      cwd: session.cwd,
+      acpSessionId: session.acpSessionId,
+    };
+  };
+
   const deleteSession = (sessionId: string) => {
     const session = sessionById(sessionId);
-    const stopped = stopAgent(session);
+    const agentCall = agentSessionCall(session);
+    // Tell the agent before stopping it so a live connection can answer; an
+    // ended session is reconnected in the backend when it offers the method.
+    const deleting =
+      agentCall && session?.acpSessionId
+        ? invoke<void>('acp_delete_session', {
+            sessionId: session.id,
+            profileId: session.profileId,
+            cwd: session.cwd,
+            acpSessionId: session.acpSessionId,
+          }).catch(() => undefined)
+        : Promise.resolve();
+    const stopped =
+      session?.status === 'running' ? deleting.then(() => stopAgent(session)) : stopAgent(session);
     // Only a private session has proxy records, a limit or a key to forget.
     if (session?.privateMode) void invoke('private_forget_session', { sessionId }).catch(() => {});
     deps.navigation.remove(sessionId);
@@ -99,7 +123,20 @@ export function useSessionActions(deps: SessionActionsDeps): SessionActions {
     );
   };
 
-  const renameSession = (sessionId: string, name: string) => patchSession(sessionId, { name, namedByUser: true });
+  const renameSession = (sessionId: string, name: string) => {
+    patchSession(sessionId, { name, namedByUser: true });
+    const session = sessionById(sessionId);
+    const agentCall = agentSessionCall(session);
+    if (agentCall && session?.acpSessionId && name.trim() !== '') {
+      void invoke<void>('acp_set_title', {
+        sessionId: session.id,
+        profileId: session.profileId,
+        cwd: session.cwd,
+        acpSessionId: session.acpSessionId,
+        title: name,
+      }).catch(() => undefined);
+    }
+  };
 
   const pinSession = (sessionId: string, isPinned: boolean) => patchSession(sessionId, { pinned: isPinned });
 
@@ -135,7 +172,18 @@ export function useSessionActions(deps: SessionActionsDeps): SessionActions {
     const stoppedByWorktree = new Map<string, { session: Session; stopped: Promise<boolean>[] }>();
 
     for (const session of targets) {
-      const stopped = stopAgent(session);
+      const agentCall = agentSessionCall(session);
+      const deleting =
+        agentCall && session.acpSessionId
+          ? invoke<void>('acp_delete_session', {
+              sessionId: session.id,
+              profileId: session.profileId,
+              cwd: session.cwd,
+              acpSessionId: session.acpSessionId,
+            }).catch(() => undefined)
+          : Promise.resolve();
+      const stopped =
+        session.status === 'running' ? deleting.then(() => stopAgent(session)) : stopAgent(session);
       if (session.privateMode) void invoke('private_forget_session', { sessionId: session.id }).catch(() => {});
       deps.navigation.remove(session.id);
       if (session.worktree?.path) {

@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 use crate::common::{called_methods, cwd, fake_agent, fake_agent_with, manager};
 use zorvo_lib::acp::manager::{AcpLaunch, AUTH_REQUIRED_PREFIX};
+use zorvo_lib::acp::protocol::AcpVersion;
 use zorvo_lib::acp::session_list::MAX_LISTED_SESSIONS;
 
 /// A temp file with one test's pages, removed on drop. Named per test, since
@@ -45,6 +46,17 @@ fn listing_agent(pages: &PagesFile) -> AcpLaunch {
         ("FAKE_ACP_LIST", "1"),
         ("FAKE_ACP_LIST_PAGES", pages.path()),
     ])
+}
+
+/// A v2 fake agent serving `pages`, with an empty-string cursor between pages.
+fn listing_agent_v2(pages: &PagesFile) -> AcpLaunch {
+    let mut launch = fake_agent_with(&[
+        ("FAKE_ACP_PROTOCOL", "2"),
+        ("FAKE_ACP_LIST_PAGES", pages.path()),
+        ("FAKE_ACP_LIST_EMPTY_CURSOR", "1"),
+    ]);
+    launch.protocol = AcpVersion::V2;
+    launch
 }
 
 /// A `SessionInfo` for `id` in `cwd`.
@@ -94,6 +106,29 @@ fn follows_every_page() {
         listed.sessions[0].updated_at.as_deref(),
         Some("2026-10-20T08:00:00Z")
     );
+}
+
+#[test]
+fn follows_v2_pages_and_keeps_the_session_fields() {
+    let cwd = cwd();
+    let pages = PagesFile::new(
+        "v2-pages",
+        json!([[session("v2-a", &cwd)], [session("v2-b", &cwd)],]),
+    );
+    let (manager, _rx) = manager();
+
+    let listed = manager
+        .list_sessions(&cwd, &listing_agent_v2(&pages))
+        .expect("list v2 sessions");
+
+    assert_eq!(ids(&listed), ["v2-a", "v2-b"]);
+    assert_eq!(listed.sessions[1].title.as_deref(), Some("title v2-b"));
+    assert_eq!(
+        listed.sessions[1].updated_at.as_deref(),
+        Some("2026-10-20T08:00:00Z")
+    );
+    assert!(!listed.truncated);
+    assert!(!listed.incomplete);
 }
 
 #[test]

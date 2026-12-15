@@ -545,9 +545,9 @@ const handlers = {
           session: {
             prompt: { image: {}, embeddedContext: {} },
             ...(process.env.FAKE_ACP_NO_MCP_STDIO ? {} : { mcp: { stdio: {}, http: {} } }),
-            delete: {},
-            fork: {},
-            title: {},
+            ...(process.env.FAKE_ACP_NO_DELETE ? {} : { delete: {} }),
+            ...(process.env.FAKE_ACP_NO_FORK ? {} : { fork: {} }),
+            ...(process.env.FAKE_ACP_NO_TITLE ? {} : { title: {} }),
             additionalDirectories: {},
           },
           auth: { status: {} },
@@ -569,7 +569,8 @@ const handlers = {
         sessionCapabilities: {
           // FAKE_ACP_NO_FORK: cannot fork a session.
           ...(process.env.FAKE_ACP_NO_FORK ? {} : { fork: {} }),
-          delete: {},
+          ...(process.env.FAKE_ACP_NO_DELETE ? {} : { delete: {} }),
+          ...(process.env.FAKE_ACP_NO_TITLE ? {} : { title: {} }),
           // FAKE_ACP_RESUME: reopens a session without replaying its history.
           ...(process.env.FAKE_ACP_RESUME ? { resume: {} } : {}),
           // FAKE_ACP_LIST: lists its sessions for a folder.
@@ -682,10 +683,17 @@ const handlers = {
       ? JSON.parse(readFileSync(process.env.FAKE_ACP_LIST_PAGES, "utf8"))
       : [];
     const cursor = params?.cursor;
+    const emptyCursor = Boolean(process.env.FAKE_ACP_LIST_EMPTY_CURSOR);
     let page = 0;
     if (cursor === undefined) {
       if (pages.length === 0) {
         reply(id, { sessions: [] });
+        return;
+      }
+    } else if (cursor === "" && emptyCursor) {
+      page = 1;
+      if (page >= pages.length) {
+        send({ id, error: { code: -32602, message: "Unknown cursor " } });
         return;
       }
     } else {
@@ -700,9 +708,11 @@ const handlers = {
       send({ id, error: { code: -32603, message: `Page ${page} could not be listed` } });
       return;
     }
+    const nextCursor =
+      page + 1 < pages.length ? (emptyCursor && page === 0 ? "" : `page-${page + 1}`) : undefined;
     reply(id, {
       sessions: pages[page],
-      ...(page + 1 < pages.length ? { nextCursor: `page-${page + 1}` } : {}),
+      ...(nextCursor === undefined ? {} : { nextCursor }),
     });
   },
   "session/set_config_option": (id, params) => {
@@ -820,7 +830,19 @@ const handlers = {
     });
   },
   // FAKE_ACP_SLOW_DELETE: takes three seconds to delete a session.
-  "session/delete": (id) => setTimeout(() => reply(id, {}), process.env.FAKE_ACP_SLOW_DELETE ? 3000 : 0),
+  // FAKE_ACP_DELETE_UNKNOWN: answers -32002, as an agent that already forgot it.
+  "session/delete": (id) => {
+    if (process.env.FAKE_ACP_DELETE_UNKNOWN) {
+      send({ id, error: { code: -32002, message: "Resource not found" } });
+      return;
+    }
+    setTimeout(() => reply(id, {}), process.env.FAKE_ACP_SLOW_DELETE ? 3000 : 0);
+  },
+  "session/close": (id) => reply(id, {}),
+  "session/set_title": (id, params) => {
+    if (process.env.FAKE_ACP_TITLE_LOG) appendFileSync(process.env.FAKE_ACP_TITLE_LOG, `${JSON.stringify(params)}\n`);
+    reply(id, {});
+  },
   "session/fork": (id, params) => {
     const sessionId = `fake-${nextSession++}`;
     sessionMcpServers.set(sessionId, params?.mcpServers ?? []);
@@ -923,6 +945,19 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   ) {
     const entry = { method: message.method, mcpServers: message.params?.mcpServers };
     appendFileSync(process.env.FAKE_ACP_PARAMS_LOG, `${JSON.stringify(entry)}\n`);
+  }
+  if (
+    process.env.FAKE_ACP_UNKNOWN_SESSION &&
+    [
+      "session/prompt",
+      "session/set_config_option",
+      "session/set_mode",
+      "session/set_model",
+      "session/set_title",
+    ].includes(message.method)
+  ) {
+    send({ id: message.id, error: { code: -32002, message: "Resource not found" } });
+    return;
   }
   if (message.method === "session/cancel" && pendingSlow) {
     reply(pendingSlow.promptId, { stopReason: "cancelled" });

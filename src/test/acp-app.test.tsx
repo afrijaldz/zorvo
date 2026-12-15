@@ -1448,6 +1448,15 @@ describe("ACP sessions in the app", () => {
         namedByUser: true,
       })
     );
+    await waitFor(() =>
+      expect(callsTo(spy, "acp_set_title").map(([, args]) => args)).toContainEqual({
+        sessionId,
+        profileId: "qwen-code",
+        cwd: "/Users/test/developer/ai-perpetual-trading",
+        acpSessionId: expect.any(String),
+        title: "Parser work",
+      }),
+    );
   });
 
   it("marks a session unread when its agent finishes while another is open, until it is opened", async () => {

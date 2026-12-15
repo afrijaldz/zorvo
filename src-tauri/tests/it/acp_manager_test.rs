@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use zorvo_lib::acp::manager::{
     AcpEvent, AcpLaunch, AcpManager, ReopenMethod, ReopenPurpose, ELICITATION_GONE,
-    ELICITATION_INVALID_PREFIX, ELICITATION_UNDELIVERED,
+    ELICITATION_INVALID_PREFIX, ELICITATION_UNDELIVERED, SESSION_ENDED,
 };
 use zorvo_lib::acp::protocol::AcpVersion;
 use zorvo_lib::acp::terminal_auth::SignInAttempts;
@@ -535,6 +535,256 @@ fn a_v2_agent_cancel_request_answers_and_dismisses_its_permission_request() {
         AcpEvent::TurnEnded { stop_reason: Ok(ref reason), .. } if reason == "end_turn"
     ));
     manager.stop("s-v2-cancel-req");
+}
+
+#[test]
+fn stopping_a_v2_session_closes_it() {
+    let (manager, _rx) = manager();
+    let log = method_log("v2-close");
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let launch = with_env(launch, "FAKE_ACP_METHOD_LOG", log.to_str().unwrap());
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    manager
+        .start("s-v2-close", &cwd(), &launch, json!([]))
+        .expect("start");
+    manager.stop("s-v2-close");
+
+    assert!(
+        methods_in(&log).contains(&"session/close".to_string()),
+        "{:?}",
+        methods_in(&log)
+    );
+}
+
+#[test]
+fn a_v2_session_can_be_titled_and_deleted_while_active() {
+    let (manager, _rx) = manager();
+    let log = method_log("v2-lifecycle");
+    let title_log = std::env::temp_dir().join(format!("zorvo-title-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&title_log);
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let launch = with_env(launch, "FAKE_ACP_METHOD_LOG", log.to_str().unwrap());
+    let launch = with_env(launch, "FAKE_ACP_TITLE_LOG", title_log.to_str().unwrap());
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    manager
+        .start("s-v2-life", &cwd(), &launch, json!([]))
+        .expect("start");
+    manager
+        .set_session_title("s-v2-life", &cwd(), "ignored", "New title", || {
+            panic!("active session needs no launch")
+        })
+        .expect("set title");
+    manager
+        .delete_session("s-v2-life", &cwd(), "ignored", || {
+            panic!("active session needs no launch")
+        })
+        .expect("delete");
+
+    let title: Value = serde_json::from_str(
+        std::fs::read_to_string(&title_log)
+            .unwrap()
+            .lines()
+            .next()
+            .expect("title params"),
+    )
+    .unwrap();
+    assert_eq!(title["sessionId"], "fake-1");
+    assert_eq!(title["title"], "New title");
+    let methods = methods_in(&log);
+    assert!(
+        methods.contains(&"session/set_title".to_string()),
+        "{methods:?}"
+    );
+    assert!(
+        methods.contains(&"session/delete".to_string()),
+        "{methods:?}"
+    );
+    manager.stop("s-v2-life");
+}
+
+#[test]
+fn a_v1_session_can_be_titled_and_deleted_while_active() {
+    let (manager, _rx) = manager();
+    let log = method_log("v1-lifecycle");
+    let launch = with_env(fake_agent(), "FAKE_ACP_METHOD_LOG", log.to_str().unwrap());
+    manager
+        .start("s-v1-life", &cwd(), &launch, json!([]))
+        .expect("start");
+
+    manager
+        .set_session_title("s-v1-life", &cwd(), "ignored", "V1 title", || {
+            panic!("active session needs no launch")
+        })
+        .expect("set title");
+    manager
+        .delete_session("s-v1-life", &cwd(), "ignored", || {
+            panic!("active session needs no launch")
+        })
+        .expect("delete");
+
+    let methods = methods_in(&log);
+    assert!(
+        methods.contains(&"session/set_title".to_string()),
+        "{methods:?}"
+    );
+    assert!(
+        methods.contains(&"session/delete".to_string()),
+        "{methods:?}"
+    );
+    manager.stop("s-v1-life");
+}
+
+#[test]
+fn an_ended_session_can_still_be_deleted_in_the_agent() {
+    let (manager, _rx) = manager();
+    let log = method_log("ended-delete");
+    let launch = with_env(fake_agent(), "FAKE_ACP_METHOD_LOG", log.to_str().unwrap());
+    manager
+        .start("s-ended-delete", &cwd(), &launch, json!([]))
+        .expect("start");
+    manager.stop("s-ended-delete");
+
+    let relaunch = launch.clone();
+    manager
+        .delete_session("s-ended-delete", &cwd(), "fake-1", || Ok(relaunch))
+        .expect("delete after stop");
+
+    let methods = methods_in(&log);
+    assert!(
+        methods.contains(&"session/delete".to_string()),
+        "{methods:?}"
+    );
+}
+
+#[test]
+fn deleting_a_gone_agent_session_counts_as_success() {
+    let (manager, _rx) = manager();
+    let log = method_log("delete-unknown");
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let launch = with_env(launch, "FAKE_ACP_DELETE_UNKNOWN", "1");
+    let launch = with_env(launch, "FAKE_ACP_METHOD_LOG", log.to_str().unwrap());
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+    manager
+        .start("s-delete-unknown", &cwd(), &launch, json!([]))
+        .expect("start");
+
+    manager
+        .delete_session("s-delete-unknown", &cwd(), "fake-1", || Ok(launch.clone()))
+        .expect("-32002 is success");
+    assert!(methods_in(&log).contains(&"session/delete".to_string()));
+    manager.stop("s-delete-unknown");
+}
+
+#[test]
+fn delete_and_title_are_skipped_when_not_advertised() {
+    let (manager, _rx) = manager();
+    let log = method_log("no-delete-title");
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let launch = with_env(launch, "FAKE_ACP_NO_DELETE", "1");
+    let launch = with_env(launch, "FAKE_ACP_NO_TITLE", "1");
+    let launch = with_env(launch, "FAKE_ACP_METHOD_LOG", log.to_str().unwrap());
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+    manager
+        .start("s-no-delete-title", &cwd(), &launch, json!([]))
+        .expect("start");
+
+    manager
+        .delete_session("s-no-delete-title", &cwd(), "fake-1", || Ok(launch.clone()))
+        .expect("delete skipped");
+    manager
+        .set_session_title("s-no-delete-title", &cwd(), "fake-1", "Title", || {
+            Ok(launch.clone())
+        })
+        .expect("title skipped");
+
+    let methods = methods_in(&log);
+    assert!(
+        !methods.contains(&"session/delete".to_string()),
+        "{methods:?}"
+    );
+    assert!(
+        !methods.contains(&"session/set_title".to_string()),
+        "{methods:?}"
+    );
+    manager.stop("s-no-delete-title");
+}
+
+#[test]
+fn a_session_scoped_request_for_a_gone_session_says_it_ended() {
+    let (manager, rx) = manager();
+    let launch = with_env(fake_agent(), "FAKE_ACP_UNKNOWN_SESSION", "1");
+    manager
+        .start("s-gone", &cwd(), &launch, json!([]))
+        .expect("start");
+
+    assert_eq!(
+        manager
+            .set_config_option("s-gone", "fast", "true")
+            .unwrap_err(),
+        SESSION_ENDED
+    );
+    assert_eq!(
+        manager.set_mode("s-gone", "yolo").unwrap_err(),
+        SESSION_ENDED
+    );
+
+    manager.prompt("s-gone", "hi", &[]).expect("prompt written");
+    let ended = wait_for(&rx, |event| matches!(event, AcpEvent::TurnEnded { .. }));
+    assert!(matches!(
+        ended,
+        AcpEvent::TurnEnded { stop_reason: Err(ref error), .. } if error == SESSION_ENDED
+    ));
+    manager.stop("s-gone");
+}
+
+#[test]
+fn a_v2_fork_uses_session_fork_when_advertised() {
+    let (manager, rx) = manager();
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+    manager
+        .start("s-v2-fork", &cwd(), &launch, json!([]))
+        .expect("start");
+
+    let forked = manager
+        .fork("s-v2-fork", "s-v2-forked", &cwd(), json!([]))
+        .expect("fork");
+    assert_eq!(forked.protocol, AcpVersion::V2);
+    manager
+        .prompt("s-v2-forked", "hi", &[])
+        .expect("prompt forked");
+    let chunk = wait_for(&rx, |event| agent_text(event).is_some());
+    assert!(matches!(&chunk, AcpEvent::Update { session_id, .. } if session_id == "s-v2-forked"));
+    manager.stop("s-v2-fork");
+    manager.stop("s-v2-forked");
+}
+
+#[test]
+fn a_v2_fork_is_refused_when_not_advertised() {
+    let (manager, _rx) = manager();
+    let log = method_log("v2-no-fork");
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let launch = with_env(launch, "FAKE_ACP_NO_FORK", "1");
+    let launch = with_env(launch, "FAKE_ACP_METHOD_LOG", log.to_str().unwrap());
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+    manager
+        .start("s-v2-no-fork", &cwd(), &launch, json!([]))
+        .expect("start");
+
+    let error = manager
+        .fork("s-v2-no-fork", "s-v2-fork-no", &cwd(), json!([]))
+        .unwrap_err();
+    assert!(error.contains("cannot fork"), "{error}");
+    assert!(!methods_in(&log).contains(&"session/fork".to_string()));
+    manager.stop("s-v2-no-fork");
 }
 
 #[test]

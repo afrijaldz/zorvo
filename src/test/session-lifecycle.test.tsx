@@ -163,8 +163,36 @@ describe("Session lifecycle", () => {
       fireEvent.click(within(sessionRow(FIRST_MESSAGE)).getByRole("button", { name: "Confirm delete" }));
     });
 
-    expect(spy).toHaveBeenCalledWith("acp_stop_session", { sessionId }, undefined);
+    await waitFor(() =>
+      expect(spy).toHaveBeenCalledWith("acp_stop_session", { sessionId }, undefined),
+    );
+    expect(spy).toHaveBeenCalledWith(
+      "acp_delete_session",
+      expect.objectContaining({ sessionId, acpSessionId: `acp-${sessionId}` }),
+      undefined,
+    );
     expect(sidebar().queryByText(FIRST_MESSAGE)).toBeNull();
+  });
+
+  it("asks the agent to delete an ended session it holds", async () => {
+    fakeStore().state.sessions = [
+      { ...seedSession("s-old", "Refactor parser", 1000), acpSessionId: "acp-old" },
+    ];
+    await renderApp();
+    const spy = vi.spyOn(tauriInternals(), "invoke");
+
+    await clickRowDelete(() => sessionRow("Refactor parser"));
+    await act(async () => {
+      fireEvent.click(within(sessionRow("Refactor parser")).getByRole("button", { name: "Confirm delete" }));
+    });
+
+    await waitFor(() =>
+      expect(spy).toHaveBeenCalledWith(
+        "acp_delete_session",
+        { sessionId: "s-old", profileId: "claude-acp", cwd: "/Users/test/developer/zorvo", acpSessionId: "acp-old" },
+        undefined,
+      ),
+    );
   });
 
   it("asks to confirm before deleting a session and its history", async () => {

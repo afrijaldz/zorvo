@@ -1,8 +1,11 @@
 // Pure readers of what an agent sends, for the ACP engine: how a turn ended, and the two updates it reacts to.
 
+import { SESSION_ENDED } from '../../lib/acp-load-error';
+
 const NOT_ENDED_NORMALLY = new Set(['refusal', 'max_tokens', 'max_turn_requests']);
 
 export function turnEndNotice(stopReason: string | undefined, error: string | undefined): string | null {
+  if (error === SESSION_ENDED) return SESSION_ENDED;
   if (error) return `The agent's turn failed: ${error}`;
   if (stopReason && NOT_ENDED_NORMALLY.has(stopReason)) return `The agent stopped early (${stopReason}).`;
   return null;

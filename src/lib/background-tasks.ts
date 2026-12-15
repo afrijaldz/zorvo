@@ -22,6 +22,12 @@ export interface BackgroundProcess {
   ports: number[];
 }
 
+/** An ACP v2 display terminal a shell task stands for, with its latest state when reported. */
+export interface ShellTerminal {
+  terminalId: string;
+  state?: TerminalState;
+}
+
 export interface BackgroundTask {
   id: string;
   kind: BackgroundTaskKind;
@@ -269,6 +275,7 @@ function v2BackgroundTasksOf(input: BackgroundTasksInput): BackgroundTask[] {
 }
 
 const TOOL_TASK_PREFIX = 'tool:';
+const TERMINAL_TASK_PREFIX = 'v2-terminal:';
 
 /** The tool call a tool row stands for, from its id (`tool:<session>:<tool>`). */
 function toolIdOf(task: BackgroundTask): string | undefined {
@@ -621,6 +628,26 @@ export function findShellTask(
     const tool = task.pid === undefined ? undefined : shellToolFor(task, transcripts[task.sessionId] ?? []);
     return tool !== undefined && `${TOOL_TASK_PREFIX}${task.sessionId}:${tool.id}` === taskId;
   });
+}
+
+/** The ACP v2 terminal id a task stands for, from its id (`v2-terminal:<session>:<terminalId>`). */
+function terminalIdOf(task: BackgroundTask): string | undefined {
+  const prefix = `${TERMINAL_TASK_PREFIX}${task.sessionId}:`;
+  return task.id.startsWith(prefix) ? task.id.slice(prefix.length) : undefined;
+}
+
+/**
+ * The ACP v2 terminal a shell task stands for, with the latest state from the transcript.
+ * `state` stays absent before the agent reports its first terminal update.
+ */
+export function terminalTaskFor(task: BackgroundTask, messages: readonly ChatMessage[]): ShellTerminal | undefined {
+  const terminalId = terminalIdOf(task);
+  if (terminalId === undefined) return undefined;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const state = messages[index].terminal;
+    if (state?.terminalId === terminalId) return { terminalId, state };
+  }
+  return { terminalId };
 }
 
 /**

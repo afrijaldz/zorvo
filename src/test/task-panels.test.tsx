@@ -4,7 +4,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { TasksPanel, type TasksPanelProps } from "../components/tasks/TasksPanel";
 import { findShellTask, shellToolFor, type BackgroundTask } from "../lib/background-tasks";
 import type { TaskTab, TaskTabs } from "../hooks/useTaskTabs";
-import type { ChatMessage, ToolExecution } from "../types";
+import type { ChatMessage, TerminalState, ToolExecution } from "../types";
 
 const tool = (id: string, extra: Partial<ToolExecution> = {}): ToolExecution => ({ id, name: id, status: "completed", ...extra });
 const subagent = (extra: Partial<ToolExecution> = {}) =>
@@ -161,6 +161,47 @@ describe("the Tasks tab", () => {
     renderPanel(SHELL, { tasks: [{ ...shellTask, name: "python -m http.server" }] });
 
     expect(screen.queryByLabelText("Command output")).toBeNull();
+  });
+
+  it("shows a v2 terminal's sanitized output and follows new output as it arrives", () => {
+    const b64 = (text: string) => Buffer.from(text, "utf8").toString("base64");
+    const terminalTask: BackgroundTask = { ...shellTask, id: "v2-terminal:s1:term:one", name: "cargo test", detail: "Alpha", pid: undefined };
+    const shellTab: TaskTab = { kind: "shell", taskId: terminalTask.id };
+    const terminalMessage = (text: string): ChatMessage => ({
+      id: "tm", role: "agent", content: "", timestamp: 1, isComplete: true,
+      terminal: { terminalId: "term:one", command: "cargo test", output: b64(text) },
+    });
+    const tabs: TaskTabs = { tabs: [shellTab], selected: shellTab, open: vi.fn(), select: vi.fn(), close: vi.fn() };
+    const props = (text: string): TasksPanelProps => ({
+      tabs, sessionId: "s1", messages: [terminalMessage(text)], tasks: [terminalTask], agentName: "Claude Code", isBusy: true, onStop: vi.fn(async () => true),
+    });
+    const { rerender } = render(<TasksPanel {...props("\x1b[32m12 passed\x1b[0m\r\n")} />);
+
+    expect(screen.getByLabelText("Command output").textContent).toBe("12 passed\n");
+    expect(screen.queryByText("as Claude Code last reported it")).toBeNull();
+    expect(screen.queryByText(/stopped reporting its output/)).toBeNull();
+
+    rerender(<TasksPanel {...props("12 passed\r\nnext\u202E")} />);
+    expect(screen.getByLabelText("Command output").textContent).toBe("12 passed\nnext\\u202E");
+  });
+
+  it("says a v2 terminal has no output yet and notes when earlier output was left out", () => {
+    const terminalTask: BackgroundTask = { ...shellTask, id: "v2-terminal:s1:term-1", name: "pnpm dev", detail: "Alpha", pid: undefined };
+    const shellTab: TaskTab = { kind: "shell", taskId: terminalTask.id };
+    const tabs: TaskTabs = { tabs: [shellTab], selected: shellTab, open: vi.fn(), select: vi.fn(), close: vi.fn() };
+    const base: TasksPanelProps = {
+      tabs, sessionId: "s1", messages: [], tasks: [terminalTask], agentName: "Claude Code", isBusy: true, onStop: vi.fn(async () => true),
+    };
+    const { rerender } = render(<TasksPanel {...base} />);
+    expect(screen.getByText("No output yet.")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Command output")).toBeNull();
+
+    const terminal: TerminalState = {
+      terminalId: "term-1", command: "pnpm dev", output: Buffer.from("tail\n").toString("base64"), truncated: true,
+    };
+    rerender(<TasksPanel {...base} messages={[{ id: "tm", role: "agent", content: "", timestamp: 1, isComplete: true, terminal }]} />);
+    expect(screen.getByLabelText("Command output").textContent).toBe("tail\n");
+    expect(screen.getByText("Earlier output was left out.")).toBeInTheDocument();
   });
 
   it("spells out control characters in a command", () => {

@@ -7,6 +7,7 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 ### Added
 
 - **Stop a background subagent.** An ACP v2 child session that advertises cancel now has a Stop button on its background agent row, which cancels only that child's foreground work.
+- **Terminal output in the task panel.** An ACP v2 terminal opened from the overview now shows its live, sanitized output, with a note when earlier output was left out.
 
 ### Changed
 

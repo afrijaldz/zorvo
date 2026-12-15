@@ -1,13 +1,16 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Terminal } from "lucide-react";
 import { Button } from "../ui/Button";
 import { useNow } from "../../hooks/useNow";
-import { formatElapsed, portsOf, type BackgroundTask } from "../../lib/background-tasks";
+import { formatElapsed, portsOf, type BackgroundTask, type ShellTerminal } from "../../lib/background-tasks";
+import { terminalOutputText } from "../../lib/terminal-output";
 import { escapeVisible, escapeVisibleLines } from "../../lib/visible-text";
 import { TaskHeader, TaskNote } from "./TaskHeader";
 
 export interface ShellTaskPanelProps {
   task: BackgroundTask;
+  /** The ACP v2 display terminal this command runs in; `state` is absent until its first update. */
+  terminal?: ShellTerminal;
   /** What the command's tool call reported; absent when no tool call is known for it. */
   output?: string;
   /** The tool call still runs, so the agent is still reporting. */
@@ -18,11 +21,15 @@ export interface ShellTaskPanelProps {
 }
 
 /** A command an agent started: what Zorvo knows about it, the output the agent reported, and Stop. */
-export function ShellTaskPanel({ task, output, isReporting, agentName, onStop }: ShellTaskPanelProps) {
+export function ShellTaskPanel({ task, terminal, output, isReporting, agentName, onStop }: ShellTaskPanelProps) {
   const now = useNow(1000);
   const [isStopping, setIsStopping] = useState(false);
   const command = escapeVisible(task.name);
   const ports = portsOf(task);
+  const shownOutput = useMemo(
+    () => (terminal ? terminalOutputText(terminal.state?.output) : output ? escapeVisibleLines(output) : ""),
+    [terminal, output],
+  );
 
   const stop = () => {
     setIsStopping(true);
@@ -64,19 +71,20 @@ export function ShellTaskPanel({ task, output, isReporting, agentName, onStop }:
         )}
       </dl>
       <div className="flex min-h-0 flex-1 flex-col gap-2 p-3.5">
-        {output ? (
+        {shownOutput ? (
           <>
             <div className="flex items-baseline gap-2">
               <span className="text-ui-sm font-semibold text-fg">Output</span>
-              <span className="text-caption text-fg-subtle">as {agentName} last reported it</span>
+              {!terminal && <span className="text-caption text-fg-subtle">as {agentName} last reported it</span>}
             </div>
             <pre
               aria-label="Command output"
               className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-terminal-bg px-3 py-2.5 font-mono text-caption text-terminal-fg select-text"
             >
-              {escapeVisibleLines(output)}
+              {shownOutput}
             </pre>
-            {!isReporting && (
+            {terminal?.state?.truncated && <TaskNote>Earlier output was left out.</TaskNote>}
+            {!terminal && !isReporting && (
               <TaskNote>
                 The command still runs. {agentName} stopped reporting its output when the tool call ended, so ask {agentName} for
                 anything newer.
@@ -84,7 +92,7 @@ export function ShellTaskPanel({ task, output, isReporting, agentName, onStop }:
             )}
           </>
         ) : (
-          <TaskNote>{agentName} reported no output for this command.</TaskNote>
+          <TaskNote>{terminal ? "No output yet." : `${agentName} reported no output for this command.`}</TaskNote>
         )}
       </div>
     </div>

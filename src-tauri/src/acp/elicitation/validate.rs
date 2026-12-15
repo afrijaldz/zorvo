@@ -1,17 +1,11 @@
 //! Re-checks submitted form content against the agent's own schema.
 
 use super::{Choice, Field, FieldKind};
-use regex::RegexBuilder;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 /// Error message per field name. A message never contains the submitted value.
 pub type FieldErrors = BTreeMap<String, String>;
-
-/// Longest pattern the backend compiles; longer ones are skipped.
-const MAX_PATTERN_LEN: usize = 1000;
-/// Memory cap for a compiled pattern and its matcher cache.
-const REGEX_SIZE_LIMIT: usize = 1 << 20;
 
 const REQUIRED: &str = "This field is required.";
 const UNSUPPORTED: &str = "Zorvo cannot show this field.";
@@ -67,8 +61,7 @@ fn check(kind: &FieldKind, value: &Value) -> Result<(), String> {
             format,
             min_length,
             max_length,
-            pattern,
-        } => check_text(value, format.as_deref(), *min_length, *max_length, pattern),
+        } => check_text(value, format.as_deref(), *min_length, *max_length),
         FieldKind::Number {
             integer,
             minimum,
@@ -100,7 +93,6 @@ fn check_text(
     format: Option<&str>,
     min_length: Option<u64>,
     max_length: Option<u64>,
-    pattern: &Option<String>,
 ) -> Result<(), String> {
     let Some(text) = value.as_str() else {
         return Err("Use the format the agent asked for.".to_string());
@@ -117,12 +109,7 @@ fn check_text(
             return Err(message.to_string());
         }
     }
-    match pattern.as_deref().and_then(compile) {
-        Some(regex) if !regex.is_match(text) => {
-            Err("Use the format the agent asked for.".to_string())
-        }
-        _ => Ok(()),
-    }
+    Ok(())
 }
 
 /// A format check and the message shown when it fails.
@@ -138,19 +125,6 @@ fn format_check(format: &str) -> Option<FormatCheck> {
         "date-time" => Some((is_date_time, "Use a date and time.")),
         _ => None,
     }
-}
-
-/// Compiles an agent's pattern with size limits. `None` when it is too long or
-/// the regex engine cannot compile it, so such a pattern is skipped.
-fn compile(pattern: &str) -> Option<regex::Regex> {
-    if pattern.len() > MAX_PATTERN_LEN {
-        return None;
-    }
-    RegexBuilder::new(pattern)
-        .size_limit(REGEX_SIZE_LIMIT)
-        .dfa_size_limit(REGEX_SIZE_LIMIT)
-        .build()
-        .ok()
 }
 
 fn check_number(
@@ -284,7 +258,6 @@ mod tests {
     use super::*;
     use crate::acp::elicitation::{Choice, Field, FieldKind};
     use serde_json::{json, Value};
-    use std::time::{Duration, Instant};
 
     fn field(name: &str, required: bool, kind: FieldKind) -> Field {
         Field {
@@ -297,17 +270,11 @@ mod tests {
         }
     }
 
-    fn text(
-        format: Option<&str>,
-        min: Option<u64>,
-        max: Option<u64>,
-        pat: Option<&str>,
-    ) -> FieldKind {
+    fn text(format: Option<&str>, min: Option<u64>, max: Option<u64>) -> FieldKind {
         FieldKind::Text {
             format: format.map(Into::into),
             min_length: min,
             max_length: max,
-            pattern: pat.map(Into::into),
         }
     }
 
@@ -349,7 +316,7 @@ mod tests {
     #[test]
     fn accepts_valid_content_and_drops_unknown_fields() {
         let fields = [
-            field("t", true, text(None, Some(1), Some(5), None)),
+            field("t", true, text(None, Some(1), Some(5))),
             field("n", false, number(true, Some(0.0), Some(10.0))),
             field("b", false, FieldKind::Boolean),
             field("s", false, FieldKind::Select { options: choices() }),
@@ -365,7 +332,7 @@ mod tests {
 
     #[test]
     fn reports_each_rule() {
-        let required = field("f", true, text(None, None, None, None));
+        let required = field("f", true, text(None, None, None));
         for content in [json!({}), json!({"f": ""})] {
             assert_eq!(
                 validate(std::slice::from_ref(&required), &content).unwrap_err()["f"],
@@ -374,12 +341,12 @@ mod tests {
         }
         let cases: Vec<(FieldKind, Value, &str)> = vec![
             (
-                text(None, Some(3), None, None),
+                text(None, Some(3), None),
                 json!("ab"),
                 "Use at least 3 characters.",
             ),
             (
-                text(None, None, Some(2), None),
+                text(None, None, Some(2)),
                 json!("abc"),
                 "Use at most 2 characters.",
             ),
@@ -389,29 +356,24 @@ mod tests {
             (number(false, None, Some(2.5)), json!(3), "Use 2.5 or less."),
             (FieldKind::Boolean, json!("yes"), "Use yes or no."),
             (
-                text(Some("email"), None, None, None),
+                text(Some("email"), None, None),
                 json!("a@b"),
                 "Use an email address.",
             ),
             (
-                text(Some("uri"), None, None, None),
+                text(Some("uri"), None, None),
                 json!("x.y"),
                 "Use a full web address.",
             ),
             (
-                text(Some("date"), None, None, None),
+                text(Some("date"), None, None),
                 json!("20-10-2026"),
                 "Use a date.",
             ),
             (
-                text(Some("date-time"), None, None, None),
+                text(Some("date-time"), None, None),
                 json!("2026-10-20T09:30"),
                 "Use a date and time.",
-            ),
-            (
-                text(None, None, None, Some("^[a-z]+$")),
-                json!("ab1"),
-                "Use the format the agent asked for.",
             ),
             (
                 FieldKind::Select { options: choices() },
@@ -429,7 +391,7 @@ mod tests {
 
     #[test]
     fn counts_characters_not_bytes() {
-        assert!(one(text(None, Some(2), Some(2), None), json!("éé")).is_ok());
+        assert!(one(text(None, Some(2), Some(2)), json!("éé")).is_ok());
     }
 
     #[test]
@@ -445,7 +407,7 @@ mod tests {
             ),
         ];
         for (format, good, bad) in formats {
-            let kind = || text(Some(format), None, None, None);
+            let kind = || text(Some(format), None, None);
             for value in good {
                 assert!(one(kind(), json!(value)).is_ok(), "{format} {value}");
             }
@@ -457,19 +419,24 @@ mod tests {
 
     #[test]
     fn treats_unknown_formats_as_annotations() {
-        assert!(one(text(Some("phone"), None, None, None), json!("anything")).is_ok());
+        assert!(one(text(Some("phone"), None, None), json!("anything")).is_ok());
     }
 
     #[test]
-    fn checks_pattern_with_bounded_time() {
-        let pattern = |p: &str, v: &str| one(text(None, None, None, Some(p)), json!(v));
-        assert!(pattern("^[a-z]+$", "abc").is_ok());
-        assert!(pattern("^[a-z]+$", "ab1").is_err());
-        let start = Instant::now();
-        let _ = pattern("(a+)+$", &("a".repeat(50_000) + "!"));
-        assert!(start.elapsed() < Duration::from_secs(1));
-        assert!(pattern("^(?=a)a$", "zzz").is_ok());
-        assert!(pattern(&"a".repeat(2_000), "zzz").is_ok());
+    fn ignores_a_pattern_in_a_string_schema() {
+        // v2 forms no longer carry `pattern`; a v1 extension that still sends one is not evaluated.
+        let fields = match crate::acp::elicitation::parse_request(&json!({
+            "mode": "form", "message": "m", "requestedSchema": {"properties": {
+                "code": {"type": "string", "pattern": "^[a-z]+$", "minLength": 2}
+            }}
+        }))
+        .unwrap()
+        {
+            crate::acp::elicitation::Elicitation::Form { fields, .. } => fields,
+            other => panic!("not a form: {other:?}"),
+        };
+        let content = validate(&fields, &json!({"code": "AB"})).unwrap();
+        assert_eq!(content, json!({"code": "AB"}));
     }
 
     #[test]
@@ -491,7 +458,7 @@ mod tests {
         let errors = validate(&required, &json!({ "tags": [] })).unwrap_err();
         assert_eq!(errors["tags"], "This field is required.");
 
-        let note = [field("note", false, text(None, None, None, None))];
+        let note = [field("note", false, text(None, None, None))];
         let errors = validate(&note, &json!({ "note": [] })).unwrap_err();
         assert_eq!(errors["note"], "Use the format the agent asked for.");
 
@@ -506,13 +473,13 @@ mod tests {
     fn never_echoes_the_value() {
         let secret = "s3cr3t-value";
         let kinds = [
-            text(None, Some(99), None, None),
-            text(None, None, Some(2), None),
-            text(Some("email"), None, None, None),
-            text(Some("uri"), None, None, None),
-            text(Some("date"), None, None, None),
-            text(Some("date-time"), None, None, None),
-            text(None, None, None, Some("^[0-9]+$")),
+            text(None, Some(99), None),
+            text(None, None, Some(2)),
+            text(Some("email"), None, None),
+            text(Some("uri"), None, None),
+            text(Some("date"), None, None),
+            text(Some("date-time"), None, None),
+            text(None, None, None),
             number(false, None, None),
             FieldKind::Boolean,
             FieldKind::Select { options: choices() },

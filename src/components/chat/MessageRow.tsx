@@ -32,6 +32,7 @@ import { cardIdOf } from "../../lib/artifacts";
 import { ContinuedFromLine, type ContinuedFromView } from "./ContinuedFromLine";
 import { CompactedLine } from "./CompactedLine";
 import { AgentNoteLine } from "./AgentNoteLine";
+import { TerminalBlock } from "./TerminalBlock";
 import type { SwitchTarget } from "../../lib/agent-switch";
 import { NextStepBox, type NextStepView } from "./NextStepBox";
 
@@ -184,6 +185,54 @@ export const MessageRow = memo(function MessageRow({
         className="focus-ring flex w-full max-w-chat mx-auto"
       >
         <AgentNoteLine text={message.note.text} tone={message.note.tone} />
+      </div>
+    );
+  }
+
+  // An agent-owned display terminal is not a reply; it has no input.
+  if (message.terminal) {
+    return (
+      <div
+        id={`message-${message.id}`}
+        tabIndex={-1}
+        data-testid={`chat-message-${message.id}`}
+        className="focus-ring flex w-full max-w-chat mx-auto"
+      >
+        <TerminalBlock state={message.terminal} />
+      </div>
+    );
+  }
+
+  // A message between sessions is not a user message or an agent reply.
+  if (message.sessionMessage) {
+    const meta = message.sessionMessage;
+    const label =
+      meta.senderSessionId && meta.recipientSessionId
+        ? "Message between sessions"
+        : meta.senderSessionId
+          ? "Message from another session"
+          : meta.recipientSessionId
+            ? "Message to another session"
+            : "Message between sessions";
+    return (
+      <div
+        id={`message-${message.id}`}
+        tabIndex={-1}
+        data-testid={`chat-message-${message.id}`}
+        className="focus-ring flex w-full max-w-chat mx-auto"
+      >
+        <div
+          role="note"
+          aria-label={label}
+          className="my-2 w-full rounded-md border border-border bg-surface-2 px-3 py-2"
+        >
+          <p className="text-caption text-fg-subtle">{label}</p>
+          {message.content && (
+            <div className="text-ui-sm text-fg-secondary">
+              <MarkdownRenderer content={message.content} />
+            </div>
+          )}
+        </div>
       </div>
     );
   }

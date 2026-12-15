@@ -191,3 +191,114 @@ describe("ACP v2 engine flows", () => {
     expect(engine.reportError).toHaveBeenCalledWith("The agent's history replay was cut off before it finished.");
   });
 });
+
+describe("ACP v2 engine extras", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    listeners.clear();
+  });
+
+  it("attributes child updates to the child runtime and discards them on resume", async () => {
+    stubStart();
+    const engine = renderEngine();
+    await engine.start("hidden prompt");
+
+    await engine.emitUpdate(
+      {
+        sessionUpdate: "subagent_update",
+        sessionId: "child-acp-1",
+        title: "Investigator",
+        capabilities: { cancel: {} },
+        state: { state: "running" },
+      },
+      "v2",
+    );
+    await engine.emit({
+      sessionId: SESSION.id,
+      kind: "update",
+      protocol: "v2",
+      childSessionId: "child-acp-1",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        messageId: "cm-1",
+        content: { type: "text", text: "child says hi" },
+      },
+    });
+    expect(engine.result.current.v2Runtime[SESSION.id].children["child-acp-1"]).toMatchObject({
+      title: "Investigator",
+      cancel: true,
+      state: { state: "running" },
+      lastText: "child says hi",
+    });
+    // The parent transcript never receives a child's own messages.
+    expect(engine.messages().some((m) => m.content.includes("child says hi"))).toBe(false);
+
+    await engine.emitUpdate(
+      {
+        sessionUpdate: "session_message",
+        messageId: "sm-1",
+        senderSessionId: "parent",
+        recipientSessionId: "child-acp-1",
+        content: [{ type: "text", text: "Please check" }],
+      },
+      "v2",
+    );
+    expect(engine.messages().some((m) => m.sessionMessage?.messageId === "sm-1" && m.content === "Please check")).toBe(true);
+
+    await act(async () => {
+      await engine.result.current.resume({ ...SESSION, acpSessionId: "acp-v2" }, "acp-v2");
+    });
+    expect(engine.result.current.v2Runtime[SESSION.id]).toBeUndefined();
+  });
+
+  it("reads state_update.background, maps paused tools and cancels advertised work", async () => {
+    const spy = stubStart();
+    const engine = renderEngine();
+    await engine.start("hidden prompt");
+
+    await engine.emitUpdate(
+      {
+        sessionUpdate: "state_update",
+        state: "idle",
+        stopReason: "end_turn",
+        background: [
+          { type: "tool_call", toolCallId: "bg-1" },
+          { type: "terminal", terminalId: "term-1" },
+          { type: "_future" },
+        ],
+      },
+      "v2",
+    );
+    expect(engine.result.current.v2Runtime[SESSION.id].background.items).toHaveLength(3);
+    expect(engine.result.current.hasBackgroundWork(SESSION.id)).toBe(true);
+
+    await engine.emitUpdate(
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "bg-1",
+        title: "Scheduled check",
+        kind: "other",
+        status: "paused",
+        capabilities: { cancel: {} },
+      },
+      "v2",
+    );
+    const tool = engine.messages().flatMap((m) => m.tools ?? []).find((t) => t.id === "bg-1");
+    expect(tool).toMatchObject({ status: "paused", canCancel: true });
+
+    await act(async () => {
+      await engine.result.current.cancelWork(SESSION.id, "tool_call", "bg-1");
+    });
+    expect(spy).toHaveBeenCalledWith(
+      "acp_cancel_work",
+      { sessionId: SESSION.id, kind: "tool_call", itemId: "bg-1", childSessionId: null },
+      undefined,
+    );
+
+    await engine.emitUpdate(
+      { sessionUpdate: "tool_call_update", toolCallId: "bg-1", status: "cancelled", capabilities: null },
+      "v2",
+    );
+    expect(engine.messages().flatMap((m) => m.tools ?? []).find((t) => t.id === "bg-1")?.canCancel).toBeUndefined();
+  });
+});

@@ -60,7 +60,7 @@ export function useNextStep(args: NextStepArgs): NextStepView | null {
   // A compaction divider or a note may stand after the turn's reply: the box belongs under the reply.
   let last: ChatMessage | undefined;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i].compaction || messages[i].note) continue;
+    if (messages[i].compaction || messages[i].note || messages[i].terminal || messages[i].sessionMessage) continue;
     last = messages[i];
     break;
   }

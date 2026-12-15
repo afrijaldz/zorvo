@@ -344,6 +344,9 @@ describe("ACP v2 tool calls", () => {
   it("maps cancelled and paused statuses", () => {
     const c = ctx();
     let messages = applyAcpV2Update([], toolUpdate("t", { title: "Work", status: "paused" }), c);
+    expect(messages[0].tools?.[0].status).toBe("paused");
+
+    messages = applyAcpV2Update(messages, toolUpdate("t", { status: "in_progress" }), c);
     expect(messages[0].tools?.[0].status).toBe("running");
 
     messages = applyAcpV2Update(messages, toolUpdate("t", { status: "cancelled" }), c);
@@ -351,6 +354,33 @@ describe("ACP v2 tool calls", () => {
 
     messages = applyAcpV2Update(messages, toolUpdate("t", { status: "failed" }), c);
     expect(messages[0].tools?.[0].status).toBe("failed");
+  });
+
+  it("tracks capabilities.cancel with replace/null/omitted semantics and clears it on a final status", () => {
+    const c = ctx();
+    let messages = applyAcpV2Update(
+      [],
+      toolUpdate("t", { title: "Dev server", status: "in_progress", capabilities: { cancel: {} } }),
+      c,
+    );
+    expect(messages[0].tools?.[0].canCancel).toBe(true);
+
+    // Omitted capabilities leaves the capability unchanged.
+    messages = applyAcpV2Update(messages, toolUpdate("t", { title: "Dev server 2" }), c);
+    expect(messages[0].tools?.[0].canCancel).toBe(true);
+
+    // A concrete object replaces the whole capability.
+    messages = applyAcpV2Update(messages, toolUpdate("t", { capabilities: {} }), c);
+    expect(messages[0].tools?.[0].canCancel).toBeUndefined();
+
+    messages = applyAcpV2Update(messages, toolUpdate("t", { capabilities: { cancel: {} } }), c);
+    expect(messages[0].tools?.[0].canCancel).toBe(true);
+    messages = applyAcpV2Update(messages, toolUpdate("t", { capabilities: null }), c);
+    expect(messages[0].tools?.[0].canCancel).toBeUndefined();
+
+    messages = applyAcpV2Update(messages, toolUpdate("t", { capabilities: { cancel: {} } }), c);
+    messages = applyAcpV2Update(messages, toolUpdate("t", { status: "completed", capabilities: { cancel: {} } }), c);
+    expect(messages[0].tools?.[0].canCancel).toBeUndefined();
   });
 
   it("creates an unseen tool from a content chunk and composes chunks with update replacement", () => {
@@ -471,5 +501,174 @@ describe("patchMeta", () => {
     expect(patchMeta({ a: 1 }, undefined)).toEqual({ a: 1 });
     expect(patchMeta({ a: 1 }, { a: null })).toBeUndefined();
     expect(patchMeta({ a: { x: 1 } }, { a: { y: 2 } })).toEqual({ a: { y: 2 } });
+  });
+});
+
+describe("ACP v2 notices and compaction", () => {
+  it("folds notices into one quiet or warning note row without a capability", () => {
+    const c = ctx();
+    const base: ChatMessage[] = [{ id: "u", role: "user", content: "go", timestamp: 1 }];
+    const warning = {
+      sessionUpdate: "notice",
+      severity: "warning",
+      title: "MCP server unavailable",
+      description: "Continuing without it.",
+    };
+    const once = applyAcpV2Update(base, warning, c);
+    expect(once).toHaveLength(2);
+    expect(once[1].note).toEqual({
+      key: "notice:warning:MCP server unavailable:Continuing without it.",
+      text: "MCP server unavailable: Continuing without it.",
+      tone: "warning",
+    });
+    expect(applyAcpV2Update(once, warning, c)).toBe(once);
+
+    const info = applyAcpV2Update([], { sessionUpdate: "notice", severity: "info", title: "Heads up" }, c);
+    expect(info[0].note).toMatchObject({ text: "Heads up" });
+    expect(info[0].note?.tone).toBeUndefined();
+
+    const unknown = applyAcpV2Update([], { sessionUpdate: "notice", severity: "_custom", title: "From the future" }, c);
+    expect(unknown[0].note?.tone).toBeUndefined();
+
+    for (const malformed of [
+      { sessionUpdate: "notice", severity: "info" },
+      { sessionUpdate: "notice", severity: "info", title: "" },
+      { sessionUpdate: "notice", severity: 1, title: "Bad severity" },
+    ]) {
+      expect(applyAcpV2Update([], malformed, c)).toEqual([]);
+    }
+  });
+
+  it("folds compaction_update and summary chunks with patch semantics and no capability", () => {
+    const c = ctx();
+    let messages = applyAcpV2Update(
+      [],
+      { sessionUpdate: "compaction_update", compactionId: "cmp-1", status: "in_progress" },
+      c,
+    );
+    messages = applyAcpV2Update(
+      messages,
+      { sessionUpdate: "compaction_summary_chunk", compactionId: "cmp-1", content: textBlock("## Obj") },
+      c,
+    );
+    messages = applyAcpV2Update(
+      messages,
+      { sessionUpdate: "compaction_summary_chunk", compactionId: "cmp-1", content: textBlock("ective") },
+      c,
+    );
+    expect(messages[0].compaction).toEqual({
+      messageId: "cmp-1",
+      status: "in_progress",
+      summary: "## Objective",
+    });
+
+    // A later update may carry only the patch field; omission leaves status unchanged.
+    messages = applyAcpV2Update(
+      messages,
+      { sessionUpdate: "compaction_update", compactionId: "cmp-1", summary: [textBlock("final")] },
+      c,
+    );
+    expect(messages[0].compaction).toEqual({
+      messageId: "cmp-1",
+      status: "in_progress",
+      summary: "final",
+    });
+
+    messages = applyAcpV2Update(
+      messages,
+      { sessionUpdate: "compaction_update", compactionId: "cmp-1", status: "completed" },
+      c,
+    );
+    expect(messages[0].compaction?.status).toBe("completed");
+
+    // null clears patch fields; null status resets to in_progress.
+    messages = applyAcpV2Update(
+      messages,
+      { sessionUpdate: "compaction_update", compactionId: "cmp-1", status: null, summary: null, error: null },
+      c,
+    );
+    expect(messages[0].compaction).toEqual({ messageId: "cmp-1", status: "in_progress" });
+
+    // A summary-only update for a new compaction opens an in_progress row with it.
+    const fresh = applyAcpV2Update(
+      [],
+      { sessionUpdate: "compaction_update", compactionId: "cmp-2", summary: [textBlock("kept")] },
+      c,
+    );
+    expect(fresh[0].compaction).toEqual({ messageId: "cmp-2", status: "in_progress", summary: "kept" });
+  });
+});
+
+describe("ACP v2 session-directed messages", () => {
+  const message = (fields: Record<string, unknown> = {}) => ({
+    sessionUpdate: "session_message",
+    messageId: "sm-1",
+    senderSessionId: "parent",
+    recipientSessionId: "child",
+    senderMessageId: "sm-out",
+    content: [textBlock("Please check ")],
+    ...fields,
+  });
+
+  it("folds session_message and chunks keyed by type and id, patching participants and content", () => {
+    const c = ctx();
+    let messages = applyAcpV2Update([], message(), c);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({
+      role: "agent",
+      content: "Please check ",
+      isComplete: true,
+      sessionMessage: {
+        messageId: "sm-1",
+        senderSessionId: "parent",
+        recipientSessionId: "child",
+        senderMessageId: "sm-out",
+      },
+    });
+    messages = applyAcpV2Update(
+      messages,
+      { sessionUpdate: "session_message_chunk", messageId: "sm-1", content: textBlock("the tests") },
+      c,
+    );
+    expect(messages).toHaveLength(1);
+    expect(messages[0].content).toBe("Please check the tests");
+
+    // Omitted participant fields stay; null clears; content replaces or clears.
+    messages = applyAcpV2Update(
+      messages,
+      message({ senderSessionId: null, content: [textBlock("replaced")] }),
+      c,
+    );
+    expect(messages[0].content).toBe("replaced");
+    expect(messages[0].sessionMessage?.senderSessionId).toBeUndefined();
+    expect(messages[0].sessionMessage?.recipientSessionId).toBe("child");
+
+    messages = applyAcpV2Update(messages, message({ content: [] }), c);
+    expect(messages[0].content).toBe("");
+    messages = applyAcpV2Update(messages, message({ content: null }), c);
+    expect(messages[0].content).toBe("");
+  });
+
+  it("does not treat session-directed messages as user messages or as a reply", () => {
+    const c = ctx();
+    const user: ChatMessage = { id: "u", role: "user", content: "go", timestamp: 1 };
+    let messages = applyAcpV2Update([user], message(), c);
+    expect(messages.map((m) => m.role)).toEqual(["user", "agent"]);
+    expect(messages[1]).not.toHaveProperty("parts");
+    messages = applyAcpV2Update(messages, { ...message({ messageId: "sm-2" }), senderSessionId: "child", recipientSessionId: "parent" }, c);
+    expect(messages).toHaveLength(3);
+    expect(messages[2].sessionMessage).toMatchObject({ senderSessionId: "child", recipientSessionId: "parent" });
+  });
+
+  it("ignores malformed session-directed messages", () => {
+    const c = ctx();
+    const base = applyAcpV2Update([], message(), c);
+    for (const malformed of [
+      { sessionUpdate: "session_message" },
+      { sessionUpdate: "session_message", messageId: "" },
+      { sessionUpdate: "session_message_chunk", messageId: "sm-1", content: { type: "image" } },
+    ]) {
+      expect(applyAcpV2Update(base, malformed, c)).toEqual(base);
+    }
   });
 });

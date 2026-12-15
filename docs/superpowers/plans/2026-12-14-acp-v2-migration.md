@@ -137,12 +137,12 @@ Exit: reopen, import, delete, title and fork work on both versions.
 
 ## Phase 5: v2 extras
 
-- [ ] **Task 5.1: subagents.** Handle `subagent_update` and `session_message` without a capability; attribute child `sessionId` updates; discard child state on parent resume.
-- [ ] **Task 5.2: background work.** Read `state_update.background`; render `paused` tool calls; offer cancel only while `capabilities.cancel`.
-- [ ] **Task 5.3: diffs.** Render `patch.text` (`git_patch`) and build file rows from `changes`; handle patch-less diffs.
-- [ ] **Task 5.4: terminal display.** Agent-owned `terminal_update`/`terminal_output_chunk`; no input. Optional if no agent sends it.
-- [ ] **Task 5.5: elicitation.** Stop evaluating `pattern`; unknown actions cancel; session-scoped elicitation reports `requires_action`.
-- [ ] **Task 5.6: notices and compaction.** v2 sends them without a capability; Zorvo already folds `notice`, `compaction_update` and `compaction_summary_chunk`, so add a regression test rather than new UI.
+- [x] **Task 5.1: subagents.** Handle `subagent_update` and `session_message` without a capability; attribute child `sessionId` updates; discard child state on parent resume.
+- [x] **Task 5.2: background work.** Read `state_update.background`; render `paused` tool calls; offer cancel only while `capabilities.cancel`.
+- [x] **Task 5.3: diffs.** Render `patch.text` (`git_patch`) and build file rows from `changes`; handle patch-less diffs.
+- [x] **Task 5.4: terminal display.** Agent-owned `terminal_update`/`terminal_output_chunk`; no input. Optional if no agent sends it.
+- [x] **Task 5.5: elicitation.** Stop evaluating `pattern`; unknown actions cancel; session-scoped elicitation reports `requires_action`.
+- [x] **Task 5.6: notices and compaction.** v2 sends them without a capability; Zorvo already folds `notice`, `compaction_update` and `compaction_summary_chunk`, so add a regression test rather than new UI.
 
 Exit: v2 features that the current UI can express work; everything else is ignored safely.
 

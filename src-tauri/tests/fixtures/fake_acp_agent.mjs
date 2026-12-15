@@ -99,6 +99,8 @@ const sessionMcpServers = new Map();
 // The folder each session was opened in, by session id.
 const sessionFolders = new Map();
 let pendingPermission = null;
+// The v2 subagent permission request waiting on its reply.
+let pendingSubagentV2 = null;
 // The user-question prompt waiting on its reply.
 let pendingQuestion = null;
 let pendingSlow = null;
@@ -215,8 +217,8 @@ const elicitations = {
 
 // Sends each request as elicitation/create with ids "elic-1", "elic-2", ...
 // `doneOnAccept` is the elicitationId to complete as soon as an accept arrives.
-function elicit(promptId, sessionId, requests, doneOnAccept = null) {
-  pendingElicit = { promptId, sessionId, doneOnAccept, waiting: new Set(requests.map((_, i) => `elic-${i + 1}`)) };
+function elicit(promptId, sessionId, requests, doneOnAccept = null, isV2 = false) {
+  pendingElicit = { promptId, sessionId, doneOnAccept, isV2, waiting: new Set(requests.map((_, i) => `elic-${i + 1}`)) };
   requests.forEach((params, i) => send({ id: `elic-${i + 1}`, method: "elicitation/create", params }));
 }
 
@@ -251,6 +253,114 @@ function handlePrompt(id, params) {
     reply(id, { messageId });
     update(params.sessionId, { sessionUpdate: "user_message", messageId, content: params.prompt });
     update(params.sessionId, { sessionUpdate: "state_update", state: "running" });
+    if (elicitations[text]) {
+      // A session-scoped elicitation follows the foreground-state contract.
+      update(params.sessionId, { sessionUpdate: "state_update", state: "requires_action" });
+      elicit(id, params.sessionId, elicitations[text](params.sessionId), null, true);
+      return;
+    }
+    if (text === "subagent") {
+      const parent = params.sessionId;
+      const child = "sess-child-1";
+      update(parent, {
+        sessionUpdate: "subagent_update",
+        sessionId: child,
+        title: "Investigator",
+        description: "Checks the tests",
+        capabilities: { cancel: {} },
+        state: { state: "running" },
+      });
+      update(child, {
+        sessionUpdate: "session_message",
+        messageId: "sm-in-1",
+        senderSessionId: parent,
+        recipientSessionId: child,
+        content: [{ type: "text", text: "Please check the tests" }],
+      });
+      update(parent, {
+        sessionUpdate: "session_message",
+        messageId: "sm-out-1",
+        senderSessionId: parent,
+        recipientSessionId: child,
+        recipientMessageId: "sm-in-1",
+        content: [{ type: "text", text: "Please check the tests" }],
+      });
+      update(child, {
+        sessionUpdate: "agent_message_chunk",
+        messageId: "child-msg-1",
+        content: { type: "text", text: "child says hi" },
+      });
+      update(child, {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "child-call-1",
+        title: "Read notes",
+        kind: "read",
+        status: "completed",
+      });
+      pendingSubagentV2 = { parent, child };
+      send({
+        id: "child-perm",
+        method: "session/request_permission",
+        params: {
+          sessionId: child,
+          title: "Run child tool?",
+          description: "Allow the child to read the notes?",
+          subject: { type: "tool_call", toolCall: { toolCallId: "child-call-1", title: "Run child tool?", kind: "read", status: "pending" } },
+          options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+        },
+      });
+      return;
+    }
+    if (text === "subagent-hold" || text === "subagent-no-cancel") {
+      const child = `sess-child-${text === "subagent-hold" ? "hold" : "nocancel"}`;
+      update(params.sessionId, {
+        sessionUpdate: "subagent_update",
+        sessionId: child,
+        title: "Holder",
+        ...(text === "subagent-hold" ? { capabilities: { cancel: {} } } : {}),
+        state: { state: "running" },
+      });
+      update(params.sessionId, { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
+      return;
+    }
+    if (text === "background" || text === "background-no-cancel") {
+      const noCancel = text === "background-no-cancel";
+      update(params.sessionId, {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "bg-tool-1",
+        title: "Run dev server",
+        kind: "execute",
+        status: "in_progress",
+        rawInput: { command: "pnpm dev" },
+        ...(noCancel ? {} : { capabilities: { cancel: {} } }),
+      });
+      update(params.sessionId, {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "bg-paused",
+        title: "Scheduled check",
+        kind: "other",
+        status: "paused",
+      });
+      update(params.sessionId, {
+        sessionUpdate: "terminal_update",
+        terminalId: "term-bg-1",
+        command: "pnpm dev",
+        output: { data: Buffer.from("ready\n", "utf8").toString("base64") },
+        ...(noCancel ? {} : { capabilities: { cancel: {} } }),
+      });
+      update(params.sessionId, {
+        sessionUpdate: "state_update",
+        state: "idle",
+        stopReason: "end_turn",
+        background: [
+          { type: "tool_call", toolCallId: "bg-tool-1" },
+          { type: "tool_call", toolCallId: "bg-paused" },
+          { type: "terminal", terminalId: "term-bg-1" },
+          { type: "_custom" },
+        ],
+      });
+      return;
+    }
     if (text === "cancel-permission") {
       pendingPermission = { promptId: id, sessionId: params.sessionId, isV2: true };
       send({
@@ -849,6 +959,16 @@ const handlers = {
     reply(id, { sessionId });
     askAfterOpen(sessionId);
   },
+  "tool_call/cancel": (id, params) => {
+    reply(id, {});
+    update(params.sessionId, { sessionUpdate: "tool_call_update", toolCallId: params.toolCallId, status: "cancelled", capabilities: null });
+    update(params.sessionId, { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn", background: [{ type: "terminal", terminalId: "term-bg-1" }] });
+  },
+  "terminal/cancel": (id, params) => {
+    reply(id, {});
+    update(params.sessionId, { sessionUpdate: "terminal_update", terminalId: params.terminalId, exitStatus: { signal: "SIGTERM" }, capabilities: null });
+    update(params.sessionId, { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn", background: [] });
+  },
   "session/prompt": handlePrompt,
   // FAKE_ACP_CONTEXT_USAGE: answers Qwen Code's context breakdown with the answer recorded from it.
   "qwen/status/session/context_usage": (id, params) => {
@@ -979,10 +1099,23 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       send({ method: "elicitation/complete", params: { elicitationId: pendingElicit.doneOnAccept } });
     }
     if (process.env.FAKE_ACP_ELICIT_LOG) appendFileSync(process.env.FAKE_ACP_ELICIT_LOG, `${JSON.stringify(message)}\n`);
-    say(pendingElicit.sessionId, `elicited:${JSON.stringify(message.result ?? message.error)}`);
+    if (pendingElicit.isV2) {
+      update(pendingElicit.sessionId, {
+        sessionUpdate: "agent_message_chunk",
+        messageId: `msg-${nextMessage++}`,
+        content: { type: "text", text: `elicited:${JSON.stringify(message.result ?? message.error)}` },
+      });
+    } else {
+      say(pendingElicit.sessionId, `elicited:${JSON.stringify(message.result ?? message.error)}`);
+    }
     pendingElicit.waiting.delete(message.id);
     if (pendingElicit.waiting.size === 0) {
-      reply(pendingElicit.promptId, { stopReason: "end_turn" });
+      if (pendingElicit.isV2) {
+        update(pendingElicit.sessionId, { sessionUpdate: "state_update", state: "running" });
+        update(pendingElicit.sessionId, { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
+      } else {
+        reply(pendingElicit.promptId, { stopReason: "end_turn" });
+      }
       pendingElicit = null;
     }
     return;
@@ -1018,6 +1151,22 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       reply(pendingPermission.promptId, { stopReason: "end_turn" });
     }
     pendingPermission = null;
+    return;
+  }
+  if (message.id === "child-perm" && pendingSubagentV2) {
+    const outcome = message.result?.outcome?.outcome ?? `error ${message.error?.code}`;
+    update(pendingSubagentV2.child, {
+      sessionUpdate: "agent_message_chunk",
+      messageId: "child-msg-2",
+      content: { type: "text", text: `child:${outcome}` },
+    });
+    update(pendingSubagentV2.parent, {
+      sessionUpdate: "subagent_update",
+      sessionId: pendingSubagentV2.child,
+      state: { state: "idle", stopReason: "end_turn" },
+    });
+    update(pendingSubagentV2.parent, { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
+    pendingSubagentV2 = null;
     return;
   }
   if (message.id === "perm-1" && pendingPermission) {

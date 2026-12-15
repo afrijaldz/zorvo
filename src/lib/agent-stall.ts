@@ -167,8 +167,8 @@ export function stallNoticeText(agentName: string, state: StallState): string | 
 
 function lastAgentMessage(messages: readonly ChatMessage[]): ChatMessage | undefined {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
-    // A compaction divider or a note stands in the chat but is not a reply: the turn's own reply is before it.
-    if (messages[i].compaction || messages[i].note) continue;
+    // A compaction divider, note, terminal or inter-session message stands in the chat but is not a reply.
+    if (messages[i].compaction || messages[i].note || messages[i].terminal || messages[i].sessionMessage) continue;
     if (messages[i].role === 'agent') return messages[i];
   }
   return undefined;

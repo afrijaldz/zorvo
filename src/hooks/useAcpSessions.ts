@@ -94,7 +94,7 @@ export interface TurnResult {
 }
 
 export interface AcpHandlers {
-  onUpdate: (sessionId: string, update: unknown, protocol?: 'v1' | 'v2') => void;
+  onUpdate: (sessionId: string, update: unknown, protocol?: 'v1' | 'v2', childSessionId?: string) => void;
   /** The agent acknowledged insertion of a v2 prompt with its message id. */
   onPromptAccepted?: (sessionId: string, messageId: string) => void;
   /** The agent cancelled one of its pending permission requests. */
@@ -301,38 +301,46 @@ export function useAcpSessions(handlers: AcpHandlers) {
         case 'update': {
           const update = payload.update;
           const eventProtocol = payload.protocol === 'v2' ? 'v2' : payload.protocol === 'v1' ? 'v1' : undefined;
+          const childSessionId = isString(payload.childSessionId) && payload.childSessionId ? payload.childSessionId : undefined;
           if (eventProtocol) protocolRef.current.set(sessionId, eventProtocol);
           const protocol = eventProtocol ?? protocolRef.current.get(sessionId) ?? 'v1';
-          if (isObject(update) && update.sessionUpdate === 'current_mode_update' && isString(update.currentModeId)) {
-            const modeId = update.currentModeId;
-            patch(sessionId, (c) => (c.modes ? { ...c, modes: { ...c.modes, currentModeId: modeId } } : c));
-          }
-          if (isObject(update) && update.sessionUpdate === 'available_commands_update') {
-            const commands = toCommands(update.availableCommands);
-            if (knownRef.current.has(sessionId)) patch(sessionId, (c) => ({ ...c, commands }));
-            else earlyCommandsRef.current.set(sessionId, commands);
-          }
-          if (isObject(update) && update.sessionUpdate === 'usage_update') {
-            if (protocol === 'v2') {
-              patch(sessionId, (c) => withUsagePatch(c, update));
-            } else {
-              const { used, size, cost } = update;
-              const amount = isObject(cost) && typeof cost.amount === 'number' ? cost.amount : undefined;
-              const currency = isObject(cost) && isString(cost.currency) ? cost.currency : undefined;
-              if (typeof used === 'number' && typeof size === 'number') {
-                const usage = { used, size, ...(amount !== undefined && currency ? { cost: { amount, currency } } : {}) };
-                patch(sessionId, (c) => ({ ...c, usage }));
+          // Child session updates belong to their own transcript state, never the parent session's info.
+          if (!childSessionId) {
+            if (isObject(update) && update.sessionUpdate === 'current_mode_update' && isString(update.currentModeId)) {
+              const modeId = update.currentModeId;
+              patch(sessionId, (c) => (c.modes ? { ...c, modes: { ...c.modes, currentModeId: modeId } } : c));
+            }
+            if (isObject(update) && update.sessionUpdate === 'available_commands_update') {
+              const commands = toCommands(update.availableCommands);
+              if (knownRef.current.has(sessionId)) patch(sessionId, (c) => ({ ...c, commands }));
+              else earlyCommandsRef.current.set(sessionId, commands);
+            }
+            if (isObject(update) && update.sessionUpdate === 'usage_update') {
+              if (protocol === 'v2') {
+                patch(sessionId, (c) => withUsagePatch(c, update));
+              } else {
+                const { used, size, cost } = update;
+                const amount = isObject(cost) && typeof cost.amount === 'number' ? cost.amount : undefined;
+                const currency = isObject(cost) && isString(cost.currency) ? cost.currency : undefined;
+                if (typeof used === 'number' && typeof size === 'number') {
+                  const usage = { used, size, ...(amount !== undefined && currency ? { cost: { amount, currency } } : {}) };
+                  patch(sessionId, (c) => ({ ...c, usage }));
+                }
               }
             }
+            if (isObject(update) && update.sessionUpdate === 'session_info_update' && protocol === 'v2' && hasMeta(update)) {
+              patch(sessionId, (c) => withMetaField(c, 'meta', patchMeta(c.meta, update._meta)));
+            }
+            if (isObject(update) && update.sessionUpdate === 'config_option_update') {
+              const options = toConfigOptions(update.configOptions);
+              patch(sessionId, (c) => ({ ...c, configOptions: options }));
+            }
           }
-          if (isObject(update) && update.sessionUpdate === 'session_info_update' && protocol === 'v2' && hasMeta(update)) {
-            patch(sessionId, (c) => withMetaField(c, 'meta', patchMeta(c.meta, update._meta)));
-          }
-          if (isObject(update) && update.sessionUpdate === 'config_option_update') {
-            const options = toConfigOptions(update.configOptions);
-            patch(sessionId, (c) => ({ ...c, configOptions: options }));
-          }
-          if (protocol === 'v2') h.onUpdate(sessionId, update, 'v2');
+          if (childSessionId) {
+            if (protocol === 'v2') h.onUpdate(sessionId, update, 'v2', childSessionId);
+            else if (eventProtocol) h.onUpdate(sessionId, update, eventProtocol, childSessionId);
+            else h.onUpdate(sessionId, update, undefined, childSessionId);
+          } else if (protocol === 'v2') h.onUpdate(sessionId, update, 'v2');
           else if (eventProtocol) h.onUpdate(sessionId, update, eventProtocol);
           else h.onUpdate(sessionId, update);
           break;
@@ -568,6 +576,13 @@ export function useAcpSessions(handlers: AcpHandlers) {
   /** Ends the agent process the session runs on; each session on it then gets `exit`. */
   const endAgent = useCallback((sessionId: string) => invoke<void>('acp_end_agent', { sessionId }), []);
 
+  /** Cancels one ACP v2 background item (or child session) that advertises cancel. */
+  const cancelWork = useCallback(
+    (sessionId: string, kind: string, itemId: string, childSessionId?: string) =>
+      invoke<void>('acp_cancel_work', { sessionId, kind, itemId, childSessionId: childSessionId ?? null }),
+    [],
+  );
+
   const stop = useCallback((sessionId: string) => {
     knownRef.current.delete(sessionId);
     earlyCommandsRef.current.delete(sessionId);
@@ -601,6 +616,7 @@ export function useAcpSessions(handlers: AcpHandlers) {
     setConfigOption,
     stop,
     endAgent,
+    cancelWork,
     isBusy,
     busySinceOf,
     canFork,

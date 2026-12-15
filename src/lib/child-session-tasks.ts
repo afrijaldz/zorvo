@@ -144,19 +144,19 @@ export function applyChildSessionUpdate(
 /** Merges polled background agent tasks (Qwen) and live pushed child sessions (OpenCode) into one view. */
 export function mergeAgentTasks(
   polled: AgentTasks | null | undefined,
-  live: ChildSessionTaskState | undefined,
+  live: ChildSessionTaskState | AgentTasks | null | undefined,
 ): AgentTasks | null {
   const hasPolled = Boolean(polled && (polled.tasks.length > 0 || polled.more > 0));
   const hasLive = Boolean(live && live.tasks.length > 0);
   if (!hasPolled && !hasLive) return null;
   if (!hasLive) return polled ?? null;
   if (!hasPolled) {
-    return { asOf: live!.asOf, tasks: live!.tasks, more: 0 };
+    return { asOf: live!.asOf ?? 0, tasks: live!.tasks, more: 0 };
   }
   const byId = new Map<string, AgentTask>();
   for (const task of polled!.tasks) byId.set(task.id, task);
   for (const task of live!.tasks) byId.set(task.id, task);
-  const asOf = Math.max(polled!.asOf ?? 0, live!.asOf);
+  const asOf = Math.max(polled!.asOf ?? 0, live!.asOf ?? 0);
   return {
     asOf,
     tasks: [...byId.values()],

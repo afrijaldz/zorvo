@@ -397,7 +397,7 @@ export interface PermissionChoice {
 export interface ToolExecution {
   id: string;
   name: string;
-  status: 'running' | 'completed' | 'failed';
+  status: 'running' | 'paused' | 'completed' | 'failed';
   /** ACP tool kind, e.g. "read", "edit", "execute". */
   kind?: string;
   /** The tool's own name in its agent (e.g. Claude's "Task"), when the adapter reports one. */
@@ -422,6 +422,23 @@ export interface ToolExecution {
   isTextCut?: boolean;
   /** ACP v2 tool call metadata, patched key by key by `tool_call_update`. */
   acpMeta?: Record<string, unknown>;
+  /** ACP v2: the tool call currently advertises `capabilities.cancel`. Live only. */
+  canCancel?: true;
+}
+
+/** An agent-owned ACP v2 display terminal, keyed by `terminalId`. */
+export interface TerminalState {
+  terminalId: string;
+  command?: string;
+  cwd?: string;
+  size?: { cols: number; rows: number };
+  /** The complete retained output bytes, RFC 4648 base64. */
+  output?: string;
+  /** Set when older output bytes were dropped to keep the transcript bounded. */
+  truncated?: true;
+  exitStatus?: { exitCode?: number; signal?: string };
+  /** The terminal currently advertises `capabilities.cancel`. Live only. */
+  canCancel?: true;
 }
 
 export type DiffRowKind = 'added' | 'removed' | 'context' | 'skipped';
@@ -439,9 +456,27 @@ export type ToolDetail =
    * agent sends it. ACP sends the whole file before and after every edit, so keeping those made a long
    * session's transcript tens of megabytes, and the page froze each time it was saved.
    */
-  | { kind: 'diff'; path: string; isNewFile: boolean; rows: DiffRow[] }
-  /** A diff too large to keep: the file stays named, and so does whether the tool created it. */
-  | { kind: 'changed'; path: string; isNewFile?: boolean };
+  | {
+      kind: 'diff';
+      path: string;
+      isNewFile: boolean;
+      rows: DiffRow[];
+      /** ACP v2: the operation from `changes` (add, delete, modify, move, copy), when reported. */
+      operation?: string;
+      /** ACP v2: where a move or copy came from. */
+      oldPath?: string;
+      /** ACP v2: the file kind from `changes`, such as text or binary. */
+      fileType?: string;
+    }
+  /** A file change with no renderable patch: the path and its operation stay named. */
+  | {
+      kind: 'changed';
+      path: string;
+      isNewFile?: boolean;
+      operation?: string;
+      oldPath?: string;
+      fileType?: string;
+    };
 
 /** One stretch of a reply, kept in the order the agent produced it. */
 export type ChatMessagePart =
@@ -543,6 +578,16 @@ export interface ChatMessage {
   };
   /** A note Zorvo's own row says: an OpenCode goal, a Qwen goal, a hook that ended the turn. */
   note?: { key: string; text: string; tone?: 'quiet' | 'warning' };
+  /** An ACP v2 display-only terminal the agent owns: its output and exit state, with no input. */
+  terminal?: TerminalState;
+  /** An ACP v2 session-directed message between sessions, not a user message or an agent reply. */
+  sessionMessage?: {
+    messageId: string;
+    senderSessionId?: string;
+    recipientSessionId?: string;
+    senderMessageId?: string;
+    recipientMessageId?: string;
+  };
   /** Git tree snapshot captured right before this user message's turn, for optional file restore on rewind. */
   checkpoint?: string;
 }

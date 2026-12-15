@@ -19,6 +19,8 @@ interface SetupOptions {
   stopAgent?: (sessionId: string) => void | Promise<void>;
   transcripts?: Record<string, ChatMessage[]>;
   portsFor?: string | null;
+  cancelWork?: (sessionId: string, kind: string, itemId: string, childSessionId?: string) => Promise<void>;
+  v2Runtime?: Parameters<typeof useBackgroundTasks>[0]['v2Runtime'];
 }
 
 function setup(sessions: readonly Session[], options: SetupOptions = {}) {
@@ -34,6 +36,8 @@ function setup(sessions: readonly Session[], options: SetupOptions = {}) {
         needsApproval: options.needsApproval ?? (() => false),
         portsFor: options.portsFor,
         stopAgent,
+        cancelWork: options.cancelWork,
+        v2Runtime: options.v2Runtime,
         onError,
       }),
     { initialProps: { list: sessions } },
@@ -59,6 +63,22 @@ describe("useBackgroundTasks", () => {
     expect(stopAgent).toHaveBeenCalledWith("s1");
     expect(spy).not.toHaveBeenCalledWith("acp_cancel", expect.anything(), undefined);
     expect(spy).toHaveBeenCalledWith("stop_background_process", { pid: 7 }, undefined);
+  });
+
+  it("cancels ACP v2 work through its advertised capability instead of a process stop", async () => {
+    const spy = vi.spyOn(internals(), "invoke").mockResolvedValue([]);
+    const cancelWork = vi.fn(() => Promise.resolve());
+    const { result } = setup([SESSION], { cancelWork });
+    await advance(0);
+    let isStopped: boolean | undefined;
+    await act(async () => {
+      isStopped = await result.current.stop(
+        task({ kind: "shell", name: "pnpm dev", cancel: { kind: "terminal", id: "term-1" } }),
+      );
+    });
+    expect(isStopped).toBe(true);
+    expect(cancelWork).toHaveBeenCalledWith("s1", "terminal", "term-1", undefined);
+    expect(spy.mock.calls.map(([cmd]) => cmd)).not.toContain("stop_background_process");
   });
 
   it("stops an agent waiting for approval through the app's interrupt, not a bare cancel", async () => {

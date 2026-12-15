@@ -71,9 +71,10 @@ export function toolRow(tool: ToolExecution): { verb: string; target?: string } 
  * so; a tool still running when its turn ended did not finish, and one still
  * running in the turn on screen claims nothing (it shows a spinner).
  */
-export function toolStatusWord(tool: ToolExecution, isTurnOver: boolean): 'Done' | 'Failed' | 'Did not finish' | null {
+export function toolStatusWord(tool: ToolExecution, isTurnOver: boolean): 'Done' | 'Failed' | 'Paused' | 'Did not finish' | null {
   if (tool.status === 'completed') return 'Done';
   if (tool.status === 'failed') return 'Failed';
+  if (tool.status === 'paused') return 'Paused';
   return isTurnOver ? 'Did not finish' : null;
 }
 

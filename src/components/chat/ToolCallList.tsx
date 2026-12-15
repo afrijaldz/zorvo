@@ -33,6 +33,7 @@ const KIND_ICONS: Readonly<Record<string, LucideIcon>> = {
 const STATUS_CLASSES = {
   Done: "text-fg-subtle",
   Failed: "text-danger",
+  Paused: "text-fg-muted",
   "Did not finish": "text-fg-muted",
 } as const;
 

@@ -10,6 +10,7 @@ import type {
 import { fileNameOf } from './attachments';
 import { agentTypeOf, parentToolIdOf, withChildText, withChildThought, withChildTool } from './acp-subagents';
 import { countChanges, diffDetail } from './diff-rows';
+import { parseGitPatch } from './git-patch';
 import { parseUserQuestions } from './user-questions';
 import { escapeVisible } from './visible-text';
 
@@ -146,11 +147,85 @@ function boundedText(text: string): string {
   return text.length <= MAX_TOOL_TEXT ? text : TRUNCATED_MARK + text.slice(text.length - MAX_TOOL_TEXT);
 }
 
-/** Diffs and text output from a tool's `content`; terminals (not offered by this client) are skipped. */
+interface V2Change {
+  operation?: string;
+  path: string;
+  oldPath?: string;
+  fileType?: string;
+}
+
+function v2ChangesOf(item: Json): V2Change[] {
+  if (!Array.isArray(item.changes)) return [];
+  return item.changes.flatMap((raw): V2Change[] => {
+    if (!isObject(raw)) return [];
+    const path = str(raw.path);
+    if (!path) return [];
+    const operation = str(raw.operation)?.trim() || undefined;
+    const oldPath = str(raw.oldPath)?.trim() || undefined;
+    const fileType = str(raw.fileType)?.trim() || undefined;
+    return [
+      {
+        path,
+        ...(operation ? { operation } : {}),
+        ...(oldPath ? { oldPath } : {}),
+        ...(fileType ? { fileType } : {}),
+      },
+    ];
+  });
+}
+
+/**
+ * ACP v2 diffs: `changes` is authoritative for the file rows and `patch.text`
+ * (git_patch) supplies the lines where it is usable. A patch-less or oversized
+ * diff still names each file.
+ */
+function v2DiffDetails(item: Json): ToolDetail[] {
+  const changes = v2ChangesOf(item);
+  if (changes.length === 0) return [];
+  const patch = isObject(item.patch) ? item.patch : undefined;
+  const patchText = str(patch?.text);
+  const sections =
+    patch && str(patch.format) === 'git_patch' && patchText && patchText.length <= MAX_DIFF_TEXT
+      ? parseGitPatch(patchText)
+      : [];
+  const used = new Set<number>();
+  return changes.map((change): ToolDetail => {
+    const matching = sections.findIndex(
+      (section, index) =>
+        !used.has(index) &&
+        (section.path === change.path ||
+          (change.oldPath !== undefined && (section.path === change.oldPath || section.oldPath === change.oldPath))),
+    );
+    const section = matching >= 0 ? sections[matching] : undefined;
+    if (matching >= 0) used.add(matching);
+    if (section && section.rows.length > 0) {
+      return {
+        kind: 'diff',
+        path: change.path,
+        isNewFile: change.operation === 'add' || section.isNew,
+        rows: section.rows,
+        ...(change.operation ? { operation: change.operation } : {}),
+        ...(change.oldPath ? { oldPath: change.oldPath } : {}),
+        ...(change.fileType ? { fileType: change.fileType } : {}),
+      };
+    }
+    return {
+      kind: 'changed',
+      path: change.path,
+      ...(change.operation === 'add' ? { isNewFile: true } : {}),
+      ...(change.operation ? { operation: change.operation } : {}),
+      ...(change.oldPath ? { oldPath: change.oldPath } : {}),
+      ...(change.fileType ? { fileType: change.fileType } : {}),
+    };
+  });
+}
+
+/** Diffs and text output from a tool's `content`; display terminals are read separately. */
 export function toDetails(content: unknown): ToolDetail[] | undefined {
   if (!Array.isArray(content)) return undefined;
   return content.filter(isObject).flatMap((item): ToolDetail[] => {
     if (item.type === 'diff') {
+      if (Array.isArray(item.changes)) return v2DiffDetails(item);
       const path = str(item.path);
       const newText = str(item.newText);
       if (!path || newText === undefined) return [];
@@ -262,8 +337,8 @@ export function runningTurnReplyIndexes(messages: readonly ChatMessage[]): numbe
   const indexes: number[] = [];
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    // A compaction divider or a note is Zorvo's own row, not a reply: the turn's replies go on before it.
-    if (message.compaction || message.note) continue;
+    // A compaction divider, note, terminal or session-directed message is not a reply: the turn's replies go on before it.
+    if (message.compaction || message.note || message.terminal || message.sessionMessage) continue;
     if (message.role !== 'agent' || message.isComplete) break;
     indexes.push(index);
   }
@@ -319,8 +394,12 @@ type CompactionMark = {
   error?: string;
 };
 
+const COMPACTION_STATUSES = ['in_progress', 'completed', 'failed', 'cancelled'] as const;
+
 /** A failed compaction's error is shown as one line, never the provider's whole body. */
 const MAX_COMPACTION_ERROR_CHARS = 500;
+
+const hasKey = (update: Json, key: string) => Object.prototype.hasOwnProperty.call(update, key);
 
 /**
  * The message id of an OpenCode compaction that has finished. OpenCode reports
@@ -339,22 +418,63 @@ function completedCompactionOf(update: Json): string | undefined {
   return messageId && messageId.length <= 200 ? messageId : undefined;
 }
 
-/** The compaction a `compaction_update` reports, from an agent that was offered `session.compaction`. */
-function compactionUpdateOf(update: Json): CompactionMark | undefined {
+/**
+ * The fields a `compaction_update` patches. Omitted means unchanged, `null`
+ * clears summary/error and resets status to in_progress, a concrete value
+ * replaces; v2 sends these without any capability.
+ */
+interface CompactionPatch {
+  messageId: string;
+  status?: CompactionMark['status'];
+  summary?: string | null;
+  error?: string | null;
+}
+
+function compactionPatchOf(update: Json): CompactionPatch | undefined {
   if (update.sessionUpdate !== 'compaction_update') return undefined;
   const messageId = str(update.compactionId);
   if (!messageId || messageId.length > 200) return undefined;
-  const status = update.status;
-  if (status !== 'in_progress' && status !== 'completed' && status !== 'failed' && status !== 'cancelled') {
-    return undefined;
+  const patch: CompactionPatch = { messageId };
+  if (hasKey(update, 'status')) {
+    if (update.status === null) {
+      patch.status = 'in_progress';
+    } else if (COMPACTION_STATUSES.includes(update.status as (typeof COMPACTION_STATUSES)[number])) {
+      patch.status = update.status as CompactionMark['status'];
+    }
   }
-  const summary = textOfBlocks(update.summary);
-  const error = str(update.error);
+  if (hasKey(update, 'summary')) {
+    if (update.summary === null) {
+      patch.summary = null;
+    } else {
+      const summary = textOfBlocks(update.summary);
+      if (summary !== undefined) patch.summary = summary;
+    }
+  }
+  if (hasKey(update, 'error')) {
+    if (update.error === null) {
+      patch.error = null;
+    } else {
+      const error = str(update.error);
+      if (error !== undefined) patch.error = error.slice(0, MAX_COMPACTION_ERROR_CHARS);
+    }
+  }
+  return patch;
+}
+
+/** The notice a v2 `notice` update carries, as Zorvo's own note row. */
+function noticeOf(update: Json): ChatMessage['note'] | undefined {
+  if (update.sessionUpdate !== 'notice') return undefined;
+  const severity = str(update.severity);
+  const title = str(update.title)?.trim();
+  if (!severity || !title) return undefined;
+  const rawDescription = update.description === undefined || update.description === null ? undefined : str(update.description);
+  if (update.description !== undefined && update.description !== null && rawDescription === undefined) return undefined;
+  const description = rawDescription?.trim();
+  const text = escapeVisible([title.slice(0, 200), description?.slice(0, 500)].filter(Boolean).join(': '));
   return {
-    messageId,
-    status,
-    ...(summary ? { summary } : {}),
-    ...(error ? { error: error.slice(0, MAX_COMPACTION_ERROR_CHARS) } : {}),
+    key: `notice:${severity.slice(0, 40)}:${title.slice(0, 200)}:${description?.slice(0, 500) ?? ''}`,
+    text,
+    ...(severity === 'warning' || severity === 'error' ? { tone: 'warning' as const } : {}),
   };
 }
 
@@ -391,6 +511,36 @@ function withCompactionRow(messages: ChatMessage[], mark: CompactionMark, ctx: A
     ...messages,
     { id: ctx.createId('msg'), role: 'agent', content: '', ...messageTime(ctx), isComplete: true, compaction: mark },
   ];
+}
+
+function withCompactionPatch(messages: ChatMessage[], patch: CompactionPatch, ctx: AcpReducerContext): ChatMessage[] {
+  const index = messages.findIndex((message) => message.compaction?.messageId === patch.messageId);
+  if (index < 0) {
+    const compaction: CompactionMark = {
+      messageId: patch.messageId,
+      status: patch.status ?? 'in_progress',
+      ...(typeof patch.summary === 'string' && patch.summary ? { summary: patch.summary } : {}),
+      ...(typeof patch.error === 'string' && patch.error ? { error: patch.error } : {}),
+    };
+    return [
+      ...messages,
+      { id: ctx.createId('msg'), role: 'agent', content: '', ...messageTime(ctx), isComplete: true, compaction },
+    ];
+  }
+  return messages.map((message, i) => {
+    if (i !== index || !message.compaction) return message;
+    const next: CompactionMark = { ...message.compaction };
+    if (patch.status !== undefined) next.status = patch.status;
+    if (patch.summary !== undefined) {
+      if (patch.summary === null) delete next.summary;
+      else next.summary = patch.summary;
+    }
+    if (patch.error !== undefined) {
+      if (patch.error === null) delete next.error;
+      else next.error = patch.error;
+    }
+    return { ...message, compaction: next };
+  });
 }
 
 /** Adds a streamed piece of the summary to its compaction row, opening one if it comes first. */
@@ -550,12 +700,16 @@ export function applyAcpUpdate(
       return note ? withNote(messages, note, ctx) : messages;
     }
     case 'compaction_update': {
-      const mark = compactionUpdateOf(update);
-      return mark ? withCompactionRow(messages, mark, ctx) : messages;
+      const patch = compactionPatchOf(update);
+      return patch ? withCompactionPatch(messages, patch, ctx) : messages;
     }
     case 'compaction_summary_chunk': {
       const chunk = compactionChunkOf(update);
       return chunk ? withCompactionSummary(messages, chunk.messageId, chunk.text, ctx) : messages;
+    }
+    case 'notice': {
+      const note = noticeOf(update);
+      return note ? withNote(messages, note, ctx) : messages;
     }
     default:
       return messages;
@@ -798,7 +952,13 @@ export function closeTurn(messages: ChatMessage[], now: number = Date.now(), sto
     const card = isPendingRequest(message.actionCard)
       ? { ...message.actionCard, status: 'rejected' as const }
       : message.actionCard;
-    const isLastReply = index === lastIndex && message.role === 'agent' && !message.compaction && !message.note;
+    const isLastReply =
+      index === lastIndex &&
+      message.role === 'agent' &&
+      !message.compaction &&
+      !message.note &&
+      !message.terminal &&
+      !message.sessionMessage;
     if (card === message.actionCard && !isLastReply) return message;
     // The turn's end, once: a turn closed again (Stop, then its turn end) keeps the first time, and a
     // replayed reply, whose times are not known, gets none.

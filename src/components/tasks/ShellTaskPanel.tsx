@@ -39,7 +39,7 @@ export function ShellTaskPanel({ task, output, isReporting, agentName, onStop }:
         isMono
         detail={`Shell · started by ${agentName}`}
         action={
-          task.pid !== undefined && (
+          (task.pid !== undefined || task.cancel !== undefined) && (
             <Button variant="outline" size="sm" aria-label={`Stop ${command}`} className="shrink-0" disabled={isStopping} onClick={stop}>
               {isStopping ? "Stopping…" : "Stop"}
             </Button>
@@ -50,7 +50,9 @@ export function ShellTaskPanel({ task, output, isReporting, agentName, onStop }:
         <div className="flex gap-3">
           <dt className="w-20 shrink-0 text-fg-muted">Status</dt>
           <dd className="flex items-center gap-1.5">
-            <span className="text-status-running">Running</span>
+            <span className={task.status === "Paused" ? "text-fg-muted" : "text-status-running"}>
+              {task.status === "Paused" ? "Paused" : "Running"}
+            </span>
             <span className="font-mono text-caption tabular-nums text-fg-subtle">{formatElapsed(now - task.startedAt)}</span>
           </dd>
         </div>

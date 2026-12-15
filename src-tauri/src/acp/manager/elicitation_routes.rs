@@ -34,12 +34,12 @@ enum Action {
 }
 
 impl Action {
-    fn parse(action: &str) -> Result<Self, String> {
+    /// Any action the UI does not know is handled as cancel.
+    fn parse(action: &str) -> Self {
         match action {
-            "accept" => Ok(Self::Accept),
-            "decline" => Ok(Self::Decline),
-            "cancel" => Ok(Self::Cancel),
-            _ => Err("Unknown answer".to_string()),
+            "accept" => Self::Accept,
+            "decline" => Self::Decline,
+            _ => Self::Cancel,
         }
     }
 }
@@ -56,7 +56,7 @@ impl AcpManager {
         action: &str,
         content: Option<Value>,
     ) -> Result<(), String> {
-        let action = Action::parse(action)?;
+        let action = Action::parse(action);
         let pending = self
             .routes
             .lock()
@@ -295,8 +295,12 @@ pub(super) fn route_create(
 /// that routes it, or names it by `requestId`).
 fn session_for(routes: &Routes, connection_key: u64, params: &Value) -> Option<String> {
     if let Some(acp_id) = params["sessionId"].as_str() {
-        if let Some(session) = routes.by_acp_id.get(&(connection_key, acp_id.to_string())) {
+        let key = (connection_key, acp_id.to_string());
+        if let Some(session) = routes.by_acp_id.get(&key) {
             return Some(session.clone());
+        }
+        if let Some(child) = routes.children.get(&key) {
+            return Some(child.app_session_id.clone());
         }
     }
     // No session id, or one the answer has not routed yet: the request may belong to the

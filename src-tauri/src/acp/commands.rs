@@ -45,12 +45,19 @@ pub fn event_payload(event: &AcpEvent) -> Value {
             session_id,
             update,
             protocol,
-        } => json!({
-            "sessionId": session_id,
-            "kind": "update",
-            "update": without_images(update),
-            "protocol": protocol,
-        }),
+            child_session_id,
+        } => {
+            let mut payload = json!({
+                "sessionId": session_id,
+                "kind": "update",
+                "update": without_images(update),
+                "protocol": protocol,
+            });
+            if let Some(child_session_id) = child_session_id {
+                payload["childSessionId"] = json!(child_session_id);
+            }
+            payload
+        }
         AcpEvent::ChildUpdate {
             session_id,
             child_update,
@@ -1047,6 +1054,18 @@ pub fn acp_delete_session(
     manager.delete_session(&session_id, &cwd, &acp_session_id, || {
         launch_in_workspace(&store, &cwd, &profile_id)
     })
+}
+
+/// Cancels one item of ACP v2 background work that advertises `capabilities.cancel`.
+#[tauri::command(async)]
+pub fn acp_cancel_work(
+    manager: State<'_, AcpManager>,
+    session_id: String,
+    kind: String,
+    item_id: String,
+    child_session_id: Option<String>,
+) -> Result<(), String> {
+    manager.cancel_work(&session_id, &kind, &item_id, child_session_id.as_deref())
 }
 
 /// Sets the agent's title for a session when it offers `session/set_title`.

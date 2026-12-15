@@ -1,5 +1,6 @@
 use serde_json::{json, Value};
 use zorvo_lib::acp::manager::{AcpEvent, AcpLaunch};
+use zorvo_lib::acp::protocol::AcpVersion;
 
 use crate::common::{cwd, fake_agent, manager, WAIT};
 
@@ -126,4 +127,198 @@ fn advertises_and_routes_opencode_child_session_updates_after_turn_end() {
     assert!(after_turn_end
         .iter()
         .any(|u| u["type"] == "status" && u["status"] == "completed"));
+}
+
+#[test]
+fn a_v2_subagent_announces_a_child_and_attributes_its_updates_and_request() {
+    let (manager, rx) = manager();
+    let mut launch = marked_as("none");
+    launch
+        .env
+        .push(("FAKE_ACP_PROTOCOL".to_string(), "2".to_string()));
+    launch.protocol = AcpVersion::V2;
+    manager
+        .start("s-v2-sub", &cwd(), &launch, json!([]))
+        .unwrap();
+    manager.prompt("s-v2-sub", "subagent", &[]).unwrap();
+
+    let mut parent_announced = false;
+    let mut child_updates: Vec<String> = Vec::new();
+    let mut parent_message = false;
+    let permission = loop {
+        let event = rx
+            .recv_timeout(WAIT)
+            .expect("timed out waiting for subagent traffic");
+        match event {
+            AcpEvent::Update {
+                session_id,
+                update,
+                child_session_id,
+                ..
+            } => {
+                assert_eq!(session_id, "s-v2-sub");
+                if update["sessionUpdate"] == "subagent_update" {
+                    assert_eq!(update["sessionId"], "sess-child-1");
+                    assert!(child_session_id.is_none());
+                    parent_announced = true;
+                } else if update["sessionUpdate"] == "session_message" {
+                    if child_session_id.is_none() {
+                        parent_message = true;
+                    } else {
+                        assert_eq!(child_session_id.as_deref(), Some("sess-child-1"));
+                        child_updates.push("session_message".to_string());
+                    }
+                } else if child_session_id.as_deref() == Some("sess-child-1") {
+                    child_updates.push(
+                        update["sessionUpdate"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string(),
+                    );
+                }
+            }
+            AcpEvent::PermissionRequest {
+                session_id,
+                request_id,
+                params,
+            } => {
+                assert_eq!(session_id, "s-v2-sub");
+                assert_eq!(params["toolCall"]["title"], "Run child tool?");
+                break request_id;
+            }
+            AcpEvent::PromptAccepted { .. } | AcpEvent::TurnEnded { .. } => {}
+            other => panic!("unexpected event {other:?}"),
+        }
+    };
+    assert!(parent_announced, "the child was never announced");
+    assert!(
+        parent_message,
+        "the parent's session_message was not routed"
+    );
+    assert!(child_updates.contains(&"agent_message_chunk".to_string()));
+    assert!(child_updates.contains(&"tool_call_update".to_string()));
+
+    manager
+        .respond_permission("s-v2-sub", &permission, Some("allow"), None)
+        .expect("answer the child's permission request");
+    let mut saw_child_answer = false;
+    loop {
+        match rx
+            .recv_timeout(WAIT)
+            .expect("timed out waiting for the turn end")
+        {
+            AcpEvent::Update {
+                child_session_id,
+                update,
+                ..
+            } if child_session_id.as_deref() == Some("sess-child-1")
+                && update["content"]["text"] == "child:selected" =>
+            {
+                saw_child_answer = true;
+            }
+            AcpEvent::TurnEnded { .. } => break,
+            _ => {}
+        }
+    }
+    assert!(
+        saw_child_answer,
+        "the child's update after the answer was not routed"
+    );
+    manager.stop("s-v2-sub");
+}
+
+#[test]
+fn a_v2_child_can_be_cancelled_only_while_its_cancel_capability_is_advertised() {
+    let (manager, rx) = manager();
+    let log =
+        std::env::temp_dir().join(format!("zorvo-v2-child-cancel-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let mut launch = marked_as("none");
+    launch
+        .env
+        .push(("FAKE_ACP_PROTOCOL".to_string(), "2".to_string()));
+    launch.env.push((
+        "FAKE_ACP_METHOD_LOG".to_string(),
+        log.to_string_lossy().into_owned(),
+    ));
+    launch.protocol = AcpVersion::V2;
+    manager
+        .start("s-v2-cancel", &cwd(), &launch, json!([]))
+        .unwrap();
+
+    manager
+        .prompt("s-v2-cancel", "subagent-no-cancel", &[])
+        .unwrap();
+    let _ = crate::common::wait_for(&rx, |e| matches!(e, AcpEvent::TurnEnded { .. }));
+    assert_eq!(
+        manager
+            .cancel_work("s-v2-cancel", "subagent", "sess-child-nocancel", None)
+            .unwrap_err(),
+        "That work can no longer be cancelled."
+    );
+
+    manager.prompt("s-v2-cancel", "subagent-hold", &[]).unwrap();
+    let _ = crate::common::wait_for(&rx, |e| matches!(e, AcpEvent::TurnEnded { .. }));
+    manager
+        .cancel_work("s-v2-cancel", "subagent", "sess-child-hold", None)
+        .expect("cancel the advertised child");
+    let logged = crate::common::eventually(std::time::Duration::from_secs(2), || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .any(|line| line == "session/cancel")
+    });
+    let methods: Vec<String> = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert!(logged, "{methods:?}");
+    assert_eq!(
+        manager
+            .cancel_work("s-v2-cancel", "subagent", "unknown-child", None)
+            .unwrap_err(),
+        "That work can no longer be cancelled."
+    );
+    manager.stop("s-v2-cancel");
+    let _ = std::fs::remove_file(&log);
+}
+
+#[test]
+fn resuming_a_v2_parent_discards_its_child_routes() {
+    let (manager, rx) = manager();
+    let mut launch = marked_as("none");
+    launch
+        .env
+        .push(("FAKE_ACP_PROTOCOL".to_string(), "2".to_string()));
+    launch.protocol = AcpVersion::V2;
+    let started = manager
+        .start_with_pool("s-v2-resume-child", &cwd(), &launch, json!([]), Some(0))
+        .expect("start");
+    manager
+        .prompt("s-v2-resume-child", "subagent-hold", &[])
+        .unwrap();
+    let _ = crate::common::wait_for(&rx, |e| matches!(e, AcpEvent::TurnEnded { .. }));
+    manager
+        .cancel_work("s-v2-resume-child", "subagent", "sess-child-hold", None)
+        .expect("the child is cancelable before the resume");
+
+    manager
+        .reopen_with_pool(
+            "s-v2-resume-child",
+            &cwd(),
+            &launch,
+            &started.acp_session_id,
+            zorvo_lib::acp::manager::ReopenPurpose::Continue,
+            json!([]),
+            Some(0),
+        )
+        .expect("resume the parent");
+    assert_eq!(
+        manager
+            .cancel_work("s-v2-resume-child", "subagent", "sess-child-hold", None)
+            .unwrap_err(),
+        "That work can no longer be cancelled."
+    );
+    manager.stop("s-v2-resume-child");
 }

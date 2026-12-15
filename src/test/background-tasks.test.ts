@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { backgroundTasksOf, formatElapsed, runningToolTasks } from "../lib/background-tasks";
+import type { V2BackgroundItem, V2SessionRuntime } from "../lib/acp-v2-state";
 import type { ChatMessage, Session, ToolExecution } from "../types";
 
 function session(over: Partial<Session>): Session {
@@ -313,5 +314,106 @@ describe("backgroundTasksOf", () => {
       processes: [{ pid: 1, sessionId: "s1", command: "a", elapsedSecs: 50, ports: [] }],
     });
     expect(tasks.map((t) => t.id)).toEqual(["process:1", "agent:s1"]);
+  });
+});
+
+describe("ACP v2 background work", () => {
+  const runtime = (items: unknown[] | null | undefined): Record<string, V2SessionRuntime> => ({
+    s1: {
+      children: {},
+      background:
+        items === undefined || items === null
+          ? { reported: false, items: [] }
+          : { reported: true, items: items as V2BackgroundItem[] },
+      state: { state: "idle" },
+    },
+  });
+  const tool = (id: string, extra: Partial<ToolExecution> = {}): ToolExecution => ({
+    id,
+    name: `Tool ${id}`,
+    status: "running",
+    kind: "execute",
+    startedAt: 79_000,
+    ...extra,
+  });
+  const terminalMessage = (extra: Record<string, unknown> = {}): ChatMessage =>
+    message([], {
+      terminal: {
+        terminalId: "term-1",
+        command: "pnpm dev",
+        output: Buffer.from("ready\n").toString("base64"),
+        ...extra,
+      },
+    });
+
+  it("lists terminal and shell tool items from a reported snapshot with cancel only when advertised", () => {
+    const transcripts = {
+      s1: [
+        terminalMessage({ canCancel: true }),
+        message([tool("bg-1", { name: "Run dev server", status: "paused", canCancel: true, startedAt: 78_000 })]),
+      ],
+    };
+    const tasks = backgroundTasksOf({
+      ...base,
+      sessions: [session({})],
+      transcripts,
+      v2: runtime([
+        { type: "terminal", terminalId: "term-1" },
+        { type: "tool_call", toolCallId: "bg-1" },
+        { type: "tool_call", toolCallId: "bg-other" },
+        { type: "subagent", sessionId: "child-1" },
+        { type: "unknown", rawType: "_x" },
+      ]),
+    });
+    expect(tasks).toEqual([
+      expect.objectContaining({
+        id: "tool:s1:bg-1",
+        kind: "shell",
+        name: "Run dev server",
+        status: "Paused",
+        cancel: { kind: "tool_call", id: "bg-1" },
+      }),
+      expect.objectContaining({
+        id: "tool:s1:term-1",
+        kind: "shell",
+        name: "pnpm dev",
+        status: "Running",
+        cancel: { kind: "terminal", id: "term-1" },
+      }),
+    ]);
+
+    const withoutCancel = backgroundTasksOf({
+      ...base,
+      sessions: [session({})],
+      transcripts: {
+        s1: [
+          terminalMessage(),
+          message([tool("bg-1", { name: "Run dev server", status: "running" })]),
+        ],
+      },
+      v2: runtime([
+        { type: "terminal", terminalId: "term-1" },
+        { type: "tool_call", toolCallId: "bg-1" },
+      ]),
+    });
+    expect(withoutCancel).toHaveLength(2);
+    expect(withoutCancel.every((task) => task.cancel === undefined)).toBe(true);
+
+    expect(
+      backgroundTasksOf({ ...base, sessions: [session({})], transcripts, v2: runtime(undefined) }),
+    ).toEqual([]);
+    expect(
+      backgroundTasksOf({ ...base, sessions: [session({})], transcripts, v2: runtime([{ type: "_x" }]) }),
+    ).toEqual([]);
+  });
+
+  it("does not list a terminal that has exited", () => {
+    const tasks = backgroundTasksOf({
+      ...base,
+      sessions: [session({})],
+      transcripts: { s1: [terminalMessage({ exitStatus: { exitCode: 0 }, canCancel: true })] },
+      v2: runtime([{ type: "terminal", terminalId: "term-1" }]),
+    });
+    expect(tasks).toEqual([]);
   });
 });

@@ -27,6 +27,12 @@ import {
 } from '../../lib/session-activity';
 import { createId } from '../../lib/ids';
 import { applyChildSessionUpdate, type ChildSessionTaskState } from '../../lib/child-session-tasks';
+import {
+  applyV2RuntimeUpdate,
+  emptyV2Runtime,
+  hasV2BackgroundWork,
+  type V2SessionRuntime,
+} from '../../lib/acp-v2-state';
 import { AGENT_EXITED_REASON, cleanReason } from '../../lib/workers';
 import { toCommands, useAcpSessions, type AcpOptions, type AcpSessionInfo, type TurnResult } from '../useAcpSessions';
 import { useLatest } from '../useLatest';
@@ -187,6 +193,15 @@ export function useAcpEngine({
       return rest;
     });
   }, []);
+  // ACP v2 side state: announced child sessions and the latest background snapshot per session.
+  const [v2Runtime, setV2Runtime] = useState<Readonly<Record<string, V2SessionRuntime>>>({});
+  const clearV2Runtime = useCallback((sessionId: string) => {
+    setV2Runtime((prev) => {
+      if (!(sessionId in prev)) return prev;
+      const { [sessionId]: _cleared, ...rest } = prev;
+      return rest;
+    });
+  }, []);
   const backgroundTurnSinceRef = useRef(new Map<string, number>());
   const backgroundTurnCancelRef = useRef(new Set<string>());
   const backgroundTurnTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
@@ -335,9 +350,18 @@ export function useAcpEngine({
   };
 
   const acp = useAcpSessions({
-    onUpdate: unlessStopped((sessionId, update: unknown, protocol?: 'v1' | 'v2') => {
+    onUpdate: unlessStopped((sessionId, update: unknown, protocol?: 'v1' | 'v2', childSessionId?: string) => {
       if (protocol) protocolRef.current.set(sessionId, protocol);
       const version = protocol ?? protocolRef.current.get(sessionId) ?? 'v1';
+      if (version === 'v2' || childSessionId) {
+        setV2Runtime((prev) => {
+          const current = prev[sessionId] ?? emptyV2Runtime();
+          const next = applyV2RuntimeUpdate(current, update, { now: Date.now(), childSessionId });
+          return next === current ? prev : { ...prev, [sessionId]: next };
+        });
+      }
+      // A child session's updates belong to its own state, never the parent's transcript.
+      if (childSessionId) return;
       if (
         replayingRef.current.has(sessionId) &&
         version === 'v2' &&
@@ -513,6 +537,8 @@ export function useAcpEngine({
       if (wasEnded) onAgentEnded?.(sessionId);
       dropBackgroundTurn(sessionId);
       clearChildTasks(sessionId);
+      clearV2Runtime(sessionId);
+      clearV2Runtime(sessionId);
       markPreparing(sessionId, false);
       agentFailures.clear(sessionId);
       forgetStopAsked(sessionId);
@@ -815,6 +841,8 @@ export function useAcpEngine({
     // A session ended earlier and now resumed must hear from its agent again.
     stoppedRef.current.delete(session.id);
     refusedChoicesRef.current.delete(session.id);
+    // A resumed parent discards the child sessions and background snapshot it held.
+    clearV2Runtime(session.id);
     // Taken before the open starts: a later launch or stop supersedes this one.
     const gen = bumpLaunchGen(session.id);
     const isPrivate = privateModelIdOf(session) !== undefined;
@@ -1128,6 +1156,7 @@ export function useAcpEngine({
     queued.flush();
     dropBackgroundTurn(sessionId);
     clearChildTasks(sessionId);
+    clearV2Runtime(sessionId);
     markPreparing(sessionId, false);
     agentFailures.clear(sessionId);
     forgetStopAsked(sessionId);
@@ -1219,6 +1248,10 @@ export function useAcpEngine({
    * gets the agent's `exit`, so it reads ended and is continued the usual way.
    * Resolves with whether the process was ended.
    */
+  /** Cancels ACP v2 work that advertises its own cancel capability. */
+  const cancelWork = (sessionId: string, kind: string, itemId: string, childSessionId?: string) =>
+    acp.cancelWork(sessionId, kind, itemId, childSessionId);
+
   const endAgent = (sessionId: string): Promise<boolean> => {
     // Only a running turn is ended by it: the turn end that follows is the user's own stop.
     if (acp.isBusy(sessionId) || backgroundTurnsRef.current.has(sessionId)) endAgentAsked.current.add(sessionId);
@@ -1345,6 +1378,9 @@ export function useAcpEngine({
     /** The failed requests in a row the session's agent reported, if any. */
     failuresOf: (sessionId: string) => agentFailures.failures[sessionId],
     childTasks,
+    v2Runtime,
+    hasBackgroundWork: (sessionId: string) => hasV2BackgroundWork(v2Runtime[sessionId]),
+    cancelWork,
     canFork: acp.canFork,
   };
 }

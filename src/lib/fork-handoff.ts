@@ -130,10 +130,14 @@ export function buildForkHandoff(
   }
 
   const header = buildHeader(meta);
-  // A compaction divider or a note has no words of its own: a section for it would be an empty heading.
+  // A compaction divider, note, terminal or inter-session message has no reply words of its own.
   const sections = messages
     .slice(0, uptoIndex + 1)
-    .flatMap((message) => (message.compaction || message.note ? [] : [buildSection(message, meta.visualPaths)]));
+    .flatMap((message) =>
+      message.compaction || message.note || message.terminal || message.sessionMessage
+        ? []
+        : [buildSection(message, meta.visualPaths)],
+    );
   const dropped = countSectionsToDrop(header, sections);
   const note = dropped > 0 ? [omittedNote(dropped)] : [];
   const document = [header, ...note, ...sections.slice(dropped)].join(

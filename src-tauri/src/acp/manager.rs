@@ -61,6 +61,8 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const UNKNOWN_SESSION: i64 = -32002;
 /// What a session-scoped request for a gone session reports to the UI.
 pub const SESSION_ENDED: &str = "The session has ended.";
+/// What cancelling work that no longer advertises `capabilities.cancel` reports.
+pub const WORK_NOT_CANCELLABLE: &str = "That work can no longer be cancelled.";
 /// How long a stopped v2 session waits for `session/close`.
 const SESSION_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Signing in may wait for the user to finish in a browser.
@@ -280,6 +282,8 @@ pub enum AcpEvent {
         session_id: String,
         update: Value,
         protocol: AcpVersion,
+        /// The child session the update belongs to, for ACP v2 subagents.
+        child_session_id: Option<String>,
     },
     /// OpenCode's `opencode/session/child_update` notification for a background child subagent.
     ChildUpdate {
@@ -365,6 +369,14 @@ struct EntryTraits {
     protocol: AcpVersion,
 }
 
+/// A child session announced with `subagent_update` on a connection.
+struct ChildRoute {
+    /// The app session its announced parent belongs to.
+    app_session_id: String,
+    /// Whether the child currently advertises `capabilities.cancel`.
+    cancel: bool,
+}
+
 #[derive(Default)]
 struct Routes {
     /// app session id -> entry
@@ -390,6 +402,11 @@ struct Routes {
     /// Permission request id (as JSON text) -> the app session it was asked for, and when.
     /// A session may only answer its own request, even when it shares a connection.
     permissions: HashMap<String, Vec<(String, Instant)>>,
+    /// (connection key, child acp session id) -> parent route, for ACP v2 subagents.
+    children: HashMap<(u64, String), ChildRoute>,
+    /// (connection key, acp session id, kind, item id) -> app session, for items
+    /// that currently advertise `capabilities.cancel`.
+    cancellable: HashMap<(u64, String, String, String), String>,
 }
 
 /// A session already taken off the routes by `AcpManager::detach`: its open
@@ -1367,6 +1384,97 @@ impl AcpManager {
         sent
     }
 
+    /// Discards the child session state and capabilities held for a parent
+    /// session, as ACP v2 requires when the parent is resumed.
+    fn clear_children(&self, app_session_id: &str) {
+        if let Ok(mut routes) = self.routes.lock() {
+            let removed: Vec<(u64, String)> = routes
+                .children
+                .iter()
+                .filter(|(_, child)| child.app_session_id == app_session_id)
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in &removed {
+                routes.children.remove(key);
+            }
+            routes
+                .cancellable
+                .retain(|(connection_key, acp_id, _, _), _| {
+                    !removed
+                        .iter()
+                        .any(|(key, child)| key == connection_key && child == acp_id)
+                });
+        }
+    }
+
+    /// Cancels one item of background work that advertises `capabilities.cancel`:
+    /// a tool call or terminal on the session or a child, or a child session's
+    /// own foreground work. Refuses anything that no longer advertises cancel.
+    pub fn cancel_work(
+        &self,
+        app_session_id: &str,
+        kind: &str,
+        item_id: &str,
+        child_session_id: Option<&str>,
+    ) -> Result<(), String> {
+        let (connection, root_acp_id, connection_key) =
+            self.with_entry(app_session_id, |entry| {
+                (
+                    Arc::clone(&entry.connection),
+                    entry.acp_session_id.clone(),
+                    entry.connection_key,
+                )
+            })?;
+        if kind == "subagent" {
+            let allowed = self
+                .routes
+                .lock()
+                .ok()
+                .and_then(|routes| {
+                    routes
+                        .children
+                        .get(&(connection_key, item_id.to_string()))
+                        .map(|child| child.app_session_id == app_session_id && child.cancel)
+                })
+                .unwrap_or(false);
+            if !allowed {
+                return Err(WORK_NOT_CANCELLABLE.to_string());
+            }
+            return connection.notify("session/cancel", json!({ "sessionId": item_id }));
+        }
+        let (method, field) = match kind {
+            "tool_call" => ("tool_call/cancel", "toolCallId"),
+            "terminal" => ("terminal/cancel", "terminalId"),
+            _ => return Err(WORK_NOT_CANCELLABLE.to_string()),
+        };
+        let acp_session_id = child_session_id.unwrap_or(&root_acp_id).to_string();
+        let allowed = self.routes.lock().ok().is_some_and(|routes| {
+            routes
+                .cancellable
+                .get(&(
+                    connection_key,
+                    acp_session_id.clone(),
+                    kind.to_string(),
+                    item_id.to_string(),
+                ))
+                .is_some_and(|owner| owner == app_session_id)
+        });
+        if !allowed {
+            return Err(WORK_NOT_CANCELLABLE.to_string());
+        }
+        let params = json!({ "sessionId": acp_session_id, field: item_id });
+        match connection.request_raw(method, params, SESSION_REQUEST_TIMEOUT)? {
+            Ok(_) => Ok(()),
+            Err(error) if error["code"].as_i64() == Some(UNKNOWN_SESSION) => {
+                Err(SESSION_ENDED.to_string())
+            }
+            Err(error) if error["code"].as_i64() == Some(-32602) => {
+                Err(WORK_NOT_CANCELLABLE.to_string())
+            }
+            Err(error) => Err(session_failed(method, &error)),
+        }
+    }
+
     /// Cancels the turn, after answering the session's open elicitations
     /// `cancel`; returns their keys, so the UI dismisses exactly those.
     pub fn cancel(&self, app_session_id: &str) -> Result<Vec<String>, String> {
@@ -1743,6 +1851,12 @@ impl AcpManager {
         routes
             .by_acp_id
             .retain(|_, routed| routed != app_session_id);
+        routes
+            .children
+            .retain(|_, child| child.app_session_id != app_session_id);
+        routes
+            .cancellable
+            .retain(|_, owner| owner != app_session_id);
         // An import stopped while its replay streams: the rest goes nowhere.
         routes
             .replaying

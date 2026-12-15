@@ -38,7 +38,7 @@ pub struct Field {
     pub default: Option<Value>,
 }
 
-/// What a field asks for. `pattern` stays in the backend for validation.
+/// What a field asks for. `pattern` is not part of the v2 form schema.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(
     tag = "type",
@@ -50,8 +50,6 @@ pub enum FieldKind {
         format: Option<String>,
         min_length: Option<u64>,
         max_length: Option<u64>,
-        #[serde(skip)]
-        pattern: Option<String>,
     },
     Number {
         integer: bool,
@@ -153,7 +151,6 @@ fn parse_kind(schema: &Value) -> FieldKind {
             format: text(schema, "format"),
             min_length: schema.get("minLength").and_then(Value::as_u64),
             max_length: schema.get("maxLength").and_then(Value::as_u64),
-            pattern: text(schema, "pattern"),
         },
         Some(kind @ ("number" | "integer")) => FieldKind::Number {
             integer: kind == "integer",
@@ -262,8 +259,8 @@ pub fn parse_request(params: &Value) -> Result<Elicitation, String> {
 }
 
 impl Elicitation {
-    /// The payload the UI shows. It leaves out the validation pattern and the
-    /// elicitation id, which stay in the backend.
+    /// The payload the UI shows. It leaves out the elicitation id, which stays
+    /// in the backend.
     pub fn view(&self) -> Value {
         match self {
             Elicitation::Form { message, fields } => {
@@ -333,8 +330,7 @@ mod tests {
             FieldKind::Text {
                 format: Some("email".into()),
                 min_length: Some(2),
-                max_length: Some(50),
-                pattern: None
+                max_length: Some(50)
             }
         );
         assert_eq!(

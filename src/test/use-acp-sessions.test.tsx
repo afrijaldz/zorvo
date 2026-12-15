@@ -268,6 +268,32 @@ describe("useAcpSessions", () => {
     expect(h.onPromptAccepted).toHaveBeenCalledWith("s-1", "msg-u1");
   });
 
+  it("forwards child session ids without touching parent info and cancels v2 work", async () => {
+    const spy = stubInvoke({
+      acp_start_session: () => Promise.resolve({ ...STARTED, protocol: "v2" }),
+      acp_cancel_work: () => Promise.resolve(undefined),
+    });
+    const h = handlers();
+    const { result } = renderHook(() => useAcpSessions(h));
+    await act(async () => {
+      await result.current.start("s-1", "/w", "claude-acp", "coordinator");
+    });
+
+    const childUpdate = { sessionUpdate: "config_option_update", configOptions: [] };
+    await emit({ sessionId: "s-1", kind: "update", protocol: "v2", childSessionId: "child-1", update: childUpdate });
+    expect(h.onUpdate).toHaveBeenCalledWith("s-1", childUpdate, "v2", "child-1");
+    expect(result.current.info["s-1"].configOptions).toHaveLength(1);
+
+    await act(async () => {
+      await result.current.cancelWork("s-1", "terminal", "term-1", "child-1");
+    });
+    expect(spy).toHaveBeenCalledWith(
+      "acp_cancel_work",
+      { sessionId: "s-1", kind: "terminal", itemId: "term-1", childSessionId: "child-1" },
+      undefined,
+    );
+  });
+
   it("patches v2 usage fields and session metadata by key", async () => {
     stubInvoke({ acp_start_session: () => Promise.resolve({ ...STARTED, protocol: "v2" }) });
     const { result } = renderHook(() => useAcpSessions(handlers()));

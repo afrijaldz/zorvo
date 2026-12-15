@@ -7,7 +7,7 @@ use std::thread;
 use serde_json::{json, Value};
 
 use super::elicitation_routes::{route_complete, route_create};
-use super::{AcpEvent, AcpEventSink, Routes, METHOD_NOT_FOUND};
+use super::{AcpEvent, AcpEventSink, ChildRoute, Routes, METHOD_NOT_FOUND};
 use crate::acp::connection::{AcpConnection, ConnectionEvent};
 use crate::acp::protocol::AcpVersion;
 
@@ -23,8 +23,12 @@ pub(super) fn route_event(
 ) {
     match event {
         ConnectionEvent::Notification { method, params } if method == "session/update" => {
-            if let Some((session_id, protocol)) = update_session(routes, connection_key, &params) {
-                if params["update"]["sessionUpdate"] == "config_option_update"
+            if let Some((session_id, protocol, child_session_id)) =
+                session_update_route(routes, connection_key, &params)
+            {
+                let is_child = child_session_id.is_some();
+                if !is_child
+                    && params["update"]["sessionUpdate"] == "config_option_update"
                     && params["update"]["configOptions"].is_array()
                 {
                     let mut routes = routes
@@ -36,7 +40,8 @@ pub(super) fn route_event(
                         );
                     }
                 }
-                let is_idle = params["update"]["sessionUpdate"] == "state_update"
+                let is_idle = !is_child
+                    && params["update"]["sessionUpdate"] == "state_update"
                     && params["update"]["state"] == "idle";
                 let in_flight = if is_idle {
                     let mut routes = routes
@@ -72,6 +77,7 @@ pub(super) fn route_event(
                     session_id,
                     update: params["update"].clone(),
                     protocol,
+                    child_session_id,
                 });
             }
         }
@@ -112,6 +118,9 @@ pub(super) fn route_event(
                     r.sessions.retain(|_, e| e.connection_key != connection_key);
                     // Also drops a session routed by its answer that never registered.
                     r.by_acp_id.retain(|(key, _), _| *key != connection_key);
+                    r.children.retain(|(key, _), _| *key != connection_key);
+                    r.cancellable
+                        .retain(|(key, _, _, _), _| *key != connection_key);
                     // Its replay has nowhere to go any more.
                     r.replaying.retain(|(key, _), _| *key != connection_key);
                     // The replay's protocol goes with it.
@@ -225,27 +234,115 @@ pub(super) fn begin_replay(
     }
 }
 
-/// The app session and protocol a `session/update` is for: the session it
-/// belongs to, or the import whose `session/load` replay is streaming into it.
-/// Requests keep to [`app_id_for`], so one sent mid-replay is answered as
-/// during any open.
-fn update_session(
+/// Where one `session/update` belongs: its app session, the connection's
+/// protocol, and the child session id when the update came from an ACP v2
+/// subagent. It also registers a child a `subagent_update` announces and keeps
+/// each item's `capabilities.cancel` up to date.
+fn session_update_route(
     routes: &Arc<Mutex<Routes>>,
     connection_key: u64,
     params: &Value,
-) -> Option<(String, AcpVersion)> {
-    let acp_id = params["sessionId"].as_str()?;
-    let key = (connection_key, acp_id.to_string());
-    let routes = routes.lock().ok()?;
-    if let Some(session_id) = routes.by_acp_id.get(&key) {
+) -> Option<(String, AcpVersion, Option<String>)> {
+    let mut routes = routes.lock().ok()?;
+    let outer = params["sessionId"].as_str()?.to_string();
+    let key = (connection_key, outer.clone());
+    let resolved = if let Some(session_id) = routes.by_acp_id.get(&key) {
         let protocol = routes
             .sessions
             .get(session_id)
             .map(|entry| entry.protocol)
             .unwrap_or(AcpVersion::V1);
-        return Some((session_id.clone(), protocol));
+        Some((session_id.clone(), protocol, None))
+    } else if let Some((session_id, protocol)) = routes.replaying.get(&key) {
+        Some((session_id.clone(), *protocol, None))
+    } else {
+        routes.children.get(&key).map(|child| {
+            (
+                child.app_session_id.clone(),
+                AcpVersion::V2,
+                Some(outer.clone()),
+            )
+        })
+    }?;
+    let (session_id, protocol, child_session_id) = resolved;
+    let update = &params["update"];
+    if protocol == AcpVersion::V2 && update["sessionUpdate"] == "subagent_update" {
+        if let Some(child_id) = update["sessionId"]
+            .as_str()
+            .filter(|id| !id.is_empty() && **id != outer)
+        {
+            let child_key = (connection_key, child_id.to_string());
+            let capabilities = update.get("capabilities");
+            match routes.children.get_mut(&child_key) {
+                Some(existing) => {
+                    if existing.app_session_id == session_id {
+                        if let Some(capabilities) = capabilities {
+                            existing.cancel = capabilities["cancel"].is_object();
+                        }
+                    }
+                }
+                None => {
+                    routes.children.insert(
+                        child_key,
+                        ChildRoute {
+                            app_session_id: session_id.clone(),
+                            cancel: capabilities.is_some_and(|value| value["cancel"].is_object()),
+                        },
+                    );
+                }
+            }
+        }
     }
-    routes.replaying.get(&key).cloned()
+    if protocol == AcpVersion::V2 {
+        note_cancel_capability(&mut routes, connection_key, &outer, &session_id, update);
+    }
+    Some((session_id, protocol, child_session_id))
+}
+
+/// Keeps the advertised `capabilities.cancel` of a tool call or terminal, the
+/// only items for which a cancel request is allowed.
+fn note_cancel_capability(
+    routes: &mut Routes,
+    connection_key: u64,
+    acp_session_id: &str,
+    app_session_id: &str,
+    update: &Value,
+) {
+    let (kind, id_field) = match update["sessionUpdate"].as_str() {
+        Some("tool_call_update") => ("tool_call", "toolCallId"),
+        Some("terminal_update") => ("terminal", "terminalId"),
+        _ => return,
+    };
+    let Some(item_id) = update[id_field].as_str().filter(|id| !id.is_empty()) else {
+        return;
+    };
+    let key = (
+        connection_key,
+        acp_session_id.to_string(),
+        kind.to_string(),
+        item_id.to_string(),
+    );
+    let final_status = kind == "tool_call"
+        && matches!(
+            update["status"].as_str(),
+            Some("completed" | "failed" | "cancelled")
+        );
+    let exited = kind == "terminal"
+        && update
+            .get("exitStatus")
+            .is_some_and(|status| !status.is_null());
+    if final_status || exited {
+        routes.cancellable.remove(&key);
+        return;
+    }
+    if let Some(capabilities) = update.get("capabilities") {
+        let supported = capabilities.is_object() && capabilities["cancel"].is_object();
+        if supported {
+            routes.cancellable.insert(key, app_session_id.to_string());
+        } else {
+            routes.cancellable.remove(&key);
+        }
+    }
 }
 
 /// The app session an `opencode/session/child_update` belongs to, keyed by its `rootSessionId`.
@@ -268,12 +365,14 @@ pub(super) fn app_id_for(
     params: &Value,
 ) -> Option<String> {
     let acp_id = params["sessionId"].as_str()?;
-    routes
-        .lock()
-        .ok()?
-        .by_acp_id
-        .get(&(connection_key, acp_id.to_string()))
-        .cloned()
+    let routes = routes.lock().ok()?;
+    let key = (connection_key, acp_id.to_string());
+    routes.by_acp_id.get(&key).cloned().or_else(|| {
+        routes
+            .children
+            .get(&key)
+            .map(|child| child.app_session_id.clone())
+    })
 }
 
 /// Answers a request from the agent or hands it to the app session it is for.

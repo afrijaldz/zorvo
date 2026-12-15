@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { backgroundTasksOf, formatElapsed, runningToolTasks } from "../lib/background-tasks";
+import { backgroundTasksOf, formatElapsed, runningToolTasks, terminalTaskFor } from "../lib/background-tasks";
 import type { V2BackgroundItem, V2SessionRuntime } from "../lib/acp-v2-state";
 import type { ChatMessage, Session, ToolExecution } from "../types";
 
@@ -453,5 +453,31 @@ describe("ACP v2 background work", () => {
       v2: runtime([{ type: "terminal", terminalId: "term-1" }]),
     });
     expect(tasks).toEqual([]);
+  });
+});
+
+describe("terminalTaskFor", () => {
+  const task = (id: string, sessionId = "s1") => ({
+    id, kind: "shell" as const, name: "pnpm dev", status: "Running" as const, startedAt: 1, sessionId,
+  });
+
+  it("finds a v2 terminal's state from its task id, keeping colons in the terminal id", () => {
+    const state = {
+      terminalId: "term:one",
+      command: "pnpm dev",
+      output: Buffer.from("ready\n").toString("base64"),
+      truncated: true as const,
+    };
+    const messages = [message([], { terminal: state })];
+    expect(terminalTaskFor(task("v2-terminal:s1:term:one"), messages)).toEqual({ terminalId: "term:one", state });
+  });
+
+  it("recognises a terminal task before its first terminal update", () => {
+    expect(terminalTaskFor(task("v2-terminal:s1:term-1"), [])).toEqual({ terminalId: "term-1" });
+  });
+
+  it("returns undefined for a tool or process row", () => {
+    expect(terminalTaskFor(task("tool:s1:term-1"), [])).toBeUndefined();
+    expect(terminalTaskFor(task("process:77"), [])).toBeUndefined();
   });
 });

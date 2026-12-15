@@ -1,5 +1,5 @@
 import { taskTabKey, type TaskTab, type TaskTabs } from "../../hooks/useTaskTabs";
-import { findShellTask, shellToolFor, type BackgroundTask } from "../../lib/background-tasks";
+import { findShellTask, shellToolFor, terminalTaskFor, type BackgroundTask } from "../../lib/background-tasks";
 import { findTaskTool, isInRunningTurn, stepsOf, subagentTaskOf, waitingToolCallIds } from "../../lib/task-view";
 import { escapeVisible } from "../../lib/visible-text";
 import type { ChatMessage } from "../../types";
@@ -51,6 +51,7 @@ export function TasksPanel({ tabs, sessionId, messages, tasks, agentName, isBusy
   const subagent = selected && subagentOf(selected);
   const shell = selected && shellOf(selected);
   const shellTool = shell ? shellToolFor(shell, messages) : undefined;
+  const terminal = shell ? terminalTaskFor(shell, messages) : undefined;
   const output = shellTool?.details?.flatMap((detail) => (detail.kind === "text" ? [detail.text] : [])).join("\n");
 
   return (
@@ -71,6 +72,7 @@ export function TasksPanel({ tabs, sessionId, messages, tasks, agentName, isBusy
         <ShellTaskPanel
           key={shell.id}
           task={shell}
+          terminal={terminal}
           output={output || undefined}
           isReporting={shellTool?.status === "running"}
           agentName={agentName}

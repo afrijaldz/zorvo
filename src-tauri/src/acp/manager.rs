@@ -1397,13 +1397,14 @@ impl AcpManager {
             for key in &removed {
                 routes.children.remove(key);
             }
+            // A resume discards the session's prior background capabilities and request ownership.
             routes
                 .cancellable
-                .retain(|(connection_key, acp_id, _, _), _| {
-                    !removed
-                        .iter()
-                        .any(|(key, child)| key == connection_key && child == acp_id)
-                });
+                .retain(|_, owner| owner != app_session_id);
+            routes.permissions.retain(|_, owners| {
+                owners.retain(|(owner, _)| owner != app_session_id);
+                !owners.is_empty()
+            });
         }
     }
 

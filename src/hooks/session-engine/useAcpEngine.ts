@@ -538,7 +538,6 @@ export function useAcpEngine({
       dropBackgroundTurn(sessionId);
       clearChildTasks(sessionId);
       clearV2Runtime(sessionId);
-      clearV2Runtime(sessionId);
       markPreparing(sessionId, false);
       agentFailures.clear(sessionId);
       forgetStopAsked(sessionId);
@@ -1241,6 +1240,10 @@ export function useAcpEngine({
     );
   };
 
+  /** Cancels ACP v2 work that advertises its own cancel capability. */
+  const cancelWork = (sessionId: string, kind: string, itemId: string, childSessionId?: string) =>
+    acp.cancelWork(sessionId, kind, itemId, childSessionId);
+
   /**
    * Ends the agent's process for a Stop it did not act on (it waits on a stuck
    * tool before it ends the turn). The process goes whatever other session
@@ -1248,10 +1251,6 @@ export function useAcpEngine({
    * gets the agent's `exit`, so it reads ended and is continued the usual way.
    * Resolves with whether the process was ended.
    */
-  /** Cancels ACP v2 work that advertises its own cancel capability. */
-  const cancelWork = (sessionId: string, kind: string, itemId: string, childSessionId?: string) =>
-    acp.cancelWork(sessionId, kind, itemId, childSessionId);
-
   const endAgent = (sessionId: string): Promise<boolean> => {
     // Only a running turn is ended by it: the turn end that follows is the user's own stop.
     if (acp.isBusy(sessionId) || backgroundTurnsRef.current.has(sessionId)) endAgentAsked.current.add(sessionId);

@@ -123,10 +123,10 @@ function applySubagentUpdate(
     }
   }
   if (has(update, 'capabilities')) {
-    if (update.capabilities === null) child.cancel = false;
-    else if (isObject(update.capabilities)) {
-      child.cancel = isObject(update.capabilities.cancel) && !Array.isArray(update.capabilities.cancel);
-    } else return runtime;
+    child.cancel =
+      isObject(update.capabilities) &&
+      isObject(update.capabilities.cancel) &&
+      !Array.isArray(update.capabilities.cancel);
   }
   if (has(update, 'state')) {
     const state = workStateOf(update.state);
@@ -325,7 +325,7 @@ function taskStatusOf(state: V2WorkState | undefined): AgentTaskStatus {
 }
 
 /** Child sessions as background agent tasks: working children and those listed in `background`. */
-export function v2ChildTasks(runtime: V2SessionRuntime | undefined, _sessionId: string): AgentTasks | null {
+export function v2ChildTasks(runtime: V2SessionRuntime | undefined): AgentTasks | null {
   if (!runtime) return null;
   const listed = new Set(
     runtime.background.reported

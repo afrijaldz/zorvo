@@ -179,6 +179,30 @@ function v2ChangesOf(item: Json): V2Change[] {
  * (git_patch) supplies the lines where it is usable. A patch-less or oversized
  * diff still names each file.
  */
+const stripGitPrefix = (path: string) => (path.startsWith('a/') || path.startsWith('b/') ? path.slice(2) : path);
+
+function exactDiffPath(sectionPath: string | undefined, target: string): boolean {
+  return sectionPath === target || (sectionPath !== undefined && stripGitPrefix(sectionPath) === target);
+}
+
+function suffixDiffPath(sectionPath: string | undefined, target: string): boolean {
+  if (!sectionPath || !target.startsWith('/')) return false;
+  const stripped = stripGitPrefix(sectionPath);
+  return stripped !== '' && target.endsWith(`/${stripped}`);
+}
+
+function sectionMatchesChange(
+  section: { path?: string; oldPath?: string },
+  change: V2Change,
+  matches: (sectionPath: string | undefined, target: string) => boolean,
+): boolean {
+  if (matches(section.path, change.path)) return true;
+  return (
+    change.oldPath !== undefined &&
+    (matches(section.path, change.oldPath) || matches(section.oldPath, change.oldPath))
+  );
+}
+
 function v2DiffDetails(item: Json): ToolDetail[] {
   const changes = v2ChangesOf(item);
   if (changes.length === 0) return [];
@@ -189,15 +213,22 @@ function v2DiffDetails(item: Json): ToolDetail[] {
       ? parseGitPatch(patchText)
       : [];
   const used = new Set<number>();
-  return changes.map((change): ToolDetail => {
-    const matching = sections.findIndex(
-      (section, index) =>
-        !used.has(index) &&
-        (section.path === change.path ||
-          (change.oldPath !== undefined && (section.path === change.oldPath || section.oldPath === change.oldPath))),
-    );
-    const section = matching >= 0 ? sections[matching] : undefined;
-    if (matching >= 0) used.add(matching);
+  const assigned: (number | undefined)[] = changes.map(() => undefined);
+  // Exact and prefix-stripped paths first, then a unique absolute-path suffix match for conventional a/ b/ patches.
+  for (const matches of [exactDiffPath, suffixDiffPath]) {
+    changes.forEach((change, changeIndex) => {
+      if (assigned[changeIndex] !== undefined) return;
+      const matching = sections.findIndex(
+        (section, index) => !used.has(index) && sectionMatchesChange(section, change, matches),
+      );
+      if (matching < 0) return;
+      used.add(matching);
+      assigned[changeIndex] = matching;
+    });
+  }
+  return changes.map((change, changeIndex): ToolDetail => {
+    const matching = assigned[changeIndex];
+    const section = matching === undefined ? undefined : sections[matching];
     if (section && section.rows.length > 0) {
       return {
         kind: 'diff',

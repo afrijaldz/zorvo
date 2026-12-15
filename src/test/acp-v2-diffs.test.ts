@@ -288,3 +288,54 @@ describe("ACP v2 structured diffs", () => {
     ]);
   });
 });
+
+describe("ACP v2 diff path matching fallbacks", () => {
+  it("matches conventional a/ and b/ prefixed git patches to absolute changes", () => {
+    const details = toDetails([
+      {
+        type: "diff",
+        changes: [{ operation: "modify", path: "/repo/src/app.ts" }],
+        patch: patch(
+          [
+            "diff --git a/src/app.ts b/src/app.ts",
+            "--- a/src/app.ts",
+            "+++ b/src/app.ts",
+            "@@ -1 +1 @@",
+            "-old",
+            "+new",
+          ].join("\n"),
+        ),
+      },
+    ]);
+    expect(details).toMatchObject([
+      {
+        kind: "diff",
+        path: "/repo/src/app.ts",
+        rows: [
+          { kind: "removed", text: "old" },
+          { kind: "added", text: "new" },
+        ],
+      },
+    ]);
+  });
+
+  it("keeps a trailing space in an unquoted path before a tab suffix", () => {
+    const details = toDetails([
+      {
+        type: "diff",
+        changes: [{ operation: "modify", path: "/repo/trail " }],
+        patch: patch(
+          [
+            "diff --git /repo/trail  /repo/trail ",
+            "--- /repo/trail \t",
+            "+++ /repo/trail \t",
+            "@@ -1 +1 @@",
+            "-a",
+            "+b",
+          ].join("\n"),
+        ),
+      },
+    ]);
+    expect(details?.[0]).toMatchObject({ kind: "diff", path: "/repo/trail " });
+  });
+});

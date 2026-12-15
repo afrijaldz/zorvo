@@ -279,14 +279,13 @@ function terminalExitOf(value: unknown): TerminalState['exitStatus'] | null | un
   if (signal !== undefined && signal !== null && typeof signal !== 'string') return undefined;
   return {
     ...(typeof exitCode === 'number' ? { exitCode } : {}),
-    ...(typeof signal === 'string' && signal ? { signal } : {}),
+    ...(typeof signal === 'string' && signal ? { signal: signal.slice(0, 80) } : {}),
   };
 }
 
-/** A capabilities patch: null clears, an object replaces, cancel is present only as an object. */
-function terminalCancelOf(value: unknown): boolean | undefined {
-  if (value === null) return false;
-  if (!isObject(value)) return undefined;
+/** A capabilities patch: any non-object replaces the capability with none, matching the backend. */
+function terminalCancelOf(value: unknown): boolean {
+  if (!isObject(value)) return false;
   return isObject(value.cancel);
 }
 
@@ -323,7 +322,7 @@ function patchTerminal(messages: ChatMessage[], update: Json, ctx: AcpReducerCon
     else {
       const command = str(update.command);
       if (command === undefined) return messages;
-      terminal.command = command;
+      terminal.command = command.slice(0, 2000);
     }
   }
   if (has(update, 'cwd')) {
@@ -331,7 +330,7 @@ function patchTerminal(messages: ChatMessage[], update: Json, ctx: AcpReducerCon
     else {
       const cwd = str(update.cwd);
       if (cwd === undefined) return messages;
-      terminal.cwd = cwd;
+      terminal.cwd = cwd.slice(0, 2000);
     }
   }
   if (has(update, 'size')) {
@@ -356,9 +355,7 @@ function patchTerminal(messages: ChatMessage[], update: Json, ctx: AcpReducerCon
     }
   }
   if (has(update, 'capabilities')) {
-    const cancel = terminalCancelOf(update.capabilities);
-    if (cancel === undefined) return messages;
-    if (cancel) terminal.canCancel = true;
+    if (terminalCancelOf(update.capabilities)) terminal.canCancel = true;
     else terminal = withoutTerminalField(terminal, 'canCancel');
   }
   if (has(update, 'exitStatus')) {
@@ -413,12 +410,13 @@ function patchTool(tool: ToolExecution, update: Json): ToolExecution {
     next.command = update.rawInput === null ? undefined : commandOf(update.rawInput);
   }
   if (has(update, 'capabilities')) {
-    if (update.capabilities === null) delete next.canCancel;
-    else if (isObject(update.capabilities)) {
-      if (isObject(update.capabilities.cancel) && !Array.isArray(update.capabilities.cancel)) {
-        next.canCancel = true;
-      } else delete next.canCancel;
-    }
+    if (
+      isObject(update.capabilities) &&
+      isObject(update.capabilities.cancel) &&
+      !Array.isArray(update.capabilities.cancel)
+    ) {
+      next.canCancel = true;
+    } else delete next.canCancel;
   }
   if (
     has(update, 'status') &&
@@ -504,6 +502,9 @@ const SESSION_MESSAGE_FIELDS = [
   'recipientMessageId',
 ] as const;
 
+const MAX_SESSION_MESSAGE_CHARS = 50_000;
+const MAX_SESSION_MESSAGE_ID_CHARS = 200;
+
 function sessionMessageMetaOf(
   existing: ChatMessage['sessionMessage'] | undefined,
   messageId: string,
@@ -517,7 +518,7 @@ function sessionMessageMetaOf(
       delete meta[field];
     } else {
       const value = str(update[field]);
-      if (value === undefined) return null;
+      if (!value || value.length > MAX_SESSION_MESSAGE_ID_CHARS) return null;
       meta[field] = value;
     }
   }
@@ -526,7 +527,7 @@ function sessionMessageMetaOf(
 
 function upsertSessionMessage(messages: ChatMessage[], update: Json, ctx: AcpReducerContext): ChatMessage[] {
   const id = str(update.messageId);
-  if (!id) return messages;
+  if (!id || id.length > MAX_SESSION_MESSAGE_ID_CHARS) return messages;
   const index = messages.findIndex((message) => message.sessionMessage?.messageId === id);
   const existing = index >= 0 ? messages[index] : undefined;
   const meta = sessionMessageMetaOf(existing?.sessionMessage, id, update);
@@ -535,7 +536,7 @@ function upsertSessionMessage(messages: ChatMessage[], update: Json, ctx: AcpRed
   if (has(update, 'content')) {
     const text = wholeText(update.content);
     if (text === undefined) return messages;
-    content = text;
+    content = text.slice(0, MAX_SESSION_MESSAGE_CHARS);
   }
   if (existing) {
     return messages.map((message, i) =>
@@ -558,11 +559,13 @@ function upsertSessionMessage(messages: ChatMessage[], update: Json, ctx: AcpRed
 function appendSessionMessageChunk(messages: ChatMessage[], update: Json, ctx: AcpReducerContext): ChatMessage[] {
   const id = str(update.messageId);
   const chunk = userChunkText(update.content) ?? textOf(update.content);
-  if (!id || !chunk) return messages;
+  if (!id || id.length > MAX_SESSION_MESSAGE_ID_CHARS || !chunk) return messages;
   const index = messages.findIndex((message) => message.sessionMessage?.messageId === id);
   if (index >= 0) {
     return messages.map((message, i) =>
-      i === index ? { ...message, content: (message.content + chunk).slice(0, 50_000) } : message,
+      i === index
+        ? { ...message, content: (message.content + chunk).slice(0, MAX_SESSION_MESSAGE_CHARS) }
+        : message,
     );
   }
   return [
@@ -570,7 +573,7 @@ function appendSessionMessageChunk(messages: ChatMessage[], update: Json, ctx: A
     {
       id: ctx.createId('msg'),
       role: 'agent',
-      content: chunk.slice(0, 50_000),
+      content: chunk.slice(0, MAX_SESSION_MESSAGE_CHARS),
       ...messageTime(ctx),
       isComplete: true,
       sessionMessage: { messageId: id },

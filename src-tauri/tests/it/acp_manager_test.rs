@@ -2433,6 +2433,40 @@ fn lists_the_folder_of_every_open_session_until_it_stops() {
 }
 
 #[test]
+fn resuming_a_v2_session_clears_its_parent_cancel_capabilities() {
+    let (manager, rx) = manager();
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+    let started = manager
+        .start_with_pool("s-v2-resume-can", &cwd(), &launch, json!([]), Some(0))
+        .expect("start");
+    manager
+        .prompt("s-v2-resume-can", "background", &[])
+        .expect("prompt");
+    let _ = wait_for(&rx, |event| matches!(event, AcpEvent::TurnEnded { .. }));
+
+    manager
+        .reopen_with_pool(
+            "s-v2-resume-can",
+            &cwd(),
+            &launch,
+            &started.acp_session_id,
+            ReopenPurpose::Continue,
+            json!([]),
+            Some(0),
+        )
+        .expect("resume");
+    assert_eq!(
+        manager
+            .cancel_work("s-v2-resume-can", "tool_call", "bg-tool-1", None)
+            .unwrap_err(),
+        "That work can no longer be cancelled."
+    );
+    manager.stop("s-v2-resume-can");
+}
+
+#[test]
 fn v2_background_tool_and_terminal_can_be_cancelled_only_when_advertised() {
     let (manager, rx) = manager();
     let log = method_log("v2-background-cancel");

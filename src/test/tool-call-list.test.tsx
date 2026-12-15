@@ -236,3 +236,17 @@ describe("ToolCallList with paused tools", () => {
     expect(screen.getByText("Paused").closest("[data-tool-row]")?.querySelector(".lucide-loader-circle")).toBeNull();
   });
 });
+
+describe("ToolCallList with an oversized legacy diff", () => {
+  it("keeps the too-large wording for a changed row without v2 operations", () => {
+    render(
+      <ToolCallList
+        tools={[{ ...editTool, details: [{ kind: "changed", path: "/repo/big.txt", isNewFile: true }] }]}
+        defaultOpenDiffs={false}
+        isTurnOver
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Edit src\/app\.ts/ }));
+    expect(screen.getByText("Changed /repo/big.txt (too large to show)")).toBeDefined();
+  });
+});

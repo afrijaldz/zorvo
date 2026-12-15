@@ -740,14 +740,14 @@ export default function App() {
   const agentTasksOf = (sessionId: string) =>
     mergeAgentTasks(
       mergeAgentTasks(allAgentTasks[sessionId], acp.childTasks[sessionId]),
-      v2ChildTasks(acp.v2Runtime[sessionId], sessionId),
+      v2ChildTasks(acp.v2Runtime[sessionId]),
     );
   const agentTasks = useMemo(
     () =>
       activeSession
         ? mergeAgentTasks(
             mergeAgentTasks(allAgentTasks[activeSession.id], acp.childTasks[activeSession.id]),
-            v2ChildTasks(acp.v2Runtime[activeSession.id], activeSession.id),
+            v2ChildTasks(acp.v2Runtime[activeSession.id]),
           )
         : null,
     [activeSession, allAgentTasks, acp.childTasks, acp.v2Runtime],

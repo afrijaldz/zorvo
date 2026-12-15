@@ -374,7 +374,7 @@ describe("ACP v2 background work", () => {
         cancel: { kind: "tool_call", id: "bg-1" },
       }),
       expect.objectContaining({
-        id: "tool:s1:term-1",
+        id: "v2-terminal:s1:term-1",
         kind: "shell",
         name: "pnpm dev",
         status: "Running",
@@ -405,6 +405,44 @@ describe("ACP v2 background work", () => {
     expect(
       backgroundTasksOf({ ...base, sessions: [session({})], transcripts, v2: runtime([{ type: "_x" }]) }),
     ).toEqual([]);
+  });
+
+  it("keeps terminal and tool-call ids separate even when the agent reuses the id", () => {
+    const tasks = backgroundTasksOf({
+      ...base,
+      sessions: [session({})],
+      transcripts: {
+        s1: [
+          terminalMessage({ terminalId: "same", command: "pnpm dev", canCancel: true }),
+          message([tool("same", { name: "Run dev server", kind: "execute", canCancel: true })]),
+        ],
+      },
+      v2: runtime([
+        { type: "terminal", terminalId: "same" },
+        { type: "tool_call", toolCallId: "same" },
+      ]),
+    });
+    expect(tasks.map((task) => task.id).sort()).toEqual(["tool:s1:same", "v2-terminal:s1:same"]);
+  });
+
+  it("merges a v2 shell tool into its matching process row instead of duplicating it", () => {
+    const tasks = backgroundTasksOf({
+      ...base,
+      sessions: [session({})],
+      transcripts: {
+        s1: [message([tool("t1", { name: "pnpm dev", command: "pnpm dev", status: "running", canCancel: true })])],
+      },
+      processes: [{ pid: 11, sessionId: "s1", command: "pnpm dev", elapsedSecs: 5, ports: [5173] }],
+      v2: runtime([{ type: "tool_call", toolCallId: "t1" }]),
+    });
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({
+      id: "process:11",
+      kind: "shell",
+      pid: 11,
+      ports: [5173],
+      cancel: { kind: "tool_call", id: "t1" },
+    });
   });
 
   it("does not list a terminal that has exited", () => {

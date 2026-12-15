@@ -32,7 +32,7 @@ import { parseArtifactCard } from './artifacts';
 import { WORKER_STATES, type WorkerState } from './workers';
 import { toCommands, toConfigOptions, toModels, toModes } from '../hooks/useAcpSessions';
 import { validMeta } from './acp-meta';
-import { decodeBase64, encodeBase64, MAX_TERMINAL_BYTES } from './terminal-output';
+import { decodeTerminalTail, encodeBase64, MAX_TERMINAL_BYTES } from './terminal-output';
 
 export const STATE_VERSION = 2;
 
@@ -528,13 +528,14 @@ function withValidTerminal(message: ChatMessage): ChatMessage {
   if (!isObject(terminal)) return rest as ChatMessage;
   const terminalId = terminal.terminalId;
   if (typeof terminalId !== 'string' || terminalId === '' || terminalId.length > 200) return rest as ChatMessage;
-  const outputBytes = typeof terminal.output === 'string' ? decodeBase64(terminal.output) : null;
-  const bounded =
-    outputBytes && outputBytes.length > MAX_TERMINAL_BYTES
-      ? { output: encodeBase64(outputBytes.slice(outputBytes.length - MAX_TERMINAL_BYTES)), truncated: true }
-      : outputBytes
-        ? { output: terminal.output as string, truncated: terminal.truncated === true }
-        : undefined;
+  const decoded =
+    typeof terminal.output === 'string' ? decodeTerminalTail(terminal.output, MAX_TERMINAL_BYTES) : null;
+  const bounded = decoded
+    ? {
+        output: encodeBase64(decoded.bytes),
+        truncated: decoded.truncated || terminal.truncated === true,
+      }
+    : undefined;
   const size =
     isObject(terminal.size) &&
     typeof terminal.size.cols === 'number' &&
@@ -556,7 +557,7 @@ function withValidTerminal(message: ChatMessage): ChatMessage {
       ? {
           ...(typeof terminal.exitStatus.exitCode === 'number' ? { exitCode: terminal.exitStatus.exitCode } : {}),
           ...(typeof terminal.exitStatus.signal === 'string' && terminal.exitStatus.signal
-            ? { signal: terminal.exitStatus.signal }
+            ? { signal: terminal.exitStatus.signal.slice(0, 80) }
             : {}),
         }
       : undefined;
@@ -564,8 +565,8 @@ function withValidTerminal(message: ChatMessage): ChatMessage {
     ...rest,
     terminal: {
       terminalId,
-      ...(typeof terminal.command === 'string' ? { command: terminal.command } : {}),
-      ...(typeof terminal.cwd === 'string' ? { cwd: terminal.cwd } : {}),
+      ...(typeof terminal.command === 'string' ? { command: terminal.command.slice(0, 2000) } : {}),
+      ...(typeof terminal.cwd === 'string' ? { cwd: terminal.cwd.slice(0, 2000) } : {}),
       ...(size ? { size } : {}),
       ...(bounded ? { output: bounded.output } : {}),
       ...(bounded?.truncated ? { truncated: true as const } : {}),
@@ -578,14 +579,18 @@ function withValidTerminal(message: ChatMessage): ChatMessage {
 function withValidSessionMessage(message: ChatMessage): ChatMessage {
   if (!('sessionMessage' in message)) return message;
   const { sessionMessage, ...rest } = message;
-  if (!isObject(sessionMessage) || typeof sessionMessage.messageId !== 'string' || sessionMessage.messageId === '') {
+  if (
+    !isObject(sessionMessage) ||
+    typeof sessionMessage.messageId !== 'string' ||
+    sessionMessage.messageId === '' ||
+    sessionMessage.messageId.length > 200
+  ) {
     return rest as ChatMessage;
   }
-  const kept: NonNullable<ChatMessage['sessionMessage']> = { messageId: sessionMessage.messageId.slice(0, 200) };
+  const kept: NonNullable<ChatMessage['sessionMessage']> = { messageId: sessionMessage.messageId };
   for (const field of ['senderSessionId', 'recipientSessionId', 'senderMessageId', 'recipientMessageId'] as const) {
-    if (typeof sessionMessage[field] === 'string' && sessionMessage[field] !== '') {
-      kept[field] = (sessionMessage[field] as string).slice(0, 200);
-    }
+    const value = sessionMessage[field];
+    if (typeof value === 'string' && value !== '' && value.length <= 200) kept[field] = value;
   }
   return { ...rest, sessionMessage: kept };
 }

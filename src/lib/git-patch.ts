@@ -22,9 +22,13 @@ const GIT_ESCAPES: Readonly<Record<string, number>> = {
 
 /** A git C-style quoted path, or the path as written, with one trailing tab removed. */
 function headerPath(raw: string): string | undefined {
-  const value = raw.replace(/\r$/, '').trimEnd();
+  const value = raw.replace(/\r$/, '');
   if (value === '') return undefined;
-  if (!value.startsWith('"')) return value.endsWith('\t') ? value.slice(0, -1) : value;
+  if (!value.startsWith('"')) {
+    // Git ends a ---/+++ name that contains a space with a tab for GNU patch.
+    const path = value.endsWith('\t') ? value.slice(0, -1) : value;
+    return path === '' ? undefined : path;
+  }
   const bytes: number[] = [];
   const encoder = new TextEncoder();
   let index = 1;
@@ -60,7 +64,8 @@ function headerPath(raw: string): string | undefined {
       index++;
     }
   }
-  if (!closed || index !== value.length) return undefined;
+  // A quoted path with a space may also end in the tab suffix; anything else after the quote is malformed.
+  if (!closed || (index < value.length && value.slice(index) !== '\t')) return undefined;
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes));
   } catch {

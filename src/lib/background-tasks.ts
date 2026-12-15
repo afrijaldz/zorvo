@@ -189,8 +189,25 @@ export function backgroundTasksOf(input: BackgroundTasksInput): BackgroundTask[]
   const v2Tasks = v2BackgroundTasksOf(input);
   const byId = new Map<string, BackgroundTask>();
   for (const task of [...sessionTasks, ...processTasks, ...toolTasks]) byId.set(task.id, task);
-  // A v2 task for the same tool call keeps its cancel capability and paused status.
-  for (const task of v2Tasks) byId.set(task.id, task);
+  for (const task of v2Tasks) {
+    if (task.kind === 'shell') {
+      const process = processTasks.find(
+        (candidate) => candidate.sessionId === task.sessionId && namesSameWork(task, candidate),
+      );
+      if (process) {
+        // Keep the process row (it has the pid and ports), carrying over the v2 cancel capability and pause.
+        byId.set(process.id, {
+          ...process,
+          ...(task.cancel ? { cancel: task.cancel } : {}),
+          ...(task.status === 'Paused' ? { status: 'Paused' as const } : {}),
+        });
+        if (task.id !== process.id && task.id.startsWith(TOOL_TASK_PREFIX)) byId.delete(task.id);
+        continue;
+      }
+    }
+    // A v2 task for the same tool call keeps its cancel capability and paused status.
+    byId.set(task.id, task);
+  }
 
   return [...byId.values()].sort((a, b) => a.startedAt - b.startedAt);
 }
@@ -218,7 +235,7 @@ function v2BackgroundTasksOf(input: BackgroundTasksInput): BackgroundTask[] {
         const detail = sessionName;
         return [
           {
-            id: `tool:${session.id}:${item.terminalId}`,
+            id: `v2-terminal:${session.id}:${item.terminalId}`,
             kind: 'shell',
             name,
             ...(detail ? { detail } : {}),

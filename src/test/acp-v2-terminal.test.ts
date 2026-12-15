@@ -142,6 +142,22 @@ describe("ACP v2 display terminals", () => {
     expect(terminalOutputText(messages[0].terminal?.output)).toBe("é");
   });
 
+  it("clears cancel when capabilities is not an object, matching the backend", () => {
+    const c = ctx();
+    let messages = applyAcpV2Update(
+      [],
+      { sessionUpdate: "terminal_update", terminalId: "t", capabilities: { cancel: {} } },
+      c,
+    );
+    expect(messages[0].terminal?.canCancel).toBe(true);
+    messages = applyAcpV2Update(
+      messages,
+      { sessionUpdate: "terminal_update", terminalId: "t", capabilities: true },
+      c,
+    );
+    expect(messages[0].terminal?.canCancel).toBeUndefined();
+  });
+
   it("ignores malformed terminal updates and invalid base64", () => {
     const c = ctx();
     const base = applyAcpV2Update([], { sessionUpdate: "terminal_update", terminalId: "t", output: { data: b64("ok") } }, c);
@@ -174,5 +190,25 @@ describe("ACP v2 display terminals", () => {
     const { output } = { output: b64("\x1b[31mred\x1b[0m\r\nnext\x1b]0;title\x07 \u202Eend") };
     const text = terminalOutputText(output);
     expect(text).toBe("red\nnext \\u202Eend");
+  });
+});
+
+describe("ACP v2 terminal input bounds", () => {
+  it("caps command, cwd and exit signal lengths", () => {
+    const c = ctx();
+    const messages = applyAcpV2Update(
+      [],
+      {
+        sessionUpdate: "terminal_update",
+        terminalId: "t",
+        command: "c".repeat(3000),
+        cwd: "d".repeat(3000),
+        exitStatus: { signal: "S".repeat(200) },
+      },
+      c,
+    );
+    expect(messages[0].terminal?.command?.length).toBe(2000);
+    expect(messages[0].terminal?.cwd?.length).toBe(2000);
+    expect(messages[0].terminal?.exitStatus?.signal?.length).toBe(80);
   });
 });

@@ -202,6 +202,8 @@ export function ToolDetails({ details }: { details: ToolDetail[] }) {
             oldPath={detail.oldPath}
             fileType={detail.fileType}
           />
+        ) : detail.kind === "changed" && !detail.operation && !detail.oldPath && !detail.fileType ? (
+          <TextOutput key={index} text={`Changed ${detail.path} (too large to show)`} />
         ) : detail.kind === "changed" ? (
           <ChangedFileRow
             key={index}

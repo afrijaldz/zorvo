@@ -140,7 +140,16 @@ describe("ACP v2 runtime subagents", () => {
     expect(applyV2RuntimeUpdate(runtime, { sessionUpdate: "subagent_update", sessionId: "" }, { now: 1 })).toBe(runtime);
     expect(applyV2RuntimeUpdate(runtime, null, { now: 1 })).toBe(runtime);
   });
+
+  it("clears cancel for a non-object capabilities value, matching the backend", () => {
+    const runtime = fold([
+      { update: { sessionUpdate: "subagent_update", sessionId: "child-1", capabilities: { cancel: {} } } },
+      { update: { sessionUpdate: "subagent_update", sessionId: "child-1", capabilities: true } },
+    ]);
+    expect(runtime.children["child-1"].cancel).toBe(false);
+  });
 });
+
 
 describe("ACP v2 runtime background snapshots", () => {
   it("records a background snapshot from state_update with known and unknown items", () => {
@@ -207,12 +216,12 @@ describe("ACP v2 runtime background snapshots", () => {
       },
       { childSessionId: "child-run", update: { sessionUpdate: "agent_message_chunk", messageId: "m", content: { type: "text", text: "working" } } },
     ]);
-    const tasks = v2ChildTasks(runtime, "s-1");
+    const tasks = v2ChildTasks(runtime);
     expect(tasks?.tasks.map((task) => [task.id, task.label, task.status])).toEqual([
       ["child-run", "Runner", "working"],
       ["child-done", "Finished", "done"],
     ]);
     expect(tasks?.tasks[0]).toMatchObject({ isBackground: true, lastActivityAt: expect.any(Number) });
-    expect(v2ChildTasks(emptyV2Runtime(), "s-1")).toBeNull();
+    expect(v2ChildTasks(emptyV2Runtime())).toBeNull();
   });
 });

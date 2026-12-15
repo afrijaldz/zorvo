@@ -25,19 +25,38 @@ export function encodeBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+/**
+ * Validates base64 and decodes only the newest bytes up to `maxBytes`, so a
+ * huge agent string cannot force a huge allocation before it is bounded.
+ */
+export function decodeTerminalTail(
+  data: string,
+  maxBytes = MAX_TERMINAL_BYTES,
+): { bytes: Uint8Array; truncated: boolean } | null {
+  if (data.length % 4 !== 0 || !BASE64.test(data)) return null;
+  const maxChars = Math.ceil(maxBytes / 3) * 4;
+  const cut = data.length > maxChars;
+  const slice = cut ? data.slice(data.length - maxChars) : data;
+  const bytes = decodeBase64(slice);
+  if (!bytes) return null;
+  if (bytes.length <= maxBytes && !cut) return { bytes, truncated: false };
+  return { bytes: bytes.length > maxBytes ? bytes.slice(bytes.length - maxBytes) : bytes, truncated: true };
+}
+
 /** Appends a base64 chunk to the retained bytes, keeping the newest `MAX_TERMINAL_BYTES`. */
 export function appendTerminalData(
   previous: string | undefined,
   data: string,
 ): { output: string; truncated: boolean } | null {
-  const next = decodeBase64(data);
-  if (!next) return null;
+  const decoded = decodeTerminalTail(data);
+  if (!decoded) return null;
+  const next = decoded.bytes;
   const base = previous ? decodeBase64(previous) : new Uint8Array(0);
-  if (!base) return { output: encodeBase64(next), truncated: next.length > MAX_TERMINAL_BYTES };
+  if (!base) return { output: encodeBase64(next), truncated: decoded.truncated };
   const combined = new Uint8Array(base.length + next.length);
   combined.set(base, 0);
   combined.set(next, base.length);
-  if (combined.length <= MAX_TERMINAL_BYTES) {
+  if (combined.length <= MAX_TERMINAL_BYTES && !decoded.truncated) {
     return { output: encodeBase64(combined), truncated: false };
   }
   return { output: encodeBase64(combined.slice(combined.length - MAX_TERMINAL_BYTES)), truncated: true };
@@ -45,10 +64,9 @@ export function appendTerminalData(
 
 /** An authoritative output snapshot, bounded to the newest bytes. */
 export function terminalSnapshot(data: string): { output: string; truncated: boolean } | null {
-  const bytes = decodeBase64(data);
-  if (!bytes) return null;
-  if (bytes.length <= MAX_TERMINAL_BYTES) return { output: encodeBase64(bytes), truncated: false };
-  return { output: encodeBase64(bytes.slice(bytes.length - MAX_TERMINAL_BYTES)), truncated: true };
+  const decoded = decodeTerminalTail(data);
+  if (!decoded) return null;
+  return { output: encodeBase64(decoded.bytes), truncated: decoded.truncated };
 }
 
 /** Removes terminal escape sequences so output cannot drive the page as a terminal would. */

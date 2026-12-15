@@ -383,6 +383,17 @@ describe("ACP v2 tool calls", () => {
     expect(messages[0].tools?.[0].canCancel).toBeUndefined();
   });
 
+  it("clears cancel when capabilities is not an object, matching the backend", () => {
+    const c = ctx();
+    let messages = applyAcpV2Update(
+      [],
+      toolUpdate("t", { title: "Dev server", status: "in_progress", capabilities: { cancel: {} } }),
+      c,
+    );
+    messages = applyAcpV2Update(messages, toolUpdate("t", { capabilities: true }), c);
+    expect(messages[0].tools?.[0].canCancel).toBeUndefined();
+  });
+
   it("creates an unseen tool from a content chunk and composes chunks with update replacement", () => {
     const c = ctx();
     let messages = applyAcpV2Update(
@@ -658,6 +669,21 @@ describe("ACP v2 session-directed messages", () => {
     messages = applyAcpV2Update(messages, { ...message({ messageId: "sm-2" }), senderSessionId: "child", recipientSessionId: "parent" }, c);
     expect(messages).toHaveLength(3);
     expect(messages[2].sessionMessage).toMatchObject({ senderSessionId: "child", recipientSessionId: "parent" });
+  });
+
+  it("bounds session-message ids, participants and content", () => {
+    const c = ctx();
+    const base = applyAcpV2Update([], message(), c);
+    expect(applyAcpV2Update(base, message({ messageId: "x".repeat(201) }), c)).toBe(base);
+    expect(applyAcpV2Update(base, message({ senderSessionId: "x".repeat(201) }), c)).toBe(base);
+    const big = applyAcpV2Update([], message({ content: [textBlock("x".repeat(60_000))] }), c);
+    expect(big[0].content.length).toBe(50_000);
+    const chunk = applyAcpV2Update(
+      big,
+      { sessionUpdate: "session_message_chunk", messageId: "sm-1", content: textBlock("y".repeat(1000)) },
+      c,
+    );
+    expect(chunk[0].content.length).toBeLessThanOrEqual(50_000);
   });
 
   it("ignores malformed session-directed messages", () => {

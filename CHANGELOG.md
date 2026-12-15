@@ -4,6 +4,10 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ## [Unreleased]
 
+### Fixed
+
+- **Running background tools show in the overview.** A running tool that advertises cancel, such as a Claude Code Workflow, now appears in the Running section with Stop; subagents and shell tasks stay unchanged.
+
 ## [0.28.0] - 2026-12-16
 
 ### Added

@@ -9,10 +9,9 @@ import {
   quietShortText,
   type AgentActivity,
   type AgentTask,
-  type AgentTaskCancel,
 } from './agent-tasks';
 import { isImagePath } from './attachments';
-import { portsOf, shortCommand, wholeCommand, type BackgroundTask } from './background-tasks';
+import { portsOf, shortCommand, wholeCommand, type BackgroundTask, type BackgroundTaskCancel } from './background-tasks';
 import type { CreatedFile } from './created-files';
 import { escapeVisible } from './visible-text';
 import { secondLine, shownTools, subagentTaskOf, waitingToolCallIds, type TaskStatus } from './task-view';
@@ -20,14 +19,14 @@ import { secondLine, shownTools, subagentTaskOf, waitingToolCallIds, type TaskSt
 /** Rows a section shows before "Show N more". */
 export const SECTION_CAP = 5;
 
-/** A subagent or a shell command of the session, as the card lists it. */
+/** A subagent, shell command, or background tool of the session, as the card lists it. */
 export interface OverviewTask {
   key: string;
-  kind: 'subagent' | 'shell';
+  kind: 'subagent' | 'shell' | 'tool';
   title: string;
   /** The title in full when it was shortened: a shell command with its paths. */
   fullTitle?: string;
-  /** "Subagent · Explore · 8 steps", "Shell · localhost:1420". */
+  /** "Subagent · Explore · 8 steps", "Shell · localhost:1420", "Tool". */
   detail: string;
   /** Running and waiting tasks show above; failed ones stay in sight; done ones fold away. */
   state: 'running' | 'needs-you' | 'failed' | 'done';
@@ -38,8 +37,8 @@ export interface OverviewTask {
   tab?: TaskTab;
   /** A background agent's newest activities, shown when its row has no tab. */
   activities?: readonly AgentActivity[];
-  /** ACP v2 child session that can be stopped on its own while it advertises cancel. */
-  cancel?: AgentTaskCancel;
+  /** Work that can be stopped on its own while it advertises cancel. */
+  cancel?: BackgroundTaskCancel;
 }
 
 export interface OverviewInputs {
@@ -107,6 +106,30 @@ function subagentTasks(messages: readonly ChatMessage[], isBusy: boolean): Overv
           tab: { kind: 'subagent', toolId: tool.id },
         };
       });
+  });
+}
+
+/** Running tools that advertise cancel as background work, outside subagents and shell tasks. */
+function runningToolTasks(messages: readonly ChatMessage[], isBusy: boolean): OverviewTask[] {
+  if (!isBusy) return [];
+  let lastUser = -1;
+  messages.forEach((message, index) => {
+    if (message.role === 'user') lastUser = index;
+  });
+  return messages.flatMap((message, index) => {
+    if (index < lastUser) return [];
+    return shownTools(message.tools ?? [])
+      .filter((tool) => tool.status === 'running' && tool.steps === undefined && tool.kind !== 'execute' && tool.canCancel === true)
+      .map((tool): OverviewTask => ({
+        key: `tool:${tool.id}`,
+        kind: 'tool',
+        title: escapeVisible(tool.name),
+        detail: 'Tool',
+        state: 'running',
+        status: 'Running',
+        ...(tool.startedAt === undefined ? {} : { startedAt: tool.startedAt }),
+        cancel: { kind: 'tool_call', id: tool.id },
+      }));
   });
 }
 
@@ -194,6 +217,7 @@ function sourcesOf(messages: readonly ChatMessage[]): Overview['sources'] {
 export function overviewOf(inputs: OverviewInputs): Overview {
   const all = [
     ...subagentTasks(inputs.messages, inputs.isBusy),
+    ...runningToolTasks(inputs.messages, inputs.isBusy),
     ...agentTaskRows(inputs.agentTasks ?? [], inputs.messages, inputs.agentTasksAsOf),
     ...inputs.shellTasks.map(shellTask),
   ].sort(newestFirst);

@@ -99,9 +99,61 @@ describe("overviewOf", () => {
     expect(overview.finished.map((task) => task.status)).toEqual(["Did not finish"]);
   });
 
-  it("leaves out a tool that is not a marked subagent", () => {
+  it("leaves out a running tool that does not advertise cancel", () => {
     const plain = { ...subagent("plain", "running", 5), steps: undefined };
     expect(overviewOf({ ...base, isBusy: true, messages: [user("u1"), reply("a1", [plain], false)] }).tasks).toEqual([]);
+  });
+
+  it("lists a running background tool that advertises cancel as its own task", () => {
+    const workflow: ToolExecution = {
+      id: "wf1",
+      name: "Workflow: Review: review:migration-prod",
+      kind: "other",
+      status: "running",
+      startedAt: 35,
+      canCancel: true,
+    };
+    const overview = overviewOf({
+      ...base,
+      isBusy: true,
+      messages: [user("u1"), reply("a1", [workflow], false)],
+    });
+    expect(overview.tasks).toEqual([
+      expect.objectContaining({
+        key: "tool:wf1",
+        kind: "tool",
+        title: "Workflow: Review: review:migration-prod",
+        detail: "Tool",
+        state: "running",
+        status: "Running",
+        startedAt: 35,
+        cancel: { kind: "tool_call", id: "wf1" },
+      }),
+    ]);
+    expect(overview.tasks[0].tab).toBeUndefined();
+    expect(overview.runningCount).toBe(1);
+  });
+
+  it("leaves finished or older-turn running background tools out of the task list", () => {
+    const workflow = (id: string, status: ToolExecution["status"]): ToolExecution => ({
+      id,
+      name: `Workflow: ${id}`,
+      kind: "other",
+      status,
+      canCancel: true,
+    });
+    const overview = overviewOf({
+      ...base,
+      isBusy: true,
+      messages: [
+        user("u1"),
+        reply("a1", [workflow("old", "running")]),
+        user("u2"),
+        reply("a2", [workflow("done", "completed")], false),
+      ],
+    });
+    expect(overview.tasks).toEqual([]);
+    expect(overview.finished).toEqual([]);
   });
 
   it("lists the files the user attached, newest first, each once", () => {

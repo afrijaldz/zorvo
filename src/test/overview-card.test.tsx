@@ -118,7 +118,7 @@ describe("OverviewCard", () => {
 
     fireEvent.click(stop);
 
-    expect(onCancelTask).toHaveBeenCalledWith(cancelable);
+    expect(onCancelTask).toHaveBeenCalledWith("s-1", cancelable);
     expect(stop).toHaveTextContent("Stopping…");
     expect(stop).toBeDisabled();
     await act(async () => {
@@ -143,13 +143,26 @@ describe("OverviewCard", () => {
 
     fireEvent.click(stop);
 
-    expect(onCancelTask).toHaveBeenCalledWith(cancelable);
+    expect(onCancelTask).toHaveBeenCalledWith("s-1", cancelable);
     await waitFor(() => expect(stop).not.toBeDisabled());
     expect(stop).toHaveTextContent("Stop");
 
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(within(running).getByRole("list", { name: "Recent activity of Audit ACP" })).toHaveTextContent("newest.rs");
+  });
+
+  it("does not offer Stop on a background agent that is waiting for the user", () => {
+    const waiting = task("bg-w", "needs-you", {
+      tab: undefined,
+      title: "Approve deploy",
+      detail: "Subagent",
+      status: "Needs you",
+      cancel: { kind: "subagent", id: "bg-w" },
+    });
+    const { card } = show({ tasks: [waiting], runningCount: 1 });
+    const running = section(card, /^Running/);
+    expect(within(running).queryByRole("button", { name: "Stop Approve deploy" })).toBeNull();
   });
 
   it("opens a background agent's recent activity in place, with no tab to open", () => {

@@ -833,10 +833,10 @@ export default function App() {
     taskTabs.open(sessionId, tab);
     inspector.show("tasks");
   };
-  const cancelAgentTask = async (task: OverviewTask): Promise<boolean> => {
-    if (!activeSessionId || !task.cancel) return false;
+  const cancelAgentTask = async (sessionId: string, task: OverviewTask): Promise<boolean> => {
+    if (!task.cancel) return false;
     try {
-      await acp.cancelWork(activeSessionId, task.cancel.kind, task.cancel.id);
+      await acp.cancelWork(sessionId, task.cancel.kind, task.cancel.id);
       return true;
     } catch (error) {
       reportError(`Could not stop ${task.title}: ${String(error)}`);

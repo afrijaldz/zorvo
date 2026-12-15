@@ -67,8 +67,8 @@ export interface OverviewCardProps {
   returnFocusTo?: RefObject<HTMLButtonElement | null>;
   onShowTab: (tab: "changes" | "files") => void;
   onOpenTask: (tab: TaskTab) => void;
-  /** Stops a background agent that advertises cancel; resolves false after reporting failure. */
-  onCancelTask?: (task: OverviewTask) => Promise<boolean>;
+  /** Stops a background agent that advertises cancel; receives the card's session id and resolves false after reporting failure. */
+  onCancelTask?: (sessionId: string, task: OverviewTask) => Promise<boolean>;
   onOpenPage: (artifactId: string) => void;
   onOpenFile: (relative: string) => void;
   onOpenUrl: (url: string) => void;
@@ -152,7 +152,7 @@ function StopAgentTask({
     if (!cancel || task.state !== "running") setIsStopping(false);
   }, [cancel, task.state]);
 
-  if (!cancel || !onCancelTask) return null;
+  if (!cancel || !onCancelTask || task.state !== "running") return null;
   const stop = () => {
     setIsStopping(true);
     void onCancelTask(task).then((stopped) => {
@@ -521,7 +521,11 @@ export function OverviewCard({
         >
           {environment}
         </Section>
-        <RunningSection overview={overview} onOpenTask={onOpenTask} onCancelTask={onCancelTask} />
+        <RunningSection
+          overview={overview}
+          onOpenTask={onOpenTask}
+          onCancelTask={onCancelTask ? (task) => onCancelTask(sessionId, task) : undefined}
+        />
         {overview.sources.length > 0 && (
           <Section id="overview-sources" title="Sources" count={overview.sources.length}>
             {overview.sources.map((source) => (

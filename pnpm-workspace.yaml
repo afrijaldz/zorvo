@@ -78,6 +78,7 @@ allowBuilds:
 # Patched versions for packages that development tools pin or resolve to vulnerable versions:
 # - @cloudflare/vitest-pool-workers -> zod 4.4.3, miniflare -> undici 7.29.0, sharp 0.35.2, ws 8.21.0 (#49)
 # - eslint 10.15.0 -> cross-spawn 7.0.6 (#48)
+# - eslint 10.16.0 -> minimatch 11.0.9 (#50)
 # None of these ship in Zorvo.app or the deployed Worker.
 overrides:
   "undici@7.29.0": 7.30.1
@@ -85,3 +86,4 @@ overrides:
   "zod@4.4.3": 4.6.7
   "ws@8.21.0": 8.23.0
   "cross-spawn@7.0.6": 7.1.2
+  "minimatch@11.0.9": 11.0.12

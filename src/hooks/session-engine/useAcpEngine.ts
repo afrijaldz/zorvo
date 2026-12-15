@@ -699,7 +699,16 @@ export function useAcpEngine({
     }
     const hidden = toolsDue ? withToolsContext(carried, toolsDue) : carried;
     if ((protocolRef.current.get(sessionId) ?? 'v1') === 'v2') {
-      updateNow(sessionId, (prev) => prev.map((m) => (m.id === promptMessage.id ? withPendingPrompt(m) : m)));
+      updateNow(sessionId, (prev) =>
+        prev.map((m) => {
+          if (m.id === promptMessage.id) return withPendingPrompt(m);
+          if (m.role === 'user' && m.acpPending) {
+            const { acpPending: _pending, ...rest } = m;
+            return rest;
+          }
+          return m;
+        }),
+      );
     }
     try {
       await acp.prompt(sessionId, hidden ? `${hidden}\n\n${promptMessage.content}` : promptMessage.content, promptMessage.attachments);

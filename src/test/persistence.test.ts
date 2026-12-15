@@ -953,7 +953,6 @@ describe("normalizeTranscript - ACP v2 fields", () => {
         ...base,
         acpMessageId: "a-1",
         acpThoughtId: "t-1",
-        acpOptimistic: true,
         acpMeta: { "claudeCode/toolName": "Read", nested: { ok: true } },
         acpThoughtMeta: { raw: 1 },
         tools: [{ ...tool, acpMeta: { keep: "yes" } }],
@@ -962,6 +961,12 @@ describe("normalizeTranscript - ACP v2 fields", () => {
 
     const loaded = normalizeTranscript(JSON.parse(JSON.stringify(saved)));
     expect(loaded).toEqual(saved);
+
+    const [optimistic] = normalizeTranscript([
+      { ...base, role: "user", acpOptimistic: true, acpPending: true },
+    ]);
+    expect(optimistic).not.toHaveProperty("acpOptimistic");
+    expect(optimistic).not.toHaveProperty("acpPending");
   });
 
   it("drops malformed ids and metadata and the transient pending flag", () => {

@@ -57,6 +57,12 @@ const CONTEXT_USAGE_TIMEOUT: Duration = Duration::from_secs(5);
 const AGENT_TASKS_TIMEOUT: Duration = Duration::from_secs(5);
 /// JSON-RPC "method not found", returned for client methods we do not offer.
 const METHOD_NOT_FOUND: i64 = -32601;
+/// JSON-RPC "resource not found", returned by a session-scoped request for a gone session.
+const UNKNOWN_SESSION: i64 = -32002;
+/// What a session-scoped request for a gone session reports to the UI.
+pub const SESSION_ENDED: &str = "The session has ended.";
+/// How long a stopped v2 session waits for `session/close`.
+const SESSION_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Signing in may wait for the user to finish in a browser.
 const AUTHENTICATE_TIMEOUT: Duration = Duration::from_secs(300);
 /// Starts the error of a session that needs a sign-in; the agent's auth methods follow as JSON.
@@ -160,6 +166,40 @@ fn mcp_servers_for(
             })
             .collect(),
     )
+}
+
+/// The error a session-scoped request reads as: a gone session is "session
+/// ended", any other agent error keeps the method name.
+fn session_failed(method: &str, error: &Value) -> String {
+    if error["code"].as_i64() == Some(UNKNOWN_SESSION) {
+        SESSION_ENDED.to_string()
+    } else {
+        format!("{} failed: {}", method, error_message(error))
+    }
+}
+
+fn session_request(
+    connection: &AcpConnection,
+    method: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<Value, String> {
+    match connection.request_raw(method, params, timeout)? {
+        Ok(value) => Ok(value),
+        Err(error) => Err(session_failed(method, &error)),
+    }
+}
+
+fn delete_agent_session(connection: &AcpConnection, acp_session_id: &str) -> Result<(), String> {
+    match connection.request_raw(
+        "session/delete",
+        json!({ "sessionId": acp_session_id }),
+        SESSION_REQUEST_TIMEOUT,
+    )? {
+        Ok(_) => Ok(()),
+        Err(error) if error["code"].as_i64() == Some(UNKNOWN_SESSION) => Ok(()),
+        Err(error) => Err(session_failed("session/delete", &error)),
+    }
 }
 
 /// The params of a request that opens a session, with the launch's `_meta` when it carries one.
@@ -1172,12 +1212,16 @@ impl AcpManager {
                 // A private source's fork runs on NEAR AI too: its credit and key
                 // refusals read as `PRIVATE_CREDITS:` like an open's.
                 .map_err(|error| {
-                    private
-                        .then(|| private_credits_error(&error))
-                        .flatten()
-                        .unwrap_or_else(|| {
-                            format!("session/fork failed: {}", error_message(&error))
-                        })
+                    if error["code"].as_i64() == Some(UNKNOWN_SESSION) {
+                        SESSION_ENDED.to_string()
+                    } else {
+                        private
+                            .then(|| private_credits_error(&error))
+                            .flatten()
+                            .unwrap_or_else(|| {
+                                format!("session/fork failed: {}", error_message(&error))
+                            })
+                    }
                 })?;
             started_session(response, capabilities, traits.protocol)
         })();
@@ -1271,7 +1315,10 @@ impl AcpManager {
                 let stop_reason = result
                     .map(|r| r["stopReason"].as_str().unwrap_or("end_turn").to_string())
                     .map_err(|e| {
-                        if let Some(credits) = private.then(|| private_credits_error(&e)).flatten()
+                        if e["code"].as_i64() == Some(UNKNOWN_SESSION) {
+                            SESSION_ENDED.to_string()
+                        } else if let Some(credits) =
+                            private.then(|| private_credits_error(&e)).flatten()
                         {
                             credits
                         } else if is_auth_required(&e, offers_sign_in(&auth_methods)) {
@@ -1376,13 +1423,13 @@ impl AcpManager {
 
     pub fn set_mode(&self, app_session_id: &str, mode_id: &str) -> Result<(), String> {
         let (connection, acp_id) = self.connection_for(app_session_id)?;
-        connection
-            .request(
-                "session/set_mode",
-                json!({ "sessionId": acp_id, "modeId": mode_id }),
-                SESSION_REQUEST_TIMEOUT,
-            )
-            .map(|_| ())
+        session_request(
+            &connection,
+            "session/set_mode",
+            json!({ "sessionId": acp_id, "modeId": mode_id }),
+            SESSION_REQUEST_TIMEOUT,
+        )
+        .map(|_| ())
     }
 
     /// Sets the model of a session whose agent reported `models` (the unstable
@@ -1394,13 +1441,13 @@ impl AcpManager {
             return Err(PrivateError::ModelLocked.into());
         }
         let (connection, acp_id) = self.connection_for(app_session_id)?;
-        connection
-            .request(
-                "session/set_model",
-                json!({ "sessionId": acp_id, "modelId": model_id }),
-                SESSION_REQUEST_TIMEOUT,
-            )
-            .map(|_| ())
+        session_request(
+            &connection,
+            "session/set_model",
+            json!({ "sessionId": acp_id, "modelId": model_id }),
+            SESSION_REQUEST_TIMEOUT,
+        )
+        .map(|_| ())
     }
 
     /// What fills the session's context window, as Qwen Code reports it
@@ -1411,7 +1458,8 @@ impl AcpManager {
         app_session_id: &str,
     ) -> Result<context_usage::ContextBreakdown, String> {
         let (connection, acp_id) = self.connection_for(app_session_id)?;
-        let answer = connection.request(
+        let answer = session_request(
+            &connection,
             context_usage::CONTEXT_USAGE_METHOD,
             json!({ "sessionId": acp_id, "detail": true }),
             CONTEXT_USAGE_TIMEOUT,
@@ -1424,7 +1472,8 @@ impl AcpManager {
     /// method, which is an error here.
     pub fn agent_tasks(&self, app_session_id: &str) -> Result<agent_tasks::AgentTasks, String> {
         let (connection, acp_id) = self.connection_for(app_session_id)?;
-        let answer = connection.request(
+        let answer = session_request(
+            &connection,
             agent_tasks::TASKS_METHOD,
             json!({ "sessionId": acp_id }),
             AGENT_TASKS_TIMEOUT,
@@ -1453,7 +1502,8 @@ impl AcpManager {
         if model_locked {
             return Err(PrivateError::ModelLocked.into());
         }
-        let response = connection.request(
+        let response = session_request(
+            &connection,
             "session/set_config_option",
             config_option_params(protocol, is_boolean, &acp_id, config_id, value)?,
             SESSION_REQUEST_TIMEOUT,
@@ -1469,6 +1519,96 @@ impl AcpManager {
             }
         }
         Ok(options)
+    }
+
+    /// Deletes the agent's session when it advertises `session/delete`. An
+    /// active session uses its connection; an ended one reconnects through
+    /// `launch`. A gone session (`-32002`) counts as deleted.
+    pub fn delete_session(
+        &self,
+        app_session_id: &str,
+        cwd: &str,
+        acp_session_id: &str,
+        launch: impl FnOnce() -> Result<AcpLaunch, String>,
+    ) -> Result<(), String> {
+        validate_cwd(cwd)?;
+        if let Ok((connection, acp_id, supports)) = self.with_entry(app_session_id, |entry| {
+            (
+                Arc::clone(&entry.connection),
+                entry.acp_session_id.clone(),
+                capabilities_of(&entry.init, entry.protocol).delete,
+            )
+        }) {
+            if !supports {
+                return Ok(());
+            }
+            return delete_agent_session(&connection, &acp_id);
+        }
+        if acp_session_id.is_empty() {
+            return Ok(());
+        }
+        let launch = launch()?;
+        let (connection, init) = self.connect(cwd, &launch)?;
+        let version = AcpVersion::selected(&init)?;
+        let supports = capabilities_of(&init, version).delete;
+        let result = if supports {
+            delete_agent_session(&connection, acp_session_id)
+        } else {
+            Ok(())
+        };
+        connection.kill();
+        result
+    }
+
+    /// Sets the agent's title for a session when it advertises
+    /// `session/set_title`; an active session uses its connection, an ended
+    /// one reconnects through `launch`.
+    pub fn set_session_title(
+        &self,
+        app_session_id: &str,
+        cwd: &str,
+        acp_session_id: &str,
+        title: &str,
+        launch: impl FnOnce() -> Result<AcpLaunch, String>,
+    ) -> Result<(), String> {
+        validate_cwd(cwd)?;
+        if let Ok((connection, acp_id, supports)) = self.with_entry(app_session_id, |entry| {
+            (
+                Arc::clone(&entry.connection),
+                entry.acp_session_id.clone(),
+                capabilities_of(&entry.init, entry.protocol).title,
+            )
+        }) {
+            if !supports {
+                return Ok(());
+            }
+            return session_request(
+                &connection,
+                "session/set_title",
+                json!({ "sessionId": acp_id, "title": title }),
+                SESSION_REQUEST_TIMEOUT,
+            )
+            .map(|_| ());
+        }
+        if acp_session_id.is_empty() {
+            return Ok(());
+        }
+        let launch = launch()?;
+        let (connection, init) = self.connect(cwd, &launch)?;
+        let version = AcpVersion::selected(&init)?;
+        let result = if capabilities_of(&init, version).title {
+            session_request(
+                &connection,
+                "session/set_title",
+                json!({ "sessionId": acp_session_id, "title": title }),
+                SESSION_REQUEST_TIMEOUT,
+            )
+            .map(|_| ())
+        } else {
+            Ok(())
+        };
+        connection.kill();
+        result
     }
 
     /// The agent's own id for a running session, e.g. to find the agent's log of it.
@@ -1614,10 +1754,16 @@ impl AcpManager {
         });
         // A shared connection stays alive for its other sessions, and a parked one is reused:
         // in both, the turn this session was running is ended now.
-        let cancel = entry
+        let halt = entry
             .as_ref()
             .filter(|entry| entry.connection.is_alive())
-            .map(|entry| (Arc::clone(&entry.connection), entry.acp_session_id.clone()));
+            .map(|entry| {
+                (
+                    Arc::clone(&entry.connection),
+                    entry.acp_session_id.clone(),
+                    entry.protocol,
+                )
+            });
         let unused = entry.filter(|entry| {
             !routes
                 .sessions
@@ -1651,9 +1797,17 @@ impl AcpManager {
             None => Vec::new(),
         };
         drop(routes);
-        if let Some((connection, acp_session_id)) = cancel {
+        if let Some((connection, acp_session_id, protocol)) = halt {
             // The agent may still be working: end that turn now, so a reused process starts idle.
-            let _ = connection.notify("session/cancel", json!({ "sessionId": acp_session_id }));
+            if protocol == AcpVersion::V2 {
+                let _ = connection.request_raw(
+                    "session/close",
+                    json!({ "sessionId": acp_session_id }),
+                    SESSION_CLOSE_TIMEOUT,
+                );
+            } else {
+                let _ = connection.notify("session/cancel", json!({ "sessionId": acp_session_id }));
+            }
         }
         if parked_any {
             self.ensure_reaper();

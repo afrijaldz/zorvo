@@ -1,5 +1,15 @@
 import { describe, it, expect } from "vitest";
-import { isUnknownSessionError } from "../lib/acp-load-error";
+import { isSessionGoneError, isUnknownSessionError, SESSION_ENDED } from "../lib/acp-load-error";
+
+describe("isSessionGoneError", () => {
+  it("recognizes both the backend's stopped session and the agent's gone session", () => {
+    expect(isSessionGoneError("Session 's-1' not found")).toBe(true);
+    expect(isSessionGoneError("Session 's-1' not found: its agent is gone")).toBe(true);
+    expect(isSessionGoneError(SESSION_ENDED)).toBe(true);
+    expect(isSessionGoneError("session/prompt failed: Internal error")).toBe(false);
+    expect(isSessionGoneError(new Error("The session has ended."))).toBe(false);
+  });
+});
 
 describe("isUnknownSessionError", () => {
   it("is true when the agent answers the load that it does not know the session", () => {

@@ -132,9 +132,13 @@ fn read_pages(
                         break;
                     }
                 }
-                // A missing or empty cursor is the end; a cursor is otherwise
-                // opaque and passed back exactly as the agent gave it.
-                let next = page["nextCursor"].as_str().filter(|next| !next.is_empty());
+                // v2 ends only on an omitted or null cursor, so an empty string is
+                // a valid opaque cursor there; v1 keeps its old empty-is-end rule.
+                let next = if version == AcpVersion::V2 {
+                    page["nextCursor"].as_str()
+                } else {
+                    page["nextCursor"].as_str().filter(|next| !next.is_empty())
+                };
                 if sessions.len() >= MAX_LISTED_SESSIONS {
                     // The cap only truncates the list when this page has
                     // entries left or another page follows.

@@ -1,3 +1,5 @@
+import { SESSION_ENDED } from './acp-load-error';
+
 /** What the user reads about a failed turn: a plain summary, one hint, and the agent's own words on request. */
 export interface TurnErrorExplanation {
   /** The notice's title: what happened, in a few words. */
@@ -19,6 +21,7 @@ const NETWORK_FAILURE = /fetch failed|ECONNRESET|ETIMEDOUT|ENOTFOUND|network/i;
  */
 export function explainTurnError(agentName: string | undefined, error: string): TurnErrorExplanation {
   const raw = error.trim();
+  if (raw === SESSION_ENDED) return { title: SESSION_ENDED, summary: SESSION_ENDED };
   if (!raw) return { title: "The agent's turn failed.", summary: "The agent's turn failed." };
   if (NETWORK_FAILURE.test(raw)) {
     const summary = `${agentName ?? "The agent"} could not reach the network.`;

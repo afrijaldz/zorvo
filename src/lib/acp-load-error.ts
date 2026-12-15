@@ -1,6 +1,9 @@
 /** Starts the backend's error when the agent itself answered `session/load` or `session/resume` with an error. */
 const SESSION_REFUSED_PREFIXES = ['session/load failed:', 'session/resume failed:'];
 
+/** The backend's words for a session-scoped request whose session the agent no longer has. */
+export const SESSION_ENDED = 'The session has ended.';
+
 /**
  * True when the agent answered `session/load` or `session/resume` that it does
  * not know the session (ACP's "Resource not found", or an agent's own "not
@@ -16,7 +19,14 @@ export function isUnknownSessionError(error: unknown): boolean {
   );
 }
 
-/** True when the backend says it has no such session: its agent is gone (the backend words it `Session '<id>' not found`). */
+/**
+ * True when the backend says it has no such session: its agent is gone (the
+ * backend words it `Session '<id>' not found`), or the agent answered a
+ * session-scoped request with ACP's gone-session error.
+ */
 export function isSessionGoneError(error: unknown): boolean {
-  return typeof error === 'string' && /^Session '[^']*' not found/.test(error);
+  return (
+    typeof error === 'string' &&
+    (error === SESSION_ENDED || /^Session '[^']*' not found/.test(error))
+  );
 }

@@ -1033,6 +1033,38 @@ pub fn acp_set_config_option(
     manager.set_config_option(&session_id, &config_id, &value)
 }
 
+/// Deletes the agent's own session when it offers `session/delete`. The
+/// session may still be active or already stopped.
+#[tauri::command(async)]
+pub fn acp_delete_session(
+    manager: State<'_, AcpManager>,
+    store: State<'_, AppStore>,
+    session_id: String,
+    profile_id: String,
+    cwd: String,
+    acp_session_id: String,
+) -> Result<(), String> {
+    manager.delete_session(&session_id, &cwd, &acp_session_id, || {
+        launch_in_workspace(&store, &cwd, &profile_id)
+    })
+}
+
+/// Sets the agent's title for a session when it offers `session/set_title`.
+#[tauri::command(async)]
+pub fn acp_set_title(
+    manager: State<'_, AcpManager>,
+    store: State<'_, AppStore>,
+    session_id: String,
+    profile_id: String,
+    cwd: String,
+    acp_session_id: String,
+    title: String,
+) -> Result<(), String> {
+    manager.set_session_title(&session_id, &cwd, &acp_session_id, &title, || {
+        launch_in_workspace(&store, &cwd, &profile_id)
+    })
+}
+
 /// What fills the session's context window. Only Qwen Code answers; the
 /// webview asks only for its sessions and sends nothing but the session id.
 #[tauri::command(async)]

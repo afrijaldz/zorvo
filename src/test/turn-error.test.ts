@@ -1,7 +1,14 @@
 import { describe, it, expect } from "vitest";
+import { SESSION_ENDED } from "../lib/acp-load-error";
 import { explainTurnError } from "../lib/turn-error";
 
 describe("explainTurnError", () => {
+  it("reports a gone session as session ended, not a generic agent failure", () => {
+    expect(explainTurnError("Claude Code", SESSION_ENDED)).toEqual({
+      title: SESSION_ENDED,
+      summary: SESSION_ENDED,
+    });
+  });
   it.each([
     "exception TypeError: fetch failed sending request",
     "read ECONNRESET",

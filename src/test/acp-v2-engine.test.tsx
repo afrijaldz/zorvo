@@ -41,6 +41,7 @@ const SESSION: Session = {
 function renderEngine(session: Session = SESSION) {
   let transcript: ChatMessage[] = [];
   const reportError = vi.fn();
+  const patchSession = vi.fn();
   const { result } = renderHook(() =>
     useAcpEngine({
       sessions: [session],
@@ -48,7 +49,7 @@ function renderEngine(session: Session = SESSION) {
       updateMessages: (_id, change) => {
         transcript = change(transcript);
       },
-      patchSession: () => {},
+      patchSession,
       reportError,
       rememberOptions: () => {},
       onAuthRequired: () => {},
@@ -65,6 +66,7 @@ function renderEngine(session: Session = SESSION) {
   return {
     result,
     reportError,
+    patchSession,
     messages: () => transcript,
     emit,
     emitUpdate,
@@ -121,6 +123,17 @@ describe("ACP v2 engine flows", () => {
     expect(users).toHaveLength(2);
     expect(users[1]).toMatchObject({ content: "shown prompt", acpMessageId: "msg-u2" });
     expect(users[1].acpPending).toBeUndefined();
+  });
+
+  it("maps a v2 session_info_update title onto the session", async () => {
+    stubStart();
+    const engine = renderEngine();
+    await engine.start("hidden prompt");
+
+    await engine.emitUpdate({ sessionUpdate: "session_info_update", title: "Agent title" }, "v2");
+    await engine.emitUpdate({ sessionUpdate: "session_info_update", title: null }, "v2");
+
+    expect(engine.patchSession).toHaveBeenCalledWith(SESSION.id, { name: "Agent title", titleSource: undefined });
   });
 
   it("ends replay mode on replay_complete so earlier updates are replayed and later ones are live", async () => {

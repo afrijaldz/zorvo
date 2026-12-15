@@ -350,10 +350,8 @@ export function v2ChildTasks(runtime: V2SessionRuntime | undefined): AgentTasks 
         listed.has(child.sessionId),
     )
     .map((child): AgentTask => {
-      const status =
-        isWorkingState(child.state) || childHasBackgroundWork(child)
-          ? 'working'
-          : taskStatusOf(child.state);
+      const foreground = isWorkingState(child.state);
+      const status = foreground || childHasBackgroundWork(child) ? 'working' : taskStatusOf(child.state);
       const ended = status === 'working' || status === 'unknown' ? undefined : child.updatedAt;
       const activities: AgentActivity[] = child.activities.map((activity) => ({
         name: activity.name,
@@ -371,6 +369,9 @@ export function v2ChildTasks(runtime: V2SessionRuntime | undefined): AgentTasks 
         lastActivityAt: child.updatedAt,
         isBackground: true,
         activities,
+        ...(foreground && child.cancel
+          ? { cancel: { kind: 'subagent' as const, id: child.sessionId } }
+          : {}),
       };
     });
   if (tasks.length === 0) return null;

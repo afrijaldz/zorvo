@@ -35,7 +35,7 @@ import type { ReviewSlot } from "./hooks/useReviewMessage";
 import { useSecretGuard } from "./hooks/useSecretGuard";
 import { useTurnsEnded } from "./hooks/useTurnsEnded";
 import { usePullRequestsWiring } from "./hooks/usePullRequestsWiring";
-import { overviewOf } from "./lib/session-overview";
+import { overviewOf, type OverviewTask } from "./lib/session-overview";
 import { useOverviewCollapse } from "./hooks/useOverviewCollapse";
 import { OverviewCard } from "./components/overview/OverviewCard";
 import { useAgentWork } from "./hooks/useAgentWork";
@@ -832,6 +832,16 @@ export default function App() {
   const openTask = (sessionId: string, tab: TaskTab) => {
     taskTabs.open(sessionId, tab);
     inspector.show("tasks");
+  };
+  const cancelAgentTask = async (task: OverviewTask): Promise<boolean> => {
+    if (!activeSessionId || !task.cancel) return false;
+    try {
+      await acp.cancelWork(activeSessionId, task.cancel.kind, task.cancel.id);
+      return true;
+    } catch (error) {
+      reportError(`Could not stop ${task.title}: ${String(error)}`);
+      return false;
+    }
   };
   const sessionShellTasks = useMemo(
     () => backgroundTasks.tasks.filter((task) => task.kind === "shell" && task.sessionId === activeSessionId),
@@ -2233,6 +2243,7 @@ export default function App() {
                   returnFocusTo={overviewButtonRef}
                   onShowTab={(tab) => inspector.show(tab)}
                   onOpenTask={(tab) => openTask(activeSession.id, tab)}
+                  onCancelTask={cancelAgentTask}
                   onOpenPage={(artifactId) => {
                     inspector.viewArtifact({ artifactId, version: null });
                     inspector.show("artifacts");

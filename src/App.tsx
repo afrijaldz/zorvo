@@ -63,6 +63,7 @@ import { usePersistedState } from "./hooks/usePersistedState";
 import { useAllAgentTasks } from "./hooks/useAgentTasks";
 import { isWorkingTask } from "./lib/agent-tasks";
 import { mergeAgentTasks } from "./lib/child-session-tasks";
+import { v2ChildTasks } from "./lib/acp-v2-state";
 import { useBackgroundTasks } from "./hooks/useBackgroundTasks";
 import { useNextStep } from "./hooks/useNextStep";
 import { requestBrowserOpen } from "./lib/browser";
@@ -717,6 +718,8 @@ export default function App() {
     portsFor: activeSessionId ?? null,
     // Declared further down and only ever called from a click.
     stopAgent: (id) => handleInterrupt(id),
+    cancelWork: acp.cancelWork,
+    v2Runtime: acp.v2Runtime,
     onError: reportError,
   });
   const overviewCollapse = useOverviewCollapse();
@@ -734,13 +737,24 @@ export default function App() {
     transcripts,
     turnKeys: agentTaskTurnKeys,
   });
-  const agentTasksOf = (sessionId: string) => mergeAgentTasks(allAgentTasks[sessionId], acp.childTasks[sessionId]);
+  const agentTasksOf = (sessionId: string) =>
+    mergeAgentTasks(
+      mergeAgentTasks(allAgentTasks[sessionId], acp.childTasks[sessionId]),
+      v2ChildTasks(acp.v2Runtime[sessionId]),
+    );
   const agentTasks = useMemo(
-    () => (activeSession ? mergeAgentTasks(allAgentTasks[activeSession.id], acp.childTasks[activeSession.id]) : null),
-    [activeSession, allAgentTasks, acp.childTasks],
+    () =>
+      activeSession
+        ? mergeAgentTasks(
+            mergeAgentTasks(allAgentTasks[activeSession.id], acp.childTasks[activeSession.id]),
+            v2ChildTasks(acp.v2Runtime[activeSession.id]),
+          )
+        : null,
+    [activeSession, allAgentTasks, acp.childTasks, acp.v2Runtime],
   );
   const isSessionStarting = (sessionId: string) => acp.isStarting(sessionId) || isRestarting(sessionId);
   const hasBackgroundTasks = (sessionId: string) =>
+    acp.hasBackgroundWork(sessionId) ||
     backgroundTasks.tasks.some((task) => task.kind === "shell" && task.sessionId === sessionId) ||
     (agentTasksOf(sessionId)?.tasks.some(isWorkingTask) ?? false);
   const inspectorTabs = offeredTabs({

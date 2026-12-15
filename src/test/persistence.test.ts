@@ -991,4 +991,74 @@ describe("normalizeTranscript - ACP v2 fields", () => {
     expect(message.tools?.[0]).not.toHaveProperty("acpMeta");
     expect(message.tools?.[1]).not.toHaveProperty("acpMeta");
   });
+
+  it("keeps ACP v2 diff metadata and patch-less file rows", () => {
+    const saved = [
+      {
+        ...base,
+        tools: [
+          {
+            ...tool,
+            details: [
+              {
+                kind: "diff",
+                path: "/r/b.ts",
+                isNewFile: false,
+                rows: [{ kind: "added", text: "x" }],
+                operation: "move",
+                oldPath: "/r/a.ts",
+                fileType: "text",
+              },
+              { kind: "changed", path: "/r/n.ts", isNewFile: true, operation: "add", fileType: "binary" },
+            ],
+          },
+        ],
+      },
+    ];
+    const [message] = normalizeTranscript(saved);
+    expect(message.tools?.[0].details).toEqual(saved[0].tools[0].details);
+  });
+
+  it("validates saved terminals and session-directed messages and drops live cancel flags", () => {
+    const output = Buffer.from("ok\n", "utf8").toString("base64");
+    const [message] = normalizeTranscript([
+      {
+        ...base,
+        terminal: {
+          terminalId: "term-1",
+          command: "cargo test",
+          size: { cols: 80, rows: 24 },
+          output,
+          exitStatus: { exitCode: 0 },
+          canCancel: true,
+        },
+        sessionMessage: {
+          messageId: "sm-1",
+          senderSessionId: "parent",
+          recipientSessionId: "child",
+          bogus: true,
+        },
+        tools: [{ ...tool, canCancel: true }],
+      },
+    ]);
+    expect(message.terminal).toEqual({
+      terminalId: "term-1",
+      command: "cargo test",
+      size: { cols: 80, rows: 24 },
+      output,
+      exitStatus: { exitCode: 0 },
+    });
+    expect(message.sessionMessage).toEqual({
+      messageId: "sm-1",
+      senderSessionId: "parent",
+      recipientSessionId: "child",
+    });
+    expect(message.tools?.[0]).not.toHaveProperty("canCancel");
+
+    const [bad] = normalizeTranscript([
+      { ...base, terminal: { terminalId: "" }, sessionMessage: { messageId: 3 } },
+    ]);
+    expect(bad).not.toHaveProperty("terminal");
+    expect(bad).not.toHaveProperty("sessionMessage");
+  });
 });

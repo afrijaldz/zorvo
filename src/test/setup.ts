@@ -117,6 +117,7 @@ function handleStoreCommand(cmd: string, args: StoreArgs | undefined): Promise<u
     case "acp_set_model":
     case "acp_delete_session":
     case "acp_set_title":
+    case "acp_cancel_work":
     case "acp_stop_session":
       return Promise.resolve(undefined);
     case "write_fork_handoff":

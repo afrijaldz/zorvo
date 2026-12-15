@@ -865,6 +865,7 @@ pub fn run() {
             acp::commands::acp_set_config_option,
             acp::commands::acp_delete_session,
             acp::commands::acp_set_title,
+            acp::commands::acp_cancel_work,
             acp::commands::acp_qwen_last_api_error,
             acp::commands::acp_context_usage,
             acp::commands::acp_agent_tasks,

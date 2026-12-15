@@ -89,6 +89,8 @@ impl AcpManager {
                 // v2 has one reopen method, `session/resume`, and asks for the
                 // history with `replayFrom`; v1 still chooses load or resume.
                 let (method, replay) = if version == AcpVersion::V2 {
+                    // A resumed parent discards the child state and capabilities it held.
+                    self.clear_children(app_session_id);
                     (ReopenMethod::Resume, purpose == ReopenPurpose::Import)
                 } else {
                     let Some(method) = reopen_method(&capabilities, purpose) else {

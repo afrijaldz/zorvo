@@ -32,6 +32,7 @@ import { parseArtifactCard } from './artifacts';
 import { WORKER_STATES, type WorkerState } from './workers';
 import { toCommands, toConfigOptions, toModels, toModes } from '../hooks/useAcpSessions';
 import { validMeta } from './acp-meta';
+import { decodeTerminalTail, encodeBase64, MAX_TERMINAL_BYTES } from './terminal-output';
 
 export const STATE_VERSION = 2;
 
@@ -520,6 +521,80 @@ function withValidNote(message: ChatMessage): ChatMessage {
   };
 }
 
+/** A saved display terminal keeps its id, bounded output and exit state; cancel capability is live only. */
+function withValidTerminal(message: ChatMessage): ChatMessage {
+  if (!('terminal' in message)) return message;
+  const { terminal, ...rest } = message;
+  if (!isObject(terminal)) return rest as ChatMessage;
+  const terminalId = terminal.terminalId;
+  if (typeof terminalId !== 'string' || terminalId === '' || terminalId.length > 200) return rest as ChatMessage;
+  const decoded =
+    typeof terminal.output === 'string' ? decodeTerminalTail(terminal.output, MAX_TERMINAL_BYTES) : null;
+  const bounded = decoded
+    ? {
+        output: encodeBase64(decoded.bytes),
+        truncated: decoded.truncated || terminal.truncated === true,
+      }
+    : undefined;
+  const size =
+    isObject(terminal.size) &&
+    typeof terminal.size.cols === 'number' &&
+    typeof terminal.size.rows === 'number' &&
+    Number.isInteger(terminal.size.cols) &&
+    Number.isInteger(terminal.size.rows) &&
+    terminal.size.cols >= 1 &&
+    terminal.size.rows >= 1
+      ? { cols: terminal.size.cols, rows: terminal.size.rows }
+      : undefined;
+  const exit =
+    isObject(terminal.exitStatus) &&
+    (terminal.exitStatus.exitCode === undefined ||
+      terminal.exitStatus.exitCode === null ||
+      (typeof terminal.exitStatus.exitCode === 'number' && Number.isInteger(terminal.exitStatus.exitCode))) &&
+    (terminal.exitStatus.signal === undefined ||
+      terminal.exitStatus.signal === null ||
+      typeof terminal.exitStatus.signal === 'string')
+      ? {
+          ...(typeof terminal.exitStatus.exitCode === 'number' ? { exitCode: terminal.exitStatus.exitCode } : {}),
+          ...(typeof terminal.exitStatus.signal === 'string' && terminal.exitStatus.signal
+            ? { signal: terminal.exitStatus.signal.slice(0, 80) }
+            : {}),
+        }
+      : undefined;
+  return {
+    ...rest,
+    terminal: {
+      terminalId,
+      ...(typeof terminal.command === 'string' ? { command: terminal.command.slice(0, 2000) } : {}),
+      ...(typeof terminal.cwd === 'string' ? { cwd: terminal.cwd.slice(0, 2000) } : {}),
+      ...(size ? { size } : {}),
+      ...(bounded ? { output: bounded.output } : {}),
+      ...(bounded?.truncated ? { truncated: true as const } : {}),
+      ...(exit ? { exitStatus: exit } : {}),
+    },
+  };
+}
+
+/** A saved session-directed message keeps its id and string participant ids; malformed metadata drops the field. */
+function withValidSessionMessage(message: ChatMessage): ChatMessage {
+  if (!('sessionMessage' in message)) return message;
+  const { sessionMessage, ...rest } = message;
+  if (
+    !isObject(sessionMessage) ||
+    typeof sessionMessage.messageId !== 'string' ||
+    sessionMessage.messageId === '' ||
+    sessionMessage.messageId.length > 200
+  ) {
+    return rest as ChatMessage;
+  }
+  const kept: NonNullable<ChatMessage['sessionMessage']> = { messageId: sessionMessage.messageId };
+  for (const field of ['senderSessionId', 'recipientSessionId', 'senderMessageId', 'recipientMessageId'] as const) {
+    const value = sessionMessage[field];
+    if (typeof value === 'string' && value !== '' && value.length <= 200) kept[field] = value;
+  }
+  return { ...rest, sessionMessage: kept };
+}
+
 const MAX_REPORTED_WORKERS = 50;
 
 /** A worker report mark keeps its well-formed entries (the first of a repeated handle, at most 50); a mark left with none is dropped. */
@@ -579,12 +654,26 @@ function isDiffRow(value: unknown): value is DiffRow {
 function toToolDetail(raw: unknown): ToolDetail | null {
   if (!isObject(raw) || raw.kind !== 'diff') return raw as ToolDetail;
   if (typeof raw.path !== 'string') return null;
+  const extra = {
+    ...(typeof raw.operation === 'string' ? { operation: raw.operation } : {}),
+    ...(typeof raw.oldPath === 'string' ? { oldPath: raw.oldPath } : {}),
+    ...(typeof raw.fileType === 'string' ? { fileType: raw.fileType } : {}),
+  };
   if (Array.isArray(raw.rows) && raw.rows.every(isDiffRow)) {
-    return { kind: 'diff', path: raw.path, isNewFile: raw.isNewFile === true, rows: raw.rows };
+    return { kind: 'diff', path: raw.path, isNewFile: raw.isNewFile === true, rows: raw.rows, ...extra };
   }
   const oldText = raw.oldText ?? null;
   if (typeof raw.newText === 'string' && (oldText === null || typeof oldText === 'string')) {
-    return diffDetail(raw.path, oldText, raw.newText);
+    return { ...diffDetail(raw.path, oldText, raw.newText), ...extra };
+  }
+  // A patch-less v2 diff saved before rows existed still names its file.
+  if (raw.rows === undefined && raw.oldText === undefined && raw.newText === undefined) {
+    return {
+      kind: 'changed',
+      path: raw.path,
+      ...(raw.isNewFile === true ? { isNewFile: true } : {}),
+      ...extra,
+    };
   }
   return null;
 }
@@ -685,7 +774,7 @@ function withValidAcpFields(message: ChatMessage): ChatMessage {
   if (Array.isArray(tools)) {
     kept.tools = tools.map((tool): ToolExecution => {
       if (!isObject(tool)) return tool;
-      const { acpMeta: toolMeta, ...restTool } = tool;
+      const { acpMeta: toolMeta, canCancel: _liveCancel, ...restTool } = tool;
       const keptMeta = validMeta(toolMeta);
       return (keptMeta ? { ...restTool, acpMeta: keptMeta } : restTool) as ToolExecution;
     });
@@ -698,9 +787,9 @@ export function normalizeTranscript(raw: unknown): ChatMessage[] {
   return raw.flatMap((entry): ChatMessage[] => {
     if (!isMessage(entry)) return [];
     const raw = withOnlyTools(entry);
-    const message = withValidAcpFields(withValidNote(withValidCompaction(withValidNextStep(withValidArtifactCard(
+    const message = withValidAcpFields(withValidSessionMessage(withValidTerminal(withValidNote(withValidCompaction(withValidNextStep(withValidArtifactCard(
       withValidSubagentFields(withValidVerification(withValidDelegationReport(withReadableDiffs(withValidEndTime(raw))))),
-    )))));
+    )))))));
     if (!('parts' in message)) return [message];
     const { parts, ...rest } = message;
     const isWellFormed = Array.isArray(parts) && parts.length > 0 && parts.every(isMessagePart);

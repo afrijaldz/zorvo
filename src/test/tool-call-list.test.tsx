@@ -164,3 +164,89 @@ describe("ToolCallList", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 });
+
+describe("ToolCallList with ACP v2 file changes", () => {
+  it("shows patch-less v2 diffs as file rows with operation, old path and file kind", () => {
+    render(
+      <ToolCallList
+        tools={[
+          {
+            ...editTool,
+            details: [
+              { kind: "changed", path: "/repo/new.ts", isNewFile: true, operation: "add", fileType: "text" },
+              { kind: "changed", path: "/repo/b.ts", operation: "move", oldPath: "/repo/a.ts" },
+              { kind: "changed", path: "/repo/logo.png", operation: "modify", fileType: "binary" },
+            ],
+          },
+        ]}
+        defaultOpenDiffs={false}
+        isTurnOver
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Edit src\/app\.ts/ }));
+
+    const added = within(screen.getByRole("region", { name: "Changes to /repo/new.ts" }));
+    expect(added.getByText("Added")).toBeDefined();
+    const moved = within(screen.getByRole("region", { name: "Changes to /repo/b.ts" }));
+    expect(moved.getByText("Moved from /repo/a.ts")).toBeDefined();
+    const binary = within(screen.getByRole("region", { name: "Changes to /repo/logo.png" }));
+    expect(binary.getByText("Changed")).toBeDefined();
+    expect(binary.getByText("Binary")).toBeDefined();
+  });
+
+  it("labels a moved file with a patch by where it came from", () => {
+    render(
+      <ToolCallList
+        tools={[
+          {
+            ...editTool,
+            details: [
+              {
+                kind: "diff",
+                path: "/repo/b.ts",
+                oldPath: "/repo/a.ts",
+                isNewFile: false,
+                operation: "move",
+                rows: [{ kind: "added", text: "new line" }],
+              },
+            ],
+          },
+        ]}
+        defaultOpenDiffs
+        isTurnOver
+      />
+    );
+    const moved = within(screen.getByRole("region", { name: "Changes to /repo/b.ts" }));
+    expect(moved.getByText("Moved from /repo/a.ts")).toBeDefined();
+    expect(moved.getByText("new line")).toBeDefined();
+  });
+});
+
+describe("ToolCallList with paused tools", () => {
+  it("shows a paused tool with the word Paused rather than a spinner", () => {
+    render(
+      <ToolCallList
+        tools={[{ id: "t-p", name: "Scheduled check", status: "paused", kind: "other" }]}
+        defaultOpenDiffs={false}
+        isTurnOver
+      />
+    );
+    expect(screen.getByText("Paused")).toBeDefined();
+    expect(screen.queryByText("Did not finish")).toBeNull();
+    expect(screen.getByText("Paused").closest("[data-tool-row]")?.querySelector(".lucide-loader-circle")).toBeNull();
+  });
+});
+
+describe("ToolCallList with an oversized legacy diff", () => {
+  it("keeps the too-large wording for a changed row without v2 operations", () => {
+    render(
+      <ToolCallList
+        tools={[{ ...editTool, details: [{ kind: "changed", path: "/repo/big.txt", isNewFile: true }] }]}
+        defaultOpenDiffs={false}
+        isTurnOver
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Edit src\/app\.ts/ }));
+    expect(screen.getByText("Changed /repo/big.txt (too large to show)")).toBeDefined();
+  });
+});

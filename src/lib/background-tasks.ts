@@ -1,9 +1,17 @@
 import { runningTurnReplyIndexes } from './acp-events';
-import type { ChatMessage, Session, ToolExecution } from '../types';
+import type { V2SessionRuntime } from './acp-v2-state';
+import type { ChatMessage, Session, TerminalState, ToolExecution } from '../types';
 import { escapeVisible } from './visible-text';
 
 /** What a background row stands for. */
 export type BackgroundTaskKind = 'agent' | 'shell' | 'subagent';
+
+/** An ACP v2 item whose own `capabilities.cancel` lets the user stop it alone. */
+export interface BackgroundTaskCancel {
+  kind: 'tool_call' | 'terminal' | 'subagent';
+  id: string;
+  childSessionId?: string;
+}
 
 /** A shell process an agent started, as the backend reports it. */
 export interface BackgroundProcess {
@@ -19,13 +27,15 @@ export interface BackgroundTask {
   kind: BackgroundTaskKind;
   name: string;
   detail?: string;
-  status: 'Working' | 'Needs approval' | 'Running';
+  status: 'Working' | 'Needs approval' | 'Running' | 'Paused';
   startedAt: number;
   sessionId: string;
   /** The OS process a shell task can be stopped through. */
   pid?: number;
   /** The local ports a shell task listens on, when it has any. */
   ports?: number[];
+  /** ACP v2 work that can be cancelled through its advertised capability. */
+  cancel?: BackgroundTaskCancel;
 }
 
 export interface BackgroundTasksInput {
@@ -37,6 +47,8 @@ export interface BackgroundTasksInput {
   processes: readonly BackgroundProcess[];
   /** When `processes` was read; process start times are anchored to it. */
   processesReadAt: number;
+  /** ACP v2 per-session side state, with the latest background snapshots. */
+  v2?: Readonly<Record<string, V2SessionRuntime>>;
 }
 
 /** Tool names an agent uses for a subagent run: Claude's Task/Agent, Qwen's agent. */
@@ -174,8 +186,86 @@ export function backgroundTasksOf(input: BackgroundTasksInput): BackgroundTask[]
   });
 
   const toolTasks = dedupeToolTasks(runningToolTasks(transcripts, sessions), processTasks);
+  const v2Tasks = v2BackgroundTasksOf(input);
+  const byId = new Map<string, BackgroundTask>();
+  for (const task of [...sessionTasks, ...processTasks, ...toolTasks]) byId.set(task.id, task);
+  for (const task of v2Tasks) {
+    if (task.kind === 'shell') {
+      const process = processTasks.find(
+        (candidate) => candidate.sessionId === task.sessionId && namesSameWork(task, candidate),
+      );
+      if (process) {
+        // Keep the process row (it has the pid and ports), carrying over the v2 cancel capability and pause.
+        byId.set(process.id, {
+          ...process,
+          ...(task.cancel ? { cancel: task.cancel } : {}),
+          ...(task.status === 'Paused' ? { status: 'Paused' as const } : {}),
+        });
+        if (task.id !== process.id && task.id.startsWith(TOOL_TASK_PREFIX)) byId.delete(task.id);
+        continue;
+      }
+    }
+    // A v2 task for the same tool call keeps its cancel capability and paused status.
+    byId.set(task.id, task);
+  }
 
-  return [...sessionTasks, ...processTasks, ...toolTasks].sort((a, b) => a.startedAt - b.startedAt);
+  return [...byId.values()].sort((a, b) => a.startedAt - b.startedAt);
+}
+
+/** ACP v2 background list items that map onto the current task UI: terminals and shell tool calls. */
+function v2BackgroundTasksOf(input: BackgroundTasksInput): BackgroundTask[] {
+  if (!input.v2) return [];
+  const names = new Map(input.sessions.map((session) => [session.id, session.name]));
+  return input.sessions.flatMap((session) => {
+    const runtime = input.v2?.[session.id];
+    if (!runtime?.background.reported || runtime.background.items.length === 0) return [];
+    const messages = input.transcripts[session.id] ?? [];
+    const tools = new Map<string, ToolExecution>();
+    const terminals = new Map<string, { state: TerminalState; startedAt: number }>();
+    for (const message of messages) {
+      for (const tool of message.tools ?? []) tools.set(tool.id, tool);
+      if (message.terminal) terminals.set(message.terminal.terminalId, { state: message.terminal, startedAt: message.timestamp });
+    }
+    const sessionName = names.get(session.id);
+    return runtime.background.items.flatMap((item): BackgroundTask[] => {
+      if (item.type === 'terminal') {
+        const terminal = terminals.get(item.terminalId);
+        if (terminal?.state.exitStatus) return [];
+        const name = terminal?.state.command ?? 'Terminal';
+        const detail = sessionName;
+        return [
+          {
+            id: `v2-terminal:${session.id}:${item.terminalId}`,
+            kind: 'shell',
+            name,
+            ...(detail ? { detail } : {}),
+            status: 'Running',
+            startedAt: terminal?.startedAt ?? session.createdAt,
+            sessionId: session.id,
+            ...(terminal?.state.canCancel ? { cancel: { kind: 'terminal' as const, id: item.terminalId } } : {}),
+          },
+        ];
+      }
+      if (item.type === 'tool_call') {
+        const tool = tools.get(item.toolCallId);
+        if (!tool || tool.kind !== 'execute') return [];
+        const detail = sessionName;
+        return [
+          {
+            id: `tool:${session.id}:${tool.id}`,
+            kind: 'shell',
+            name: tool.name,
+            ...(detail ? { detail } : {}),
+            status: tool.status === 'paused' ? 'Paused' : 'Running',
+            startedAt: tool.startedAt ?? session.createdAt,
+            sessionId: session.id,
+            ...(tool.canCancel ? { cancel: { kind: 'tool_call' as const, id: tool.id } } : {}),
+          },
+        ];
+      }
+      return [];
+    });
+  });
 }
 
 const TOOL_TASK_PREFIX = 'tool:';

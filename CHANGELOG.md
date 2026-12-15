@@ -8,6 +8,7 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 - **ACP v2 preview keeps its message model.** ACP v2 sessions now key messages, thoughts, tool calls, plans and usage by the agent's ids, apply whole-message upserts and `_meta` patches, reconcile the sent prompt with the agent's acknowledgement, and end a replayed history on `replay_complete`; agents that answer a protocol request with `-32022` fall back to a supported version, MCP servers respect `session.mcp.stdio` and duplicate names, and `$/cancel_request` dismisses a cancelled card.
 - **Agent sessions close cleanly.** Stopping an ACP v2 session sends `session/close`; deleting or renaming a session tells agents that advertise `session/delete` / `session/set_title`, a gone agent session counts as deleted, session-scoped requests for it report that the session ended, and v2 `session/list` accepts an empty-string cursor.
+- **ACP v2 extras work.** Zorvo reads v2 subagent child sessions and session-directed messages, background snapshots and paused tool calls, capability-gated cancel for background tool calls and terminals, structured `git_patch` diffs and patch-less file rows, agent-owned display terminals with sanitized output, and v2 notices and compaction updates; elicitation forms no longer evaluate the removed `pattern` keyword, unknown answers cancel, and session-scoped elicitations follow `requires_action`.
 
 ## [0.27.0] - 2026-12-15
 

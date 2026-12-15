@@ -159,3 +159,42 @@ describe("the Reply toolbar, as drawn", () => {
     expect(within(reply).getByText("Reply")).toHaveClass("text-ui", "text-fg");
   });
 });
+
+describe("ACP v2 non-reply rows", () => {
+  it("draws an agent terminal as a display-only terminal block", () => {
+    const row = renderRow({
+      id: "term-row",
+      role: "agent",
+      content: "",
+      timestamp: HOUR_AGO,
+      isComplete: true,
+      terminal: {
+        terminalId: "term-1",
+        command: "cargo test",
+        output: Buffer.from("12 passed\n", "utf8").toString("base64"),
+      },
+    });
+    expect(within(row).getByRole("region", { name: "Terminal cargo test" })).toBeInTheDocument();
+    expect(within(row).getByLabelText("Terminal output")).toHaveTextContent("12 passed");
+    expect(within(row).queryByRole("button", { name: "Copy message" })).toBeNull();
+  });
+
+  it("draws a session-directed message as a note between sessions", () => {
+    const row = renderRow({
+      id: "sm-row",
+      role: "agent",
+      content: "Please check the tests",
+      timestamp: HOUR_AGO,
+      isComplete: true,
+      sessionMessage: {
+        messageId: "sm-1",
+        senderSessionId: "parent",
+        recipientSessionId: "child",
+      },
+    });
+    const note = within(row).getByRole("note", { name: "Message between sessions" });
+    expect(note).toHaveTextContent("Message between sessions");
+    expect(note).toHaveTextContent("Please check the tests");
+    expect(within(row).queryByRole("button", { name: "Copy message" })).toBeNull();
+  });
+});

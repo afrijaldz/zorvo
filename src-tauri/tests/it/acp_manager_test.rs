@@ -846,6 +846,7 @@ fn a_v2_import_replays_with_the_v2_protocol_in_events() {
                 session_id,
                 update,
                 protocol,
+                ..
             } if session_id == "s-v2-history-import" => {
                 assert_eq!(protocol, AcpVersion::V2);
                 Some(update)
@@ -2432,6 +2433,218 @@ fn lists_the_folder_of_every_open_session_until_it_stops() {
 }
 
 #[test]
+fn resuming_a_v2_session_clears_its_parent_cancel_capabilities() {
+    let (manager, rx) = manager();
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+    let started = manager
+        .start_with_pool("s-v2-resume-can", &cwd(), &launch, json!([]), Some(0))
+        .expect("start");
+    manager
+        .prompt("s-v2-resume-can", "background", &[])
+        .expect("prompt");
+    let _ = wait_for(&rx, |event| matches!(event, AcpEvent::TurnEnded { .. }));
+
+    manager
+        .reopen_with_pool(
+            "s-v2-resume-can",
+            &cwd(),
+            &launch,
+            &started.acp_session_id,
+            ReopenPurpose::Continue,
+            json!([]),
+            Some(0),
+        )
+        .expect("resume");
+    assert_eq!(
+        manager
+            .cancel_work("s-v2-resume-can", "tool_call", "bg-tool-1", None)
+            .unwrap_err(),
+        "That work can no longer be cancelled."
+    );
+    manager.stop("s-v2-resume-can");
+}
+
+#[test]
+fn v2_background_tool_and_terminal_can_be_cancelled_only_when_advertised() {
+    let (manager, rx) = manager();
+    let log = method_log("v2-background-cancel");
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let launch = with_env(launch, "FAKE_ACP_METHOD_LOG", log.to_str().unwrap());
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+    manager
+        .start("s-v2-bg", &cwd(), &launch, json!([]))
+        .expect("start");
+    manager
+        .prompt("s-v2-bg", "background-no-cancel", &[])
+        .expect("prompt");
+    let ended = wait_for(&rx, |event| matches!(event, AcpEvent::TurnEnded { .. }));
+    assert!(matches!(ended, AcpEvent::TurnEnded { .. }));
+    assert_eq!(
+        manager
+            .cancel_work("s-v2-bg", "tool_call", "bg-tool-1", None)
+            .unwrap_err(),
+        "That work can no longer be cancelled."
+    );
+    assert_eq!(
+        manager
+            .cancel_work("s-v2-bg", "terminal", "term-bg-1", None)
+            .unwrap_err(),
+        "That work can no longer be cancelled."
+    );
+    assert!(!methods_in(&log)
+        .iter()
+        .any(|method| method.ends_with("/cancel")));
+
+    manager
+        .prompt("s-v2-bg", "background", &[])
+        .expect("prompt");
+    let ended = wait_for(&rx, |event| matches!(event, AcpEvent::TurnEnded { .. }));
+    assert!(matches!(ended, AcpEvent::TurnEnded { .. }));
+    // Wait until the updates advertising cancel have been routed.
+    let advertised = eventually(Duration::from_secs(5), || {
+        manager
+            .cancel_work("s-v2-bg", "tool_call", "bg-tool-1", None)
+            .is_ok()
+    });
+    assert!(advertised, "the tool call cancel never became available");
+    let cancelled = wait_for(
+        &rx,
+        |event| matches!(event, AcpEvent::Update { update, .. } if update["sessionUpdate"] == "tool_call_update" && update["toolCallId"] == "bg-tool-1" && update["status"] == "cancelled"),
+    );
+    assert!(matches!(cancelled, AcpEvent::Update { .. }));
+    let methods = methods_in(&log);
+    assert!(
+        methods.contains(&"tool_call/cancel".to_string()),
+        "{methods:?}"
+    );
+
+    let advertised = eventually(Duration::from_secs(5), || {
+        manager
+            .cancel_work("s-v2-bg", "terminal", "term-bg-1", None)
+            .is_ok()
+    });
+    assert!(advertised, "the terminal cancel never became available");
+    let _ = wait_for(
+        &rx,
+        |event| matches!(event, AcpEvent::Update { update, .. } if update["sessionUpdate"] == "terminal_update" && update["terminalId"] == "term-bg-1" && update["exitStatus"]["signal"] == "SIGTERM"),
+    );
+    let methods = methods_in(&log);
+    assert!(
+        methods.contains(&"terminal/cancel".to_string()),
+        "{methods:?}"
+    );
+    assert_eq!(
+        manager
+            .cancel_work("s-v2-bg", "tool_call", "bg-tool-1", None)
+            .unwrap_err(),
+        "That work can no longer be cancelled."
+    );
+    manager.stop("s-v2-bg");
+}
+
+#[test]
+fn cancelling_v2_work_clears_its_cancel_capability_even_without_a_final_update() {
+    let (manager, rx) = manager();
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let launch = with_env(launch, "FAKE_ACP_CANCEL_SILENT", "1");
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+    manager
+        .start("s-v2-bg-silent", &cwd(), &launch, json!([]))
+        .expect("start");
+    manager
+        .prompt("s-v2-bg-silent", "background", &[])
+        .expect("prompt");
+    let _ = wait_for(&rx, |event| matches!(event, AcpEvent::TurnEnded { .. }));
+
+    assert!(eventually(Duration::from_secs(5), || {
+        manager
+            .cancel_work("s-v2-bg-silent", "tool_call", "bg-tool-1", None)
+            .is_ok()
+    }));
+    assert_eq!(
+        manager
+            .cancel_work("s-v2-bg-silent", "tool_call", "bg-tool-1", None)
+            .unwrap_err(),
+        "That work can no longer be cancelled."
+    );
+
+    assert!(eventually(Duration::from_secs(5), || {
+        manager
+            .cancel_work("s-v2-bg-silent", "terminal", "term-bg-1", None)
+            .is_ok()
+    }));
+    assert_eq!(
+        manager
+            .cancel_work("s-v2-bg-silent", "terminal", "term-bg-1", None)
+            .unwrap_err(),
+        "That work can no longer be cancelled."
+    );
+    manager.stop("s-v2-bg-silent");
+}
+
+#[test]
+fn a_v2_session_scoped_elicitation_reports_requires_action_and_ends_on_idle() {
+    let (manager, rx) = manager();
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+    let log = method_log("v2-elicit-reply");
+    let launch = with_env(launch, "FAKE_ACP_ELICIT_LOG", log.to_str().unwrap());
+
+    manager
+        .start("s-v2-elicit", &cwd(), &launch, json!([]))
+        .expect("start");
+    manager
+        .prompt("s-v2-elicit", "elicit-form", &[])
+        .expect("prompt");
+
+    let mut saw_requires_action = false;
+    let mut ended_before_answer = false;
+    let key = loop {
+        match wait_for(&rx, |event| {
+            matches!(
+                event,
+                AcpEvent::Elicitation { .. } | AcpEvent::Update { .. } | AcpEvent::TurnEnded { .. }
+            )
+        }) {
+            AcpEvent::Update {
+                session_id, update, ..
+            } if session_id == "s-v2-elicit" => {
+                if update["sessionUpdate"] == "state_update" && update["state"] == "requires_action"
+                {
+                    saw_requires_action = true;
+                }
+            }
+            AcpEvent::Elicitation {
+                session_id, key, ..
+            } if session_id == "s-v2-elicit" => break key,
+            AcpEvent::TurnEnded { .. } => ended_before_answer = true,
+            _ => {}
+        }
+        if ended_before_answer {
+            break String::new();
+        }
+    };
+    assert!(saw_requires_action, "requires_action was not forwarded");
+    assert!(!ended_before_answer, "the turn ended before the answer");
+    assert!(!key.is_empty());
+
+    manager
+        .respond_elicitation("s-v2-elicit", &key, "accept", Some(json!({"name": "Ada"})))
+        .expect("accept");
+    let ended = wait_for(&rx, |event| matches!(event, AcpEvent::TurnEnded { .. }));
+    assert!(matches!(
+        ended,
+        AcpEvent::TurnEnded { stop_reason: Ok(ref reason), .. } if reason == "end_turn"
+    ));
+    manager.stop("s-v2-elicit");
+}
+
+#[test]
 fn advertises_form_and_url_elicitation() {
     let (manager, _rx) = manager();
     let log = method_log("init-capabilities");
@@ -2767,18 +2980,19 @@ fn declines_and_dismisses() {
 }
 
 #[test]
-fn refuses_an_unknown_answer() {
+fn an_unknown_answer_cancels_the_request() {
     let (manager, rx, _opened, key) = started_with("elicit-form");
 
-    let error = manager
-        .respond_elicitation("s-1", &key, "maybe", None)
-        .unwrap_err();
-
-    assert_eq!(error, "Unknown answer");
     manager
-        .respond_elicitation("s-1", &key, "decline", None)
-        .expect("still open");
-    assert_eq!(elicited(&rx), r#"elicited:{"action":"decline"}"#);
+        .respond_elicitation("s-1", &key, "maybe", None)
+        .expect("unknown action is handled as cancel");
+    assert_eq!(elicited(&rx), r#"elicited:{"action":"cancel"}"#);
+    assert_eq!(
+        manager
+            .respond_elicitation("s-1", &key, "decline", None)
+            .unwrap_err(),
+        ELICITATION_GONE
+    );
     manager.stop("s-1");
 }
 

@@ -1,6 +1,7 @@
-import type { ChatMessage, PlanEntry, ToolExecution } from '../types';
+import type { ChatMessage, PlanEntry, TerminalState, ToolExecution } from '../types';
 import { fileNameOf } from './attachments';
 import { patchMeta } from './acp-meta';
+import { appendTerminalData, terminalSnapshot } from './terminal-output';
 import {
   appendText,
   appendTool,
@@ -245,7 +246,145 @@ function appendThoughtChunk(messages: ChatMessage[], update: Json, ctx: AcpReduc
 function statusOfV2(value: unknown): ToolExecution['status'] {
   if (value === 'completed') return 'completed';
   if (value === 'failed' || value === 'cancelled') return 'failed';
+  if (value === 'paused') return 'paused';
   return 'running';
+}
+
+function terminalSizeOf(value: unknown): TerminalState['size'] | null | undefined {
+  if (value === null) return null;
+  if (!isObject(value)) return undefined;
+  const cols = value.cols;
+  const rows = value.rows;
+  if (
+    typeof cols !== 'number' ||
+    typeof rows !== 'number' ||
+    !Number.isInteger(cols) ||
+    !Number.isInteger(rows) ||
+    cols < 1 ||
+    rows < 1
+  ) {
+    return undefined;
+  }
+  return { cols, rows };
+}
+
+function terminalExitOf(value: unknown): TerminalState['exitStatus'] | null | undefined {
+  if (value === null) return null;
+  if (!isObject(value)) return undefined;
+  const exitCode = value.exitCode;
+  const signal = value.signal;
+  if (exitCode !== undefined && exitCode !== null && (typeof exitCode !== 'number' || !Number.isInteger(exitCode))) {
+    return undefined;
+  }
+  if (signal !== undefined && signal !== null && typeof signal !== 'string') return undefined;
+  return {
+    ...(typeof exitCode === 'number' ? { exitCode } : {}),
+    ...(typeof signal === 'string' && signal ? { signal: signal.slice(0, 80) } : {}),
+  };
+}
+
+/** A capabilities patch: any non-object replaces the capability with none, matching the backend. */
+function terminalCancelOf(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  return isObject(value.cancel);
+}
+
+function withoutTerminalField<T extends TerminalState>(terminal: T, key: keyof TerminalState): T {
+  if (!(key in terminal)) return terminal;
+  const copy = { ...terminal };
+  delete copy[key];
+  return copy;
+}
+
+function updateTerminalMessage(
+  messages: ChatMessage[],
+  id: string,
+  terminal: TerminalState,
+  ctx: AcpReducerContext,
+): ChatMessage[] {
+  const index = messages.findIndex((message) => message.terminal?.terminalId === id);
+  if (index < 0) {
+    return [
+      ...messages,
+      { id: ctx.createId('msg'), role: 'agent', content: '', ...messageTime(ctx), isComplete: true, terminal },
+    ];
+  }
+  return messages.map((message, i) => (i === index ? { ...message, terminal } : message));
+}
+
+function patchTerminal(messages: ChatMessage[], update: Json, ctx: AcpReducerContext): ChatMessage[] {
+  const id = str(update.terminalId);
+  if (!id || id.length > 200) return messages;
+  const existing = messages.find((message) => message.terminal?.terminalId === id)?.terminal;
+  let terminal: TerminalState = existing ? { ...existing } : { terminalId: id };
+  if (has(update, 'command')) {
+    if (update.command === null) terminal = withoutTerminalField(terminal, 'command');
+    else {
+      const command = str(update.command);
+      if (command === undefined) return messages;
+      terminal.command = command.slice(0, 2000);
+    }
+  }
+  if (has(update, 'cwd')) {
+    if (update.cwd === null) terminal = withoutTerminalField(terminal, 'cwd');
+    else {
+      const cwd = str(update.cwd);
+      if (cwd === undefined) return messages;
+      terminal.cwd = cwd.slice(0, 2000);
+    }
+  }
+  if (has(update, 'size')) {
+    const size = terminalSizeOf(update.size);
+    if (size === undefined) return messages;
+    if (size === null) terminal = withoutTerminalField(terminal, 'size');
+    else terminal.size = size;
+  }
+  if (has(update, 'output')) {
+    if (update.output === null) {
+      terminal = withoutTerminalField(terminal, 'output');
+      terminal = withoutTerminalField(terminal, 'truncated');
+    } else {
+      if (!isObject(update.output)) return messages;
+      const data = str(update.output.data);
+      if (data === undefined) return messages;
+      const snapshot = terminalSnapshot(data);
+      if (!snapshot) return messages;
+      terminal.output = snapshot.output;
+      if (snapshot.truncated) terminal.truncated = true;
+      else terminal = withoutTerminalField(terminal, 'truncated');
+    }
+  }
+  if (has(update, 'capabilities')) {
+    if (terminalCancelOf(update.capabilities)) terminal.canCancel = true;
+    else terminal = withoutTerminalField(terminal, 'canCancel');
+  }
+  if (has(update, 'exitStatus')) {
+    const exitStatus = terminalExitOf(update.exitStatus);
+    if (exitStatus === undefined) return messages;
+    if (exitStatus === null) terminal = withoutTerminalField(terminal, 'exitStatus');
+    else {
+      terminal.exitStatus = exitStatus;
+      terminal = withoutTerminalField(terminal, 'canCancel');
+    }
+  }
+  if (terminal.exitStatus) terminal = withoutTerminalField(terminal, 'canCancel');
+  return updateTerminalMessage(messages, id, terminal, ctx);
+}
+
+function appendTerminalChunk(messages: ChatMessage[], update: Json, ctx: AcpReducerContext): ChatMessage[] {
+  const id = str(update.terminalId);
+  const data = str(update.data);
+  if (!id || id.length > 200 || data === undefined) return messages;
+  const existing = messages.find((message) => message.terminal?.terminalId === id)?.terminal;
+  const appended = appendTerminalData(existing?.output, data);
+  if (!appended) return messages;
+  const terminal: TerminalState = {
+    ...(existing ?? { terminalId: id }),
+    output: appended.output,
+    ...(existing?.truncated || appended.truncated ? { truncated: true as const } : {}),
+  };
+  if (!appended.truncated && existing?.truncated) terminal.truncated = true;
+  return updateTerminalMessage(messages, id, terminal, ctx);
 }
 
 function patchTool(tool: ToolExecution, update: Json): ToolExecution {
@@ -269,6 +408,21 @@ function patchTool(tool: ToolExecution, update: Json): ToolExecution {
   }
   if (has(update, 'rawInput')) {
     next.command = update.rawInput === null ? undefined : commandOf(update.rawInput);
+  }
+  if (has(update, 'capabilities')) {
+    if (
+      isObject(update.capabilities) &&
+      isObject(update.capabilities.cancel) &&
+      !Array.isArray(update.capabilities.cancel)
+    ) {
+      next.canCancel = true;
+    } else delete next.canCancel;
+  }
+  if (
+    has(update, 'status') &&
+    (update.status === 'completed' || update.status === 'failed' || update.status === 'cancelled')
+  ) {
+    delete next.canCancel;
   }
   if (has(update, '_meta')) {
     const meta = patchMeta(tool.acpMeta, update._meta);
@@ -339,6 +493,92 @@ function appendToolContent(messages: ChatMessage[], update: Json, ctx: AcpReduce
       ),
     };
   });
+}
+
+const SESSION_MESSAGE_FIELDS = [
+  'senderSessionId',
+  'recipientSessionId',
+  'senderMessageId',
+  'recipientMessageId',
+] as const;
+
+const MAX_SESSION_MESSAGE_CHARS = 50_000;
+const MAX_SESSION_MESSAGE_ID_CHARS = 200;
+
+function sessionMessageMetaOf(
+  existing: ChatMessage['sessionMessage'] | undefined,
+  messageId: string,
+  update: Json,
+): ChatMessage['sessionMessage'] | null {
+  const meta: NonNullable<ChatMessage['sessionMessage']> = { ...(existing ?? { messageId }) };
+  meta.messageId = messageId;
+  for (const field of SESSION_MESSAGE_FIELDS) {
+    if (!has(update, field)) continue;
+    if (update[field] === null) {
+      delete meta[field];
+    } else {
+      const value = str(update[field]);
+      if (!value || value.length > MAX_SESSION_MESSAGE_ID_CHARS) return null;
+      meta[field] = value;
+    }
+  }
+  return meta;
+}
+
+function upsertSessionMessage(messages: ChatMessage[], update: Json, ctx: AcpReducerContext): ChatMessage[] {
+  const id = str(update.messageId);
+  if (!id || id.length > MAX_SESSION_MESSAGE_ID_CHARS) return messages;
+  const index = messages.findIndex((message) => message.sessionMessage?.messageId === id);
+  const existing = index >= 0 ? messages[index] : undefined;
+  const meta = sessionMessageMetaOf(existing?.sessionMessage, id, update);
+  if (!meta) return messages;
+  let content = existing?.content ?? '';
+  if (has(update, 'content')) {
+    const text = wholeText(update.content);
+    if (text === undefined) return messages;
+    content = text.slice(0, MAX_SESSION_MESSAGE_CHARS);
+  }
+  if (existing) {
+    return messages.map((message, i) =>
+      i === index ? { ...message, content, sessionMessage: meta } : message,
+    );
+  }
+  return [
+    ...messages,
+    {
+      id: ctx.createId('msg'),
+      role: 'agent',
+      content,
+      ...messageTime(ctx),
+      isComplete: true,
+      sessionMessage: meta,
+    },
+  ];
+}
+
+function appendSessionMessageChunk(messages: ChatMessage[], update: Json, ctx: AcpReducerContext): ChatMessage[] {
+  const id = str(update.messageId);
+  const chunk = userChunkText(update.content) ?? textOf(update.content);
+  if (!id || id.length > MAX_SESSION_MESSAGE_ID_CHARS || !chunk) return messages;
+  const index = messages.findIndex((message) => message.sessionMessage?.messageId === id);
+  if (index >= 0) {
+    return messages.map((message, i) =>
+      i === index
+        ? { ...message, content: (message.content + chunk).slice(0, MAX_SESSION_MESSAGE_CHARS) }
+        : message,
+    );
+  }
+  return [
+    ...messages,
+    {
+      id: ctx.createId('msg'),
+      role: 'agent',
+      content: chunk.slice(0, MAX_SESSION_MESSAGE_CHARS),
+      ...messageTime(ctx),
+      isComplete: true,
+      sessionMessage: { messageId: id },
+    },
+  ];
 }
 
 function toPlanV2(entries: unknown): PlanEntry[] {
@@ -419,20 +659,60 @@ export function applyAcpV2Update(
       return upsertThought(messages, update, ctx);
     case 'agent_thought_chunk':
       return appendThoughtChunk(messages, update, ctx);
+    case 'session_message':
+      return upsertSessionMessage(messages, update, ctx);
+    case 'session_message_chunk':
+      return appendSessionMessageChunk(messages, update, ctx);
     case 'tool_call_update':
       return upsertTool(messages, update, ctx);
     case 'tool_call_content_chunk':
       return appendToolContent(messages, update, ctx);
+    case 'terminal_update':
+      return patchTerminal(messages, update, ctx);
+    case 'terminal_output_chunk':
+      return appendTerminalChunk(messages, update, ctx);
     case 'plan_update':
       return updatePlan(messages, update, ctx);
     case 'plan_removed':
       return removePlan(messages, update);
     case 'compaction_update':
     case 'compaction_summary_chunk':
+    case 'notice':
       return applyAcpUpdate(messages, update, ctx);
     default:
       return messages;
   }
+}
+
+/** Drops the live cancel capability of a work item after the agent accepted its cancel. */
+export function clearWorkCancel(messages: ChatMessage[], kind: string, itemId: string): ChatMessage[] {
+  if (kind === 'terminal') {
+    let changed = false;
+    const next = messages.map((message) => {
+      if (message.terminal?.terminalId !== itemId || !message.terminal.canCancel) return message;
+      changed = true;
+      const { canCancel: _cancel, ...terminal } = message.terminal;
+      return { ...message, terminal };
+    });
+    return changed ? next : messages;
+  }
+  if (kind === 'tool_call') {
+    let changed = false;
+    const next = messages.map((message) => {
+      if (!message.tools?.some((tool) => tool.id === itemId && tool.canCancel)) return message;
+      changed = true;
+      return {
+        ...message,
+        tools: message.tools.map((tool) => {
+          if (tool.id !== itemId || !tool.canCancel) return tool;
+          const { canCancel: _cancel, ...rest } = tool;
+          return rest;
+        }),
+      };
+    });
+    return changed ? next : messages;
+  }
+  return messages;
 }
 
 /** Applies one ACP v2 update replayed from history: its messages carry no known time. */

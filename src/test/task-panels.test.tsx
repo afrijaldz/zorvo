@@ -374,3 +374,18 @@ describe("finding a shell task and its tool call", () => {
     expect(findShellTask([shellTask], "process:1", transcripts)).toBeUndefined();
   });
 });
+
+describe("ShellTaskPanel with ACP v2 cancel capability", () => {
+  it("offers Stop for a task that advertises cancel", () => {
+    const task: BackgroundTask = { ...shellTask, pid: undefined, cancel: { kind: "terminal", id: "term-bg-1" } };
+    const props = renderPanel(SHELL, { tasks: [task], messages: [{ id: "m", role: "agent", content: "", timestamp: 1, tools: [dev] }] });
+    fireEvent.click(screen.getByRole("button", { name: "Stop pnpm tauri dev" }));
+    expect(props.onStop).toHaveBeenCalledWith(task);
+  });
+
+  it("offers no Stop when neither a pid nor cancel capability is present", () => {
+    const task: BackgroundTask = { ...shellTask, pid: undefined };
+    renderPanel(SHELL, { tasks: [task], messages: [{ id: "m", role: "agent", content: "", timestamp: 1, tools: [dev] }] });
+    expect(screen.queryByRole("button", { name: "Stop pnpm tauri dev" })).toBeNull();
+  });
+});

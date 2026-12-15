@@ -39,15 +39,15 @@ pub use elicitation_routes::{
 };
 pub(super) use handshake::{
     agent_error, auth_methods_of, auth_required_error, failure_message, initialize, open_request,
-    spawn_unrouted, ACP_V2_REQUIRED,
+    spawn_unrouted,
 };
 use handshake::{is_terminal_method, started_session};
 pub use reopen::{ReopenMethod, ReopenPurpose};
 use routing::route_event;
 use sign_in::{is_auth_required, offers_sign_in};
 
-/// ACP protocol version this client speaks.
-pub const PROTOCOL_VERSION: u64 = AcpVersion::V1.requested();
+/// ACP protocol version this client asks for by default.
+pub const PROTOCOL_VERSION: u64 = AcpVersion::V2.requested();
 /// The first start of a uvx agent may download it, so allow a long handshake. (An npx agent
 /// is installed beforehand and downloads nothing here.)
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(180);
@@ -89,6 +89,9 @@ pub struct AcpLaunch {
     pub workflows: Option<bool>,
     /// The ACP version this launch asks for; the agent selects one at `initialize`.
     pub protocol: AcpVersion,
+    /// `(profile id, installed version)` for the in-memory ACP version cache;
+    /// `None` when the launch does not come from a profile.
+    pub protocol_cache_key: Option<(String, String)>,
 }
 
 /// The `mcpServers` a session is opened with: a private launch's own (its credits server), then the
@@ -233,6 +236,7 @@ impl std::fmt::Debug for AcpLaunch {
             .field("private", &self.private)
             .field("workflows", &self.workflows)
             .field("protocol", &self.protocol)
+            .field("protocol_cache_key", &self.protocol_cache_key)
             .finish()
     }
 }
@@ -447,6 +451,8 @@ pub struct AcpManager {
     next_prompt_key: AtomicU64,
     /// This run's key prefix, so a key is not reused after a restart.
     prompt_key_epoch: u128,
+    /// `(profile id, installed version)` -> negotiated ACP version, for this run only.
+    protocol_cache: Mutex<HashMap<(String, String), AcpVersion>>,
 }
 
 impl Drop for AcpManager {
@@ -485,6 +491,30 @@ impl AcpManager {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis(),
+            protocol_cache: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The version to ask for: the cached version for this agent and installed
+    /// version, else the launch's own request.
+    fn initial_protocol(&self, launch: &AcpLaunch) -> AcpVersion {
+        if let Some(key) = &launch.protocol_cache_key {
+            if let Ok(cache) = self.protocol_cache.lock() {
+                if let Some(version) = cache.get(key) {
+                    return *version;
+                }
+            }
+        }
+        launch.protocol
+    }
+
+    /// Remembers the version this agent and installed version negotiated, for later
+    /// launches in this app run.
+    fn remember_protocol(&self, launch: &AcpLaunch, version: AcpVersion) {
+        if let Some(key) = &launch.protocol_cache_key {
+            if let Ok(mut cache) = self.protocol_cache.lock() {
+                cache.insert(key.clone(), version);
+            }
         }
     }
 
@@ -601,7 +631,8 @@ impl AcpManager {
             return Ok(());
         }
 
-        let mut requested = launch.protocol;
+        let mut requested = self.initial_protocol(launch);
+        let mut switched = false;
         let (connection, connection_key, init) = loop {
             let connection_key = self.next_connection_key.fetch_add(1, Ordering::SeqCst);
             let spawned = AcpConnection::spawn(
@@ -624,29 +655,25 @@ impl AcpManager {
                 Ok(init) => init,
                 Err(error) => {
                     connection.kill();
-                    if requested == AcpVersion::V2 && error.supports(AcpVersion::V1) {
-                        requested = AcpVersion::V1;
-                        continue;
+                    if !switched {
+                        if let Some(next) = error.fallback(requested) {
+                            switched = true;
+                            requested = next;
+                            continue;
+                        }
                     }
                     if let Ok(mut routes) = self.routes.lock() {
                         routes.prewarming.remove(&key);
                     }
-                    let message = if requested == AcpVersion::V1
-                        && error.supports(AcpVersion::V2)
-                        && !error.supports(AcpVersion::V1)
-                    {
-                        ACP_V2_REQUIRED.to_string()
-                    } else {
-                        error.message
-                    };
-                    return Err(message);
+                    return Err(error.message);
                 }
             };
             let selected = AcpVersion::selected(&init).unwrap_or(requested);
             if selected != requested {
                 connection.kill();
-                if requested == AcpVersion::V2 && selected == AcpVersion::V1 {
-                    requested = AcpVersion::V1;
+                if !switched {
+                    switched = true;
+                    requested = selected;
                     continue;
                 }
                 if let Ok(mut routes) = self.routes.lock() {
@@ -654,6 +681,7 @@ impl AcpManager {
                 }
                 return Ok(());
             }
+            self.remember_protocol(launch, selected);
             break (connection, connection_key, init);
         };
 
@@ -778,6 +806,7 @@ impl AcpManager {
                 match open_session(&connection, &init, connection_key) {
                     Ok(started) => {
                         let protocol = AcpVersion::selected(&init).unwrap_or(launch.protocol);
+                        self.remember_protocol(launch, protocol);
                         let traits = EntryTraits {
                             auth_methods: auth_methods_of(&init),
                             init,
@@ -859,6 +888,7 @@ impl AcpManager {
             }
         };
         let protocol = AcpVersion::selected(&init).unwrap_or(launch.protocol);
+        self.remember_protocol(launch, protocol);
         let traits = EntryTraits {
             auth_methods: auth_methods_of(&init),
             init,
@@ -897,7 +927,8 @@ impl AcpManager {
         on_notification: impl Fn(&str, &Value) + Send + Sync + 'static,
     ) -> Result<(Arc<AcpConnection>, Value), String> {
         let on_notification = Arc::new(on_notification);
-        let mut requested = launch.protocol;
+        let mut requested = self.initial_protocol(launch);
+        let mut switched = false;
         loop {
             let sink = {
                 let callback = Arc::clone(&on_notification);
@@ -911,29 +942,29 @@ impl AcpManager {
             let init = match initialize(&connection, requested) {
                 Ok(init) => init,
                 Err(error) => {
-                    if requested == AcpVersion::V2 && error.supports(AcpVersion::V1) {
-                        connection.kill();
-                        requested = AcpVersion::V1;
-                        continue;
+                    if !switched {
+                        if let Some(next) = error.fallback(requested) {
+                            connection.kill();
+                            switched = true;
+                            requested = next;
+                            continue;
+                        }
                     }
-                    let message = if requested == AcpVersion::V1
-                        && error.supports(AcpVersion::V2)
-                        && !error.supports(AcpVersion::V1)
-                    {
-                        ACP_V2_REQUIRED.to_string()
-                    } else {
-                        error.message
-                    };
-                    return Err(failure_message(&connection, OpenError::Transport(message)));
+                    return Err(failure_message(
+                        &connection,
+                        OpenError::Transport(error.message),
+                    ));
                 }
             };
             let selected = AcpVersion::selected(&init)?;
             if selected == requested {
+                self.remember_protocol(launch, selected);
                 return Ok((connection, init));
             }
             connection.kill();
-            if requested == AcpVersion::V2 && selected == AcpVersion::V1 {
-                requested = AcpVersion::V1;
+            if !switched {
+                switched = true;
+                requested = selected;
                 continue;
             }
             return Err(format!(
@@ -969,7 +1000,8 @@ impl AcpManager {
         cwd: &str,
         launch: &AcpLaunch,
     ) -> Result<(Arc<AcpConnection>, u64, Value), String> {
-        let mut requested = launch.protocol;
+        let mut requested = self.initial_protocol(launch);
+        let mut switched = false;
         let mut connection_key = self.next_connection_key.fetch_add(1, Ordering::SeqCst);
         let mut mark_set = false;
         loop {
@@ -997,36 +1029,35 @@ impl AcpManager {
             let init = match initialize(&connection, requested) {
                 Ok(init) => init,
                 Err(error) => {
-                    if requested == AcpVersion::V2 && error.supports(AcpVersion::V1) {
-                        let retry_key = self.next_connection_key.fetch_add(1, Ordering::SeqCst);
-                        if !self.transfer_opening(connection_key, retry_key, app_session_id) {
+                    if !switched {
+                        if let Some(next) = error.fallback(requested) {
+                            // Move the opening mark to the replacement. A stop that
+                            // already removed it must keep the retry from registering.
+                            let retry_key = self.next_connection_key.fetch_add(1, Ordering::SeqCst);
+                            if !self.transfer_opening(connection_key, retry_key, app_session_id) {
+                                connection.kill();
+                                return Err("The session was stopped while it opened.".to_string());
+                            }
                             connection.kill();
-                            return Err("The session was stopped while it opened.".to_string());
+                            connection_key = retry_key;
+                            switched = true;
+                            requested = next;
+                            continue;
                         }
-                        connection.kill();
-                        connection_key = retry_key;
-                        requested = AcpVersion::V1;
-                        continue;
                     }
                     self.set_opening(connection_key, app_session_id, false);
-                    let message = if requested == AcpVersion::V1
-                        && error.supports(AcpVersion::V2)
-                        && !error.supports(AcpVersion::V1)
-                    {
-                        ACP_V2_REQUIRED.to_string()
-                    } else {
-                        error.message
-                    };
-                    return Err(failure_message(&connection, OpenError::Transport(message)));
+                    return Err(failure_message(
+                        &connection,
+                        OpenError::Transport(error.message),
+                    ));
                 }
             };
             let selected = AcpVersion::selected(&init)?;
             if selected == requested {
+                self.remember_protocol(launch, selected);
                 return Ok((connection, connection_key, init));
             }
-            if requested == AcpVersion::V2 && selected == AcpVersion::V1 {
-                // Move the opening mark to the replacement. A stop that already
-                // removed it must keep the retry from registering.
+            if !switched {
                 let retry_key = self.next_connection_key.fetch_add(1, Ordering::SeqCst);
                 if !self.transfer_opening(connection_key, retry_key, app_session_id) {
                     connection.kill();
@@ -1034,7 +1065,8 @@ impl AcpManager {
                 }
                 connection.kill();
                 connection_key = retry_key;
-                requested = AcpVersion::V1;
+                switched = true;
+                requested = selected;
                 continue;
             }
             self.set_opening(connection_key, app_session_id, false);

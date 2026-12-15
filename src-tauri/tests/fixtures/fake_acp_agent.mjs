@@ -632,10 +632,16 @@ const handlers = {
     if (process.env.FAKE_ACP_INIT_SHAPE_LOG) writeFileSync(process.env.FAKE_ACP_INIT_SHAPE_LOG, JSON.stringify(params));
     const protocol = process.env.FAKE_ACP_PROTOCOL ?? "1";
     const requestedVersion = params?.protocolVersion ?? 1;
-    if (protocol === "reject" || (protocol === "reject-v2" && requestedVersion >= 2)) {
+    if (
+      protocol === "reject" ||
+      (protocol === "reject-v2" && requestedVersion >= 2) ||
+      (protocol === "v2-only" && requestedVersion < 2)
+    ) {
       const supported = process.env.FAKE_ACP_REJECT_SUPPORTED
         ? JSON.parse(process.env.FAKE_ACP_REJECT_SUPPORTED)
-        : [1];
+        : protocol === "v2-only"
+          ? [2]
+          : [1];
       send({
         id,
         error: {
@@ -646,7 +652,7 @@ const handlers = {
       });
       return;
     }
-    if (protocol === "2") {
+    if (protocol === "2" || protocol === "v2-only") {
       const authStatus = process.env.FAKE_ACP_AUTH_STATUS;
       reply(id, {
         protocolVersion: 2,

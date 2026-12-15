@@ -40,6 +40,7 @@ Artboard: "Settings · Appearance & GitHub".
 Artboard: "Settings · Agents".
 
 Same read model and actions as today (`get_agent_catalog`, `useAgentCatalogActions`, `update_agent`, `AgentSignIn`, `useSettingsSignIn`, the sweep); only the layout changes.
+- Above the catalog are the Agent tools and Workflows switches. ACP v2 is negotiated automatically: Zorvo asks agents for v2 and falls back to v1 for agents that select or require it; there is no protocol switch.
 - Top: "Search agents" and **Check again**.
 - **In use** group: per agent a 28px logo, name, mono version and source ("installed by Zorvo", "on this Mac"), the sign-in chip (Ready, Sign in, Not checked; the same `SIGN_IN_CHIP_STYLES` store as the sidebar), **Update to x.y.z** when offered, and ⋯ (Remove). A row opens in place for sign-in: the method list of the main-window spec (buttons for `agent`/`terminal` methods, "In your shell" lines for `explain` ones), the `sessionWarning` line, **Check sign-in**. Agents with an interactive setup (Qwen Code) show **Open setup** (the agent setup terminal of the main-window spec).
 - **Available** group: description and **Add** or **Install** (with what gets installed); a running install shows its step, size and a progress bar, with Cancel.

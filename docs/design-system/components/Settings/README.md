@@ -47,6 +47,7 @@ Settings is a page in the main window, not a dialog. It takes the place of the s
   - While System is picked, "follows your Mac" shows 12px beside the track in `ui-sm` `fg-subtle`, and describes the System segment.
   - Arrow keys move and pick, as in a native radio group. Only the picked segment is in the Tab order.
 - **Agents**: "The agents Zorvo can run. Zorvo installs them in its own folder, or uses the ones already on this Mac.", 24px between its parts.
+  - Above the catalog sit the **Working together** (`AgentToolsSetting`) and **Workflows** (`WorkflowsSetting`) switches, each a labeled `SettingsGroup`/`SettingsRow` with a `role="switch"` toggle. There is no ACP protocol switch: Zorvo asks agents for ACP v2 and keeps agents that select or require v1 on v1.
   - **Search row**: a 32px search (`border`, `surface-2`, radius 8, 14px icon) and **Check again** (`Button size="field"`: 32px, 12px regular text, with a 12px refresh icon). Under it, "Registry checked 8 hours ago" in `caption` `fg-subtle`.
   - **Groups** "In use" and "Available", with no counts, each a card of rows. A group with no rows is not drawn.
   - **Row**: one line, 12px 16px padding, 12px gaps.

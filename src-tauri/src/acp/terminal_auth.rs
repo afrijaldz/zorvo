@@ -155,6 +155,7 @@ pub fn login_command(launch: &AcpLaunch, method: &TerminalMethod) -> AcpLaunch {
         mcp_servers: Vec::new(),
         workflows: None,
         protocol: launch.protocol,
+        protocol_cache_key: launch.protocol_cache_key.clone(),
     }
 }
 
@@ -420,6 +421,7 @@ mod tests {
             mcp_servers: Vec::new(),
             workflows: None,
             protocol: AcpVersion::V1,
+            protocol_cache_key: None,
         };
         let method = TerminalMethod {
             args: vec!["--cli".into(), "auth".into(), "login".into()],

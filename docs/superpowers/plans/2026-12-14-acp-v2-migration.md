@@ -10,17 +10,17 @@
 
 **Tech stack:** Rust (hand-written JSON-RPC ACP client, Tauri), TypeScript/React webview, Vitest, Cargo tests, a fake ACP agent fixture.
 
-## What we know today (2026-12-14)
+## Protocol matrix
 
-Zorvo sends `protocolVersion: 1` with the v1 `clientCapabilities` / `clientInfo` shape (`src-tauri/src/acp/manager/handshake.rs::initialize`, `PROTOCOL_VERSION` in `src-tauri/src/acp/manager.rs`).
+Zorvo asked `protocolVersion: 1` when this plan was written. Phase 6 makes every launch ask for ACP v2 by default (`src-tauri/src/acp/manager/handshake.rs::initialize`, `PROTOCOL_VERSION` in `src-tauri/src/acp/manager.rs`) and keeps a one-step, per-agent fallback to v1, cached by `(profile id, installed version)` for the app run.
 
-Probed locally against the installed adapters with `protocolVersion: 2`:
+Probed locally against the installed adapters with `protocolVersion: 2` (2026-12-14):
 
 | Agent | Version | Asked | Selected | Notes |
 | - | - | - | - | - |
 | Claude Code | `claude-agent-acp` 0.117.1 | 2 | **2** | `capabilities.session` has `delete`, `fork`, `title`, `status`, `options`, `systemPrompt`, `additionalDirectories`; `session/new` returns `sessionId`, `configOptions`, `availableCommands` (37), no `modes`/`models` |
-| Qwen Code | `qwen-code` 0.30.0 | 2 | **1** | v1 `loadSession`, `promptCapabilities`, `sessionCapabilities`, `mcpCapabilities` |
-| Codex, Antigravity, OpenCode | not probed | | | Phase 0 records each one |
+| Qwen Code | `qwen-code` 0.30.0 | 2 | **1** | v1 `loadSession`, `promptCapabilities`, `sessionCapabilities`, `mcpCapabilities`; reconnects with v1 and is cached for the run |
+| Codex, Antigravity, OpenCode | not probed locally | 2 (default) | v2 if selected, else v1 fallback | Phase 0 Task 0.6 stays open; the fallback covers agents that select v1 or answer `-32022` with `supported: [1]` |
 
 Claude v2 config options already use `configId`, `type` and `category`: `model`, `effort`, `fast` (`boolean`, `speed`), `ultracode` (`boolean`, `model_config`), `mode`. Zorvo's composer only renders `select` options today, so `fast` and `ultracode` would be invisible until Task 1.3.
 
@@ -42,7 +42,7 @@ Current v1-only points that v2 changes:
 ## Constraints
 
 - **v1 stays.** Qwen 0.30.0 is v1 and is a default agent. No phase may break a v1 session.
-- **Preview opt-in.** ACP v2 is Preview; the guide recommends an opt-in while feedback comes in. The setting defaults off.
+- **Preview opt-in (superseded by Phase 6).** ACP v2 is Preview; the guide recommended an opt-in while feedback came in. Phase 6 makes v2 the default with automatic v1 fallback and removes the switch.
 - **One version per connection.** Never mix shapes on one connection after `initialize`.
 - **Untrusted input.** Agent updates stay parsed, never rendered as HTML, never executed.
 - **No silent override of agent settings.** The existing Workflows switch is the only per-session override.
@@ -148,9 +148,11 @@ Exit: v2 features that the current UI can express work; everything else is ignor
 
 ## Phase 6: make v2 the default
 
-- [ ] Remove the preview switch, request v2 by default, keep the v1 fallback and the per-agent cache.
-- [ ] Keep v1 forever for Qwen and older agents until their adapters ship v2.
-- [ ] Update `CLAUDE.md`, the Settings design note, and the protocol matrix.
+- [x] Remove the preview switch, request v2 by default, keep the v1 fallback and the per-agent cache.
+- [x] Keep v1 forever for Qwen and older agents until their adapters ship v2.
+- [x] Update `CLAUDE.md`, the Settings design note, and the protocol matrix.
+
+Exit: every launch asks for ACP v2; Qwen Code and older v1 agents reconnect once with v1 and are cached for the app run by `(profile id, installed version)`; Settings has no ACP protocol switch.
 
 ## Risks and open decisions
 

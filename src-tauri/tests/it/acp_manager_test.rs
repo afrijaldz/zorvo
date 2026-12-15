@@ -15,6 +15,14 @@ use zorvo_lib::acp::terminal_auth::SignInAttempts;
 
 use crate::common::{agent_text, cwd, eventually, fake_agent, is_alive, manager, wait_for, WAIT};
 
+fn initialize_count(log: &std::path::Path) -> usize {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| *line == "initialize")
+        .count()
+}
+
 #[test]
 fn starts_a_session_and_reports_its_modes() {
     let (manager, _rx) = manager();
@@ -114,6 +122,7 @@ fn claude_117_1_opens_a_v2_session() {
         mcp_servers: Vec::new(),
         workflows: None,
         protocol: AcpVersion::V2,
+        protocol_cache_key: None,
     };
     let folder = std::env::temp_dir();
     let started = manager
@@ -236,6 +245,7 @@ fn claude_117_1_probes_a_v2_session() {
         mcp_servers: Vec::new(),
         workflows: None,
         protocol: AcpVersion::V2,
+        protocol_cache_key: None,
     };
     let folder = std::env::temp_dir();
     let probed = manager
@@ -275,6 +285,7 @@ fn claude_117_1_completes_a_v2_turn() {
         mcp_servers: Vec::new(),
         workflows: None,
         protocol: AcpVersion::V2,
+        protocol_cache_key: None,
     };
     let folder = std::env::temp_dir();
     manager
@@ -487,17 +498,66 @@ fn a_v2_request_rejected_with_32022_falls_back_to_a_supported_v1() {
 }
 
 #[test]
-fn a_v1_request_rejected_with_only_v2_supported_asks_to_turn_on_acp_v2() {
+fn a_v1_request_to_a_v2_only_agent_reconnects_with_v2_and_remembers_it() {
     let (manager, _rx) = manager();
-    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "reject");
-    let launch = with_env(launch, "FAKE_ACP_REJECT_SUPPORTED", "[2]");
+    let calls = std::env::temp_dir().join(format!(
+        "zorvo-acp-v2-only-retry-{}.log",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&calls);
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "v2-only");
+    let launch = with_env(launch, "FAKE_ACP_CALL_LOG", calls.to_str().unwrap());
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V1;
+    launch.protocol_cache_key = Some(("v2-only-agent".to_string(), "1.0.0".to_string()));
 
-    let error = manager
+    let started = manager
         .start("s-v1-v2-only", &cwd(), &launch, json!([]))
-        .expect_err("v1-only request should fail");
+        .expect("start after retrying with v2");
+    assert_eq!(started.protocol, AcpVersion::V2);
+    manager.stop("s-v1-v2-only");
+    assert_eq!(initialize_count(&calls), 2);
 
-    assert!(error.contains("ACP v2"), "{error}");
-    assert!(error.contains("Settings"), "{error}");
+    let second = manager
+        .start("s-v1-v2-only-2", &cwd(), &launch, json!([]))
+        .expect("start from the cache");
+    assert_eq!(second.protocol, AcpVersion::V2);
+    manager.stop("s-v1-v2-only-2");
+    assert_eq!(initialize_count(&calls), 3);
+}
+
+#[test]
+fn a_v1_only_agent_pays_the_v2_fallback_once_per_profile_version() {
+    let (manager, _rx) = manager();
+    let calls = std::env::temp_dir().join(format!("zorvo-acp-v2-cache-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&calls);
+    let launch = with_env(fake_agent(), "FAKE_ACP_CALL_LOG", calls.to_str().unwrap());
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+    launch.protocol_cache_key = Some(("older-agent".to_string(), "1.0.0".to_string()));
+
+    let first = manager
+        .start("s-cache-1", &cwd(), &launch, json!([]))
+        .expect("first start");
+    assert_eq!(first.protocol, AcpVersion::V1);
+    manager.stop("s-cache-1");
+    assert_eq!(initialize_count(&calls), 2);
+
+    let second = manager
+        .start("s-cache-2", &cwd(), &launch, json!([]))
+        .expect("second start");
+    assert_eq!(second.protocol, AcpVersion::V1);
+    manager.stop("s-cache-2");
+    assert_eq!(initialize_count(&calls), 3);
+
+    let mut upgraded = launch.clone();
+    upgraded.protocol_cache_key = Some(("older-agent".to_string(), "2.0.0".to_string()));
+    let third = manager
+        .start("s-cache-3", &cwd(), &upgraded, json!([]))
+        .expect("start of a new installed version");
+    assert_eq!(third.protocol, AcpVersion::V1);
+    manager.stop("s-cache-3");
+    assert_eq!(initialize_count(&calls), 5);
 }
 
 #[test]
@@ -1422,6 +1482,7 @@ fn rejects_bad_starts_and_unknown_sessions() {
         mcp_servers: Vec::new(),
         workflows: None,
         protocol: AcpVersion::V1,
+        protocol_cache_key: None,
     };
     assert!(manager.start("s-2", &cwd(), &missing, json!([])).is_err());
     assert!(manager.prompt("nope", "hi", &[]).is_err());
@@ -2228,6 +2289,7 @@ fn agent_copied_under(tag: &str) -> (AgentDir, AcpLaunch) {
         mcp_servers: Vec::new(),
         workflows: None,
         protocol: AcpVersion::V1,
+        protocol_cache_key: None,
     };
     (AgentDir(dir), launch)
 }
@@ -3438,6 +3500,7 @@ fn agent_setup_runs_the_setup_launch_as_given_when_the_agent_offers_a_setup() {
         mcp_servers: Vec::new(),
         workflows: None,
         protocol: AcpVersion::V1,
+        protocol_cache_key: None,
     };
 
     let run = manager
@@ -3462,6 +3525,7 @@ fn agent_setup_is_refused_for_an_agent_that_offers_none() {
         mcp_servers: Vec::new(),
         workflows: None,
         protocol: AcpVersion::V1,
+        protocol_cache_key: None,
     };
 
     let error = manager

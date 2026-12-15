@@ -13,6 +13,12 @@ export interface AgentActivity {
   at?: number;
 }
 
+/** A task whose agent lets Zorvo stop it on its own through an advertised cancel capability. */
+export interface AgentTaskCancel {
+  kind: 'subagent';
+  id: string;
+}
+
 /** One background agent, as `acp_agent_tasks` reports it. */
 export interface AgentTask {
   id: string;
@@ -29,6 +35,8 @@ export interface AgentTask {
   isBackground: boolean;
   /** The newest last, at most `MAX_ACTIVITIES`. */
   activities: AgentActivity[];
+  /** Set when the task can be stopped on its own while its cancel capability is advertised. */
+  cancel?: AgentTaskCancel;
 }
 
 export interface AgentTasks {

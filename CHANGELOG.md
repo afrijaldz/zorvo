@@ -4,6 +4,10 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ## [Unreleased]
 
+### Added
+
+- **Stop a background subagent.** An ACP v2 child session that advertises cancel now has a Stop button on its background agent row, which cancels only that child's foreground work.
+
 ### Changed
 
 - **ACP v2 by default.** Zorvo now asks agents for ACP v2 when they support it; Qwen Code and older agents that select v1, or reject v2 with only v1 supported, stay on v1. The v1 fallback is remembered per agent and installed version for the run, and the ACP v2 preview switch is gone.

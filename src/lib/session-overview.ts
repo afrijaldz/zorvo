@@ -1,7 +1,16 @@
 import type { PullRequestStatus } from '../hooks/usePullRequest';
 import type { TaskTab } from '../hooks/useTaskTabs';
 import type { Artifact, ChatMessage } from '../types';
-import { isQuiet, isWorkingTask, quietMinutes, quietMs, quietShortText, type AgentActivity, type AgentTask } from './agent-tasks';
+import {
+  isQuiet,
+  isWorkingTask,
+  quietMinutes,
+  quietMs,
+  quietShortText,
+  type AgentActivity,
+  type AgentTask,
+  type AgentTaskCancel,
+} from './agent-tasks';
 import { isImagePath } from './attachments';
 import { portsOf, shortCommand, wholeCommand, type BackgroundTask } from './background-tasks';
 import type { CreatedFile } from './created-files';
@@ -29,6 +38,8 @@ export interface OverviewTask {
   tab?: TaskTab;
   /** A background agent's newest activities, shown when its row has no tab. */
   activities?: readonly AgentActivity[];
+  /** ACP v2 child session that can be stopped on its own while it advertises cancel. */
+  cancel?: AgentTaskCancel;
 }
 
 export interface OverviewInputs {
@@ -147,6 +158,7 @@ function agentTaskRow(task: AgentTask, asOf: number | undefined): OverviewTask {
     status: isQuietNow ? 'Quiet' : status,
     ...(task.startedAt === undefined ? {} : { startedAt: task.startedAt }),
     ...(task.activities.length > 0 ? { activities: task.activities } : {}),
+    ...(task.cancel ? { cancel: task.cancel } : {}),
   };
 }
 

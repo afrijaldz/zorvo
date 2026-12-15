@@ -42,6 +42,7 @@ import { newestVersion } from "../../lib/artifacts";
 import { SECTION_CAP, type Overview, type OverviewTask } from "../../lib/session-overview";
 import { ImagePreviewDialog } from "../composer/ImagePreviewDialog";
 import { AttachmentViewDialog } from "../composer/AttachmentViewDialog";
+import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 
 export interface OverviewCardProps {
@@ -66,6 +67,8 @@ export interface OverviewCardProps {
   returnFocusTo?: RefObject<HTMLButtonElement | null>;
   onShowTab: (tab: "changes" | "files") => void;
   onOpenTask: (tab: TaskTab) => void;
+  /** Stops a background agent that advertises cancel; receives the card's session id and resolves false after reporting failure. */
+  onCancelTask?: (sessionId: string, task: OverviewTask) => Promise<boolean>;
   onOpenPage: (artifactId: string) => void;
   onOpenFile: (relative: string) => void;
   onOpenUrl: (url: string) => void;
@@ -135,7 +138,50 @@ function TaskState({ task }: { task: OverviewTask }) {
   return <Check aria-hidden="true" className="size-3.5 shrink-0 text-fg-subtle" />;
 }
 
-function TaskRowOf({ task, onOpen }: { task: OverviewTask; onOpen: (tab: TaskTab) => void }) {
+function StopAgentTask({
+  task,
+  onCancelTask,
+}: {
+  task: OverviewTask;
+  onCancelTask?: (task: OverviewTask) => Promise<boolean>;
+}) {
+  const [isStopping, setIsStopping] = useState(false);
+  const cancel = task.cancel;
+
+  useEffect(() => {
+    if (!cancel || task.state !== "running") setIsStopping(false);
+  }, [cancel, task.state]);
+
+  if (!cancel || !onCancelTask || task.state !== "running") return null;
+  const stop = () => {
+    setIsStopping(true);
+    void onCancelTask(task).then((stopped) => {
+      if (!stopped) setIsStopping(false);
+    });
+  };
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      aria-label={`Stop ${task.title}`}
+      className="shrink-0"
+      disabled={isStopping}
+      onClick={stop}
+    >
+      {isStopping ? "Stopping…" : "Stop"}
+    </Button>
+  );
+}
+
+function TaskRowOf({
+  task,
+  onOpen,
+  onCancelTask,
+}: {
+  task: OverviewTask;
+  onOpen: (tab: TaskTab) => void;
+  onCancelTask?: (task: OverviewTask) => Promise<boolean>;
+}) {
   const isLive = task.state === "running" || task.state === "needs-you";
   const [isOpen, setIsOpen] = useState(false);
   const detailsId = useId();
@@ -165,28 +211,33 @@ function TaskRowOf({ task, onOpen }: { task: OverviewTask; onOpen: (tab: TaskTab
   // A background agent has no tab to open: its row opens its recent activity in place, rather than
   // offering a control that does nothing.
   if (tab === undefined) {
+    const action = <StopAgentTask task={task} onCancelTask={onCancelTask} />;
     if (activities.length === 0) {
       return (
         <div className={STILL_ROW} title={task.detail ? `${task.title}: ${task.detail}` : task.title}>
           {label}
           {spokenStatus}
+          {action}
         </div>
       );
     }
     return (
       <div className="flex w-full flex-col">
-        <button
-          type="button"
-          aria-expanded={isOpen}
-          aria-controls={detailsId}
-          onClick={() => setIsOpen((open) => !open)}
-          title={task.detail ? `${task.title}: ${task.detail}` : task.title}
-          className={ROW}
-        >
-          {label}
-          {isOpen ? <ChevronDown aria-hidden="true" className={ICON} /> : <ChevronRight aria-hidden="true" className={ICON} />}
-          {spokenStatus}
-        </button>
+        <div className="flex w-full items-center gap-2">
+          <button
+            type="button"
+            aria-expanded={isOpen}
+            aria-controls={detailsId}
+            onClick={() => setIsOpen((open) => !open)}
+            title={task.detail ? `${task.title}: ${task.detail}` : task.title}
+            className={`${ROW} min-w-0 flex-1`}
+          >
+            {label}
+            {isOpen ? <ChevronDown aria-hidden="true" className={ICON} /> : <ChevronRight aria-hidden="true" className={ICON} />}
+            {spokenStatus}
+          </button>
+          {action}
+        </div>
         {isOpen && (
           <ul
             id={detailsId}
@@ -218,7 +269,15 @@ function TaskRowOf({ task, onOpen }: { task: OverviewTask; onOpen: (tab: TaskTab
 }
 
 /** Running and waiting tasks, failed ones after them, and the finished ones folded under "N finished". */
-function RunningSection({ overview, onOpenTask }: { overview: Overview; onOpenTask: (tab: TaskTab) => void }) {
+function RunningSection({
+  overview,
+  onOpenTask,
+  onCancelTask,
+}: {
+  overview: Overview;
+  onOpenTask: (tab: TaskTab) => void;
+  onCancelTask?: (task: OverviewTask) => Promise<boolean>;
+}) {
   const [isFinishedOpen, setIsFinishedOpen] = useState(false);
   const { tasks, finished } = overview;
   if (tasks.length === 0 && finished.length === 0) return null;
@@ -227,12 +286,14 @@ function RunningSection({ overview, onOpenTask }: { overview: Overview; onOpenTa
     return (
       <Section id="overview-finished" title="Finished" count={finished.length}>
         {finished.map((task) => (
-          <TaskRowOf key={task.key} task={task} onOpen={onOpenTask} />
+          <TaskRowOf key={task.key} task={task} onOpen={onOpenTask} onCancelTask={onCancelTask} />
         ))}
       </Section>
     );
   }
-  const rows = tasks.map((task) => <TaskRowOf key={task.key} task={task} onOpen={onOpenTask} />);
+  const rows = tasks.map((task) => (
+    <TaskRowOf key={task.key} task={task} onOpen={onOpenTask} onCancelTask={onCancelTask} />
+  ));
   if (finished.length > 0) {
     rows.push(
       <button
@@ -245,7 +306,11 @@ function RunningSection({ overview, onOpenTask }: { overview: Overview; onOpenTa
         {isFinishedOpen ? <ChevronDown aria-hidden="true" className={ICON} /> : <ChevronRight aria-hidden="true" className={ICON} />}
         {`${finished.length} finished`}
       </button>,
-      ...(isFinishedOpen ? finished.map((task) => <TaskRowOf key={task.key} task={task} onOpen={onOpenTask} />) : []),
+      ...(isFinishedOpen
+        ? finished.map((task) => (
+            <TaskRowOf key={task.key} task={task} onOpen={onOpenTask} onCancelTask={onCancelTask} />
+          ))
+        : []),
     );
   }
   return (
@@ -340,6 +405,7 @@ export function OverviewCard({
   returnFocusTo,
   onShowTab,
   onOpenTask,
+  onCancelTask,
   onOpenPage,
   onOpenFile,
   onOpenUrl,
@@ -455,7 +521,11 @@ export function OverviewCard({
         >
           {environment}
         </Section>
-        <RunningSection overview={overview} onOpenTask={onOpenTask} />
+        <RunningSection
+          overview={overview}
+          onOpenTask={onOpenTask}
+          onCancelTask={onCancelTask ? (task) => onCancelTask(sessionId, task) : undefined}
+        />
         {overview.sources.length > 0 && (
           <Section id="overview-sources" title="Sources" count={overview.sources.length}>
             {overview.sources.map((source) => (

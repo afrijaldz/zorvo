@@ -151,6 +151,17 @@ describe("overviewOf with Qwen Code's background agents", () => {
     expect(overview.tasks[0].tab).toBeUndefined();
   });
 
+  it("carries a background agent's cancel capability onto its overview row", () => {
+    const overview = overviewOf({
+      ...base,
+      agentTasks: [bgTask("cancelable", { cancel: { kind: "subagent", id: "cancelable" } })],
+    });
+    expect(overview.tasks[0]).toMatchObject({
+      key: "agent-task:cancelable",
+      cancel: { kind: "subagent", id: "cancelable" },
+    });
+  });
+
   it("folds a paused agent with the finished rows and does not count it as running", () => {
     const overview = overviewOf({ ...base, agentTasks: [bgTask("p", { status: "stopped", endedAt: 40 })] });
     expect(overview.tasks).toEqual([]);

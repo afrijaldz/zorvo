@@ -141,6 +141,50 @@ describe("ACP v2 runtime subagents", () => {
     expect(applyV2RuntimeUpdate(runtime, null, { now: 1 })).toBe(runtime);
   });
 
+  it("offers child cancel only for working children that advertise cancel", () => {
+    const runtime = fold([
+      {
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "child-c",
+          title: "Cancelable",
+          capabilities: { cancel: {} },
+          state: { state: "running" },
+        },
+      },
+    ]);
+    expect(v2ChildTasks(runtime)?.tasks[0].cancel).toEqual({ kind: "subagent", id: "child-c" });
+
+    const idleWithBackground = fold(
+      [
+        {
+          childSessionId: "child-c",
+          update: {
+            sessionUpdate: "state_update",
+            state: "idle",
+            stopReason: "end_turn",
+            background: [{ type: "terminal", terminalId: "term-1" }],
+          },
+        },
+      ],
+      runtime,
+    );
+    expect(v2ChildTasks(idleWithBackground)?.tasks[0]).toMatchObject({ status: "working" });
+    expect(v2ChildTasks(idleWithBackground)?.tasks[0].cancel).toBeUndefined();
+
+    const noCapability = fold([
+      {
+        update: {
+          sessionUpdate: "subagent_update",
+          sessionId: "child-n",
+          title: "No cancel",
+          state: { state: "running" },
+        },
+      },
+    ]);
+    expect(v2ChildTasks(noCapability)?.tasks[0].cancel).toBeUndefined();
+  });
+
   it("clears cancel for a non-object capabilities value, matching the backend", () => {
     const runtime = fold([
       { update: { sessionUpdate: "subagent_update", sessionId: "child-1", capabilities: { cancel: {} } } },

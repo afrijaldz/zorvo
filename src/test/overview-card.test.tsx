@@ -1,7 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { OverviewCard, type OverviewCardProps } from "../components/overview/OverviewCard";
 import type { Overview, OverviewTask } from "../lib/session-overview";
 
@@ -26,6 +26,7 @@ function show(overview: Partial<Overview> = {}, props: Partial<OverviewCardProps
     onOpenPage: vi.fn(),
     onOpenFile: vi.fn(),
     onOpenUrl: vi.fn(),
+    onCancelTask: vi.fn(async () => true),
   };
   render(
     <OverviewCard
@@ -94,6 +95,74 @@ describe("OverviewCard", () => {
     fireEvent.click(within(running).getByRole("button", { name: "1 finished" }));
     expect(within(running).getByText("Task bg-3")).toBeTruthy();
     expect(within(running).queryByRole("button", { name: /Task bg-3/ })).toBeNull();
+  });
+
+  it("stops a cancellable background agent from its row and disables Stop while stopping", async () => {
+    let finish: (value: boolean) => void = () => {};
+    const onCancelTask = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const cancelable = task("bg-c", "running", {
+      tab: undefined,
+      title: "Audit ACP",
+      detail: "read: newest.rs",
+      cancel: { kind: "subagent", id: "bg-c" },
+    });
+    const { card } = show({ tasks: [cancelable], runningCount: 1 }, { onCancelTask });
+    const running = section(card, /^Running/);
+    const stop = within(running).getByRole("button", { name: "Stop Audit ACP" });
+    expect(stop).toHaveTextContent("Stop");
+
+    fireEvent.click(stop);
+
+    expect(onCancelTask).toHaveBeenCalledWith("s-1", cancelable);
+    expect(stop).toHaveTextContent("Stopping…");
+    expect(stop).toBeDisabled();
+    await act(async () => {
+      finish(true);
+    });
+    expect(stop).toBeDisabled();
+  });
+
+  it("re-enables Stop after a failed stop and keeps the activity row usable", async () => {
+    const onCancelTask = vi.fn(async () => false);
+    const cancelable = task("bg-c", "running", {
+      tab: undefined,
+      title: "Audit ACP",
+      detail: "read: newest.rs",
+      activities: [{ name: "read", description: "newest.rs" }],
+      cancel: { kind: "subagent", id: "bg-c" },
+    });
+    const { card } = show({ tasks: [cancelable], runningCount: 1 }, { onCancelTask });
+    const running = section(card, /^Running/);
+    const stop = within(running).getByRole("button", { name: "Stop Audit ACP" });
+    const toggle = within(running).getByRole("button", { name: /^Audit ACP/ });
+
+    fireEvent.click(stop);
+
+    expect(onCancelTask).toHaveBeenCalledWith("s-1", cancelable);
+    await waitFor(() => expect(stop).not.toBeDisabled());
+    expect(stop).toHaveTextContent("Stop");
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(within(running).getByRole("list", { name: "Recent activity of Audit ACP" })).toHaveTextContent("newest.rs");
+  });
+
+  it("does not offer Stop on a background agent that is waiting for the user", () => {
+    const waiting = task("bg-w", "needs-you", {
+      tab: undefined,
+      title: "Approve deploy",
+      detail: "Subagent",
+      status: "Needs you",
+      cancel: { kind: "subagent", id: "bg-w" },
+    });
+    const { card } = show({ tasks: [waiting], runningCount: 1 });
+    const running = section(card, /^Running/);
+    expect(within(running).queryByRole("button", { name: "Stop Approve deploy" })).toBeNull();
   });
 
   it("opens a background agent's recent activity in place, with no tab to open", () => {

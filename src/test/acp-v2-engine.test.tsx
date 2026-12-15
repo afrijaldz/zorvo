@@ -304,4 +304,51 @@ describe("ACP v2 engine extras", () => {
     );
     expect(engine.messages().flatMap((m) => m.tools ?? []).find((t) => t.id === "bg-1")?.canCancel).toBeUndefined();
   });
+
+  it("keeps a work item's cancel capability when the backend refuses to cancel it", async () => {
+    const original = internals().invoke;
+    vi.spyOn(internals(), "invoke").mockImplementation((cmd, args) =>
+      cmd === "acp_start_session"
+        ? Promise.resolve(V2_STARTED)
+        : cmd === "acp_cancel_work"
+          ? Promise.reject("That work can no longer be cancelled.")
+          : original(cmd, args),
+    );
+    const engine = renderEngine();
+    await engine.start("hidden prompt");
+
+    await engine.emitUpdate(
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "bg-1",
+        title: "Dev server",
+        status: "in_progress",
+        capabilities: { cancel: {} },
+      },
+      "v2",
+    );
+    await engine.emitUpdate(
+      {
+        sessionUpdate: "terminal_update",
+        terminalId: "term-1",
+        command: "pnpm dev",
+        capabilities: { cancel: {} },
+      },
+      "v2",
+    );
+
+    await expect(
+      engine.result.current.cancelWork(SESSION.id, "tool_call", "bg-1"),
+    ).rejects.toBe("That work can no longer be cancelled.");
+    await expect(
+      engine.result.current.cancelWork(SESSION.id, "terminal", "term-1"),
+    ).rejects.toBe("That work can no longer be cancelled.");
+
+    expect(
+      engine.messages().flatMap((m) => m.tools ?? []).find((t) => t.id === "bg-1")?.canCancel,
+    ).toBe(true);
+    expect(
+      engine.messages().find((m) => m.terminal?.terminalId === "term-1")?.terminal?.canCancel,
+    ).toBe(true);
+  });
 });

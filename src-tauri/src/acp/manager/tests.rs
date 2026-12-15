@@ -173,6 +173,32 @@ fn v2_config_values_carry_their_type_and_v1_stays_text() {
 }
 
 #[test]
+fn a_poisoned_protocol_cache_still_reads_and_writes() {
+    let manager = AcpManager::new(Box::new(|_| {}));
+    let key = ("demo-agent".to_string(), "1.0.0".to_string());
+    let mut launch = AcpLaunch {
+        program: "npx".to_string(),
+        args: Vec::new(),
+        env: Vec::new(),
+        private: false,
+        mcp_servers: Vec::new(),
+        workflows: None,
+        protocol: AcpVersion::V1,
+        protocol_cache_key: Some(key),
+    };
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = manager.protocol_cache.lock().unwrap();
+        panic!("poison the cache");
+    }));
+
+    manager.remember_protocol(&launch, AcpVersion::V2);
+    assert_eq!(manager.initial_protocol(&launch), AcpVersion::V2);
+
+    launch.protocol_cache_key = None;
+    assert_eq!(manager.initial_protocol(&launch), AcpVersion::V1);
+}
+
+#[test]
 fn debug_of_a_launch_shows_env_names_only_never_values() {
     let launch = AcpLaunch {
         program: "npx".to_string(),

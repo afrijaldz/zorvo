@@ -515,6 +515,7 @@ fn a_v1_request_to_a_v2_only_agent_reconnects_with_v2_and_remembers_it() {
         .start("s-v1-v2-only", &cwd(), &launch, json!([]))
         .expect("start after retrying with v2");
     assert_eq!(started.protocol, AcpVersion::V2);
+    assert_eq!(started.config_options[1]["type"], "boolean");
     manager.stop("s-v1-v2-only");
     assert_eq!(initialize_count(&calls), 2);
 
@@ -558,6 +559,90 @@ fn a_v1_only_agent_pays_the_v2_fallback_once_per_profile_version() {
     assert_eq!(third.protocol, AcpVersion::V1);
     manager.stop("s-cache-3");
     assert_eq!(initialize_count(&calls), 5);
+}
+
+#[test]
+fn a_stale_v1_cache_entry_retries_v2_and_is_replaced() {
+    let (manager, _rx) = manager();
+    let calls = std::env::temp_dir().join(format!(
+        "zorvo-acp-v2-stale-cache-{}.log",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&calls);
+    let key = ("upgraded-agent".to_string(), "1.0.0".to_string());
+
+    let old = with_env(fake_agent(), "FAKE_ACP_CALL_LOG", calls.to_str().unwrap());
+    let mut old = old;
+    old.protocol = AcpVersion::V2;
+    old.protocol_cache_key = Some(key.clone());
+    let first = manager
+        .start("s-stale-1", &cwd(), &old, json!([]))
+        .expect("v1-only start");
+    assert_eq!(first.protocol, AcpVersion::V1);
+    manager.stop("s-stale-1");
+    assert_eq!(initialize_count(&calls), 2);
+
+    let new = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "v2-only");
+    let new = with_env(new, "FAKE_ACP_CALL_LOG", calls.to_str().unwrap());
+    let mut new = new;
+    new.protocol = AcpVersion::V2;
+    new.protocol_cache_key = Some(key.clone());
+    let second = manager
+        .start("s-stale-2", &cwd(), &new, json!([]))
+        .expect("stale v1 cache entry retries v2");
+    assert_eq!(second.protocol, AcpVersion::V2);
+    manager.stop("s-stale-2");
+    assert_eq!(initialize_count(&calls), 4);
+
+    let third = manager
+        .start("s-stale-3", &cwd(), &new, json!([]))
+        .expect("the cache now asks for v2");
+    assert_eq!(third.protocol, AcpVersion::V2);
+    manager.stop("s-stale-3");
+    assert_eq!(initialize_count(&calls), 5);
+}
+
+#[test]
+fn probing_a_v1_only_agent_remembers_its_version_for_the_run() {
+    let (manager, _rx) = manager();
+    let calls =
+        std::env::temp_dir().join(format!("zorvo-acp-probe-cache-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&calls);
+    let launch = with_env(fake_agent(), "FAKE_ACP_CALL_LOG", calls.to_str().unwrap());
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+    launch.protocol_cache_key = Some(("probe-agent".to_string(), "1.0.0".to_string()));
+
+    manager.probe(&cwd(), &launch, true).expect("first probe");
+    assert_eq!(initialize_count(&calls), 2);
+    manager.probe(&cwd(), &launch, true).expect("second probe");
+    assert_eq!(initialize_count(&calls), 3);
+}
+
+#[test]
+fn prewarming_a_v1_only_agent_falls_back_and_caches_its_version() {
+    let (manager, _rx) = manager();
+    let calls = std::env::temp_dir().join(format!(
+        "zorvo-acp-prewarm-cache-{}.log",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&calls);
+    let launch = with_env(fake_agent(), "FAKE_ACP_CALL_LOG", calls.to_str().unwrap());
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+    launch.protocol_cache_key = Some(("prewarm-agent".to_string(), "1.0.0".to_string()));
+
+    manager
+        .prewarm(&cwd(), &launch, zorvo_lib::acp::pool::TOOLS_SCOPE_NONE)
+        .expect("prewarm");
+    assert_eq!(initialize_count(&calls), 2);
+
+    let started = manager
+        .start("s-prewarm-cache", &cwd(), &launch, json!([]))
+        .expect("start with the cached version");
+    assert_eq!(started.protocol, AcpVersion::V1);
+    manager.stop("s-prewarm-cache");
+    assert_eq!(initialize_count(&calls), 3);
 }
 
 #[test]

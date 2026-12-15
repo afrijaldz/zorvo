@@ -499,22 +499,26 @@ impl AcpManager {
     /// version, else the launch's own request.
     fn initial_protocol(&self, launch: &AcpLaunch) -> AcpVersion {
         if let Some(key) = &launch.protocol_cache_key {
-            if let Ok(cache) = self.protocol_cache.lock() {
-                if let Some(version) = cache.get(key) {
-                    return *version;
-                }
+            let cache = self
+                .protocol_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(version) = cache.get(key) {
+                return *version;
             }
         }
         launch.protocol
     }
 
-    /// Remembers the version this agent and installed version negotiated, for later
+    /// Remembers the version this profile and installed version negotiated, for later
     /// launches in this app run.
     fn remember_protocol(&self, launch: &AcpLaunch, version: AcpVersion) {
         if let Some(key) = &launch.protocol_cache_key {
-            if let Ok(mut cache) = self.protocol_cache.lock() {
-                cache.insert(key.clone(), version);
-            }
+            let mut cache = self
+                .protocol_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.insert(key.clone(), version);
         }
     }
 
@@ -913,12 +917,11 @@ impl AcpManager {
         Ok(started)
     }
 
-    /// Spawns an agent and initializes ACP at `launch.protocol`. A v2 request
-    /// answered with v1 reconnects with v1, so the v1 client capabilities
-    /// (terminal authentication) are not lost; any other mismatch is an error.
-    /// Spawns a short-lived agent and negotiates the version, reconnecting with
-    /// v1 when a v2 request is answered with v1. `on_spawned` sees each attempt
-    /// before its handshake and can cancel one. No app session is marked.
+    /// Spawns a short-lived agent and negotiates the version for `launch`: the
+    /// run cache's version for this profile/version, else `launch.protocol`.
+    /// Reconnects once with the other version when the agent selects it or a
+    /// `-32022` rejection lists it. `on_spawned` sees each attempt before its
+    /// handshake and can cancel one. No app session is marked.
     pub(in crate::acp) fn connect_with_spawned(
         &self,
         cwd: &str,

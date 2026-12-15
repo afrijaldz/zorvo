@@ -4,6 +4,10 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ## [Unreleased]
 
+### Fixed
+
+- **ACP v2 preview keeps its message model.** ACP v2 sessions now key messages, thoughts, tool calls, plans and usage by the agent's ids, apply whole-message upserts and `_meta` patches, reconcile the sent prompt with the agent's acknowledgement, and end a replayed history on `replay_complete`; agents that answer a protocol request with `-32022` fall back to a supported version, MCP servers respect `session.mcp.stdio` and duplicate names, and `$/cancel_request` dismisses a cancelled card.
+
 ## [0.27.0] - 2026-12-15
 
 ### Added

@@ -41,9 +41,16 @@ pub const ACP_EVENT: &str = "acp-event";
 /// The JSON the UI receives for one manager event.
 pub fn event_payload(event: &AcpEvent) -> Value {
     match event {
-        AcpEvent::Update { session_id, update } => {
-            json!({ "sessionId": session_id, "kind": "update", "update": without_images(update) })
-        }
+        AcpEvent::Update {
+            session_id,
+            update,
+            protocol,
+        } => json!({
+            "sessionId": session_id,
+            "kind": "update",
+            "update": without_images(update),
+            "protocol": protocol,
+        }),
         AcpEvent::ChildUpdate {
             session_id,
             child_update,
@@ -70,6 +77,27 @@ pub fn event_payload(event: &AcpEvent) -> Value {
             }
             Err(error) => json!({ "sessionId": session_id, "kind": "turn-end", "error": error }),
         },
+        AcpEvent::PromptAccepted {
+            session_id,
+            message_id,
+        } => json!({
+            "sessionId": session_id,
+            "kind": "prompt-accepted",
+            "messageId": message_id,
+        }),
+        AcpEvent::PermissionCancelled {
+            session_id,
+            request_id,
+        } => json!({
+            "sessionId": session_id,
+            "kind": "permission-cancelled",
+            "requestId": request_id,
+        }),
+        AcpEvent::ElicitationCancelled { session_id, key } => json!({
+            "sessionId": session_id,
+            "kind": "elicitation-cancelled",
+            "key": key,
+        }),
         AcpEvent::Exited { session_id, code } => {
             json!({ "sessionId": session_id, "kind": "exit", "code": code })
         }

@@ -117,6 +117,7 @@ mod tests {
             reopened_with: None,
             tools_path: None,
             agent_tools: false,
+            protocol: AcpVersion::V1,
         }
     }
 

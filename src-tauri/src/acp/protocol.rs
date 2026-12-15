@@ -7,7 +7,8 @@
 use serde_json::{json, Value};
 
 /// The ACP major versions Zorvo speaks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum AcpVersion {
     V1,
     V2,

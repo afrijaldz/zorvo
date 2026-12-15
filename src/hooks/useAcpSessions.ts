@@ -7,7 +7,8 @@ import { toElicitationCard } from '../lib/acp-elicitation';
 import { toListedSessions, type ListedSessions } from '../lib/session-list';
 import { unavailableChoiceReason } from '../lib/qwen-workflow-mode';
 import type { ContextUsage, ElicitationAnswer, ElicitationCard, SlashCommand } from '../types';
-import { withTurnPoint } from '../lib/context-usage';
+import { withTurnPoint, patchUsage } from '../lib/context-usage';
+import { patchMeta } from '../lib/acp-meta';
 import type { ToolsRole } from '../lib/workers';
 
 /** The one event channel the backend emits ACP traffic on. */
@@ -68,6 +69,12 @@ export interface AcpSessionInfo {
   canFork: boolean;
   /** The agent can reopen a session of its own (session/resume or session/load). */
   canReopen: boolean;
+  /** The ACP version this connection negotiated. */
+  protocol?: 'v1' | 'v2';
+  /** Session metadata stored from `session_info_update` in ACP v2. */
+  meta?: Record<string, unknown>;
+  /** Metadata stored from `usage_update` in ACP v2. */
+  usageMeta?: Record<string, unknown>;
   /** How the backend reopened an earlier session; absent for a start or a fork. */
   reopenedWith?: 'resume' | 'load';
   /** How the session reaches Zorvo's tools; absent when it has none. */
@@ -87,7 +94,13 @@ export interface TurnResult {
 }
 
 export interface AcpHandlers {
-  onUpdate: (sessionId: string, update: unknown) => void;
+  onUpdate: (sessionId: string, update: unknown, protocol?: 'v1' | 'v2') => void;
+  /** The agent acknowledged insertion of a v2 prompt with its message id. */
+  onPromptAccepted?: (sessionId: string, messageId: string) => void;
+  /** The agent cancelled one of its pending permission requests. */
+  onPermissionCancelled?: (sessionId: string, requestId: string | number) => void;
+  /** The agent cancelled one of its pending elicitation requests. */
+  onElicitationCancelled?: (sessionId: string, key: string) => void;
   /** OpenCode's `opencode/session/child_update` notification for a background child subagent. */
   onChildUpdate?: (sessionId: string, childUpdate: unknown) => void;
   onPermission: (sessionId: string, request: PermissionRequestPayload) => void;
@@ -104,6 +117,23 @@ export interface AcpHandlers {
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isString = (v: unknown): v is string => typeof v === 'string';
+const hasMeta = (update: Json): boolean => Object.prototype.hasOwnProperty.call(update, '_meta');
+
+function withMetaField<K extends 'meta' | 'usageMeta'>(info: AcpSessionInfo, field: K, meta: Record<string, unknown> | undefined): AcpSessionInfo {
+  const next = { ...info };
+  if (meta === undefined) delete next[field];
+  else next[field] = meta;
+  return next;
+}
+
+function withUsagePatch(info: AcpSessionInfo, update: Json): AcpSessionInfo {
+  const usage = patchUsage(info.usage, update);
+  const next = { ...info };
+  if (usage === undefined) delete next.usage;
+  else next.usage = usage;
+  if (hasMeta(update)) return withMetaField(next, 'usageMeta', patchMeta(next.usageMeta, update._meta));
+  return next;
+}
 
 /** Validates modes an agent reported; null when malformed. */
 export function toModes(raw: unknown): AcpModes | null {
@@ -201,10 +231,12 @@ export function toCommands(raw: unknown): SlashCommand[] {
   });
 }
 
-function toInfo(raw: unknown): AcpSessionInfo {
+export function toInfo(raw: unknown): AcpSessionInfo {
   const started = isObject(raw) ? raw : {};
+  const protocol = started.protocol === 'v2' ? 'v2' : 'v1';
   const capabilities = isObject(started.agentCapabilities) ? started.agentCapabilities : {};
   const sessionCaps = isObject(capabilities.sessionCapabilities) ? capabilities.sessionCapabilities : {};
+  const v2Session = isObject(capabilities.session) ? capabilities.session : {};
   const reopenedWith =
     started.reopenedWith === 'resume' || started.reopenedWith === 'load' ? started.reopenedWith : undefined;
   const toolsPath = started.toolsPath === 'mcp' || started.toolsPath === 'command' ? started.toolsPath : undefined;
@@ -214,8 +246,12 @@ function toInfo(raw: unknown): AcpSessionInfo {
     models: toModels(started.models),
     configOptions: toConfigOptions(started.configOptions),
     commands: toCommands(started.commands),
-    canFork: isObject(sessionCaps.fork),
-    canReopen: capabilities.loadSession === true || isObject(sessionCaps.resume),
+    canFork: protocol === 'v2' ? isObject(v2Session.fork) : isObject(sessionCaps.fork),
+    canReopen:
+      protocol === 'v2'
+        ? isObject(capabilities.session)
+        : capabilities.loadSession === true || isObject(sessionCaps.resume),
+    protocol,
     ...(reopenedWith ? { reopenedWith } : {}),
     ...(toolsPath ? { toolsPath } : {}),
     ...(toolsPath && started.agentTools === true ? { agentTools: true as const } : {}),
@@ -236,6 +272,7 @@ export function useAcpSessions(handlers: AcpHandlers) {
   // call has returned; they are announced once, so they must not be lost.
   const knownRef = useRef(new Set<string>());
   const earlyCommandsRef = useRef(new Map<string, SlashCommand[]>());
+  const protocolRef = useRef(new Map<string, 'v1' | 'v2'>());
 
   const patch = useCallback((sessionId: string, change: (current: AcpSessionInfo) => AcpSessionInfo) => {
     setInfo((prev) => (prev[sessionId] ? { ...prev, [sessionId]: change(prev[sessionId]) } : prev));
@@ -263,6 +300,9 @@ export function useAcpSessions(handlers: AcpHandlers) {
       switch (payload.kind) {
         case 'update': {
           const update = payload.update;
+          const eventProtocol = payload.protocol === 'v2' ? 'v2' : payload.protocol === 'v1' ? 'v1' : undefined;
+          if (eventProtocol) protocolRef.current.set(sessionId, eventProtocol);
+          const protocol = eventProtocol ?? protocolRef.current.get(sessionId) ?? 'v1';
           if (isObject(update) && update.sessionUpdate === 'current_mode_update' && isString(update.currentModeId)) {
             const modeId = update.currentModeId;
             patch(sessionId, (c) => (c.modes ? { ...c, modes: { ...c.modes, currentModeId: modeId } } : c));
@@ -273,19 +313,28 @@ export function useAcpSessions(handlers: AcpHandlers) {
             else earlyCommandsRef.current.set(sessionId, commands);
           }
           if (isObject(update) && update.sessionUpdate === 'usage_update') {
-            const { used, size, cost } = update;
-            const amount = isObject(cost) && typeof cost.amount === 'number' ? cost.amount : undefined;
-            const currency = isObject(cost) && isString(cost.currency) ? cost.currency : undefined;
-            if (typeof used === 'number' && typeof size === 'number') {
-              const usage = { used, size, ...(amount !== undefined && currency ? { cost: { amount, currency } } : {}) };
-              patch(sessionId, (c) => ({ ...c, usage }));
+            if (protocol === 'v2') {
+              patch(sessionId, (c) => withUsagePatch(c, update));
+            } else {
+              const { used, size, cost } = update;
+              const amount = isObject(cost) && typeof cost.amount === 'number' ? cost.amount : undefined;
+              const currency = isObject(cost) && isString(cost.currency) ? cost.currency : undefined;
+              if (typeof used === 'number' && typeof size === 'number') {
+                const usage = { used, size, ...(amount !== undefined && currency ? { cost: { amount, currency } } : {}) };
+                patch(sessionId, (c) => ({ ...c, usage }));
+              }
             }
+          }
+          if (isObject(update) && update.sessionUpdate === 'session_info_update' && protocol === 'v2' && hasMeta(update)) {
+            patch(sessionId, (c) => withMetaField(c, 'meta', patchMeta(c.meta, update._meta)));
           }
           if (isObject(update) && update.sessionUpdate === 'config_option_update') {
             const options = toConfigOptions(update.configOptions);
             patch(sessionId, (c) => ({ ...c, configOptions: options }));
           }
-          h.onUpdate(sessionId, update);
+          if (protocol === 'v2') h.onUpdate(sessionId, update, 'v2');
+          else if (eventProtocol) h.onUpdate(sessionId, update, eventProtocol);
+          else h.onUpdate(sessionId, update);
           break;
         }
         case 'child-update':
@@ -305,6 +354,17 @@ export function useAcpSessions(handlers: AcpHandlers) {
         }
         case 'elicitation-complete':
           if (isString(payload.key)) h.onElicitationComplete(sessionId, payload.key);
+          break;
+        case 'prompt-accepted':
+          if (isString(payload.messageId) && payload.messageId) h.onPromptAccepted?.(sessionId, payload.messageId);
+          break;
+        case 'permission-cancelled':
+          if (isString(payload.requestId) || typeof payload.requestId === 'number') {
+            h.onPermissionCancelled?.(sessionId, payload.requestId);
+          }
+          break;
+        case 'elicitation-cancelled':
+          if (isString(payload.key) && payload.key) h.onElicitationCancelled?.(sessionId, payload.key);
           break;
         case 'turn-end':
           setBusy(sessionId, false);
@@ -346,6 +406,7 @@ export function useAcpSessions(handlers: AcpHandlers) {
     earlyCommandsRef.current.delete(sessionId);
     knownRef.current.add(sessionId);
     const info = toInfo(raw);
+    protocolRef.current.set(sessionId, info.protocol ?? 'v1');
     const started = { ...info, commands: early ?? info.commands };
     setInfo((prev) => ({ ...prev, [sessionId]: started }));
     return started;
@@ -510,6 +571,7 @@ export function useAcpSessions(handlers: AcpHandlers) {
   const stop = useCallback((sessionId: string) => {
     knownRef.current.delete(sessionId);
     earlyCommandsRef.current.delete(sessionId);
+    protocolRef.current.delete(sessionId);
     setInfo((prev) => {
       const { [sessionId]: _removed, ...rest } = prev;
       return rest;

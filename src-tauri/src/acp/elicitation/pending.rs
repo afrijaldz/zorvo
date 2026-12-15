@@ -135,6 +135,24 @@ impl PendingElicitations {
         self.requests.insert(key, pending);
     }
 
+    /// Takes the open request of `connection_key` whose JSON-RPC id is `request_id`.
+    pub fn take_cancelled(
+        &mut self,
+        connection_key: u64,
+        request_id: &Value,
+    ) -> Option<(String, Pending)> {
+        let key = self
+            .requests
+            .iter()
+            .find(|(_, pending)| {
+                pending.connection_key == connection_key
+                    && pending.state == PendingState::Open
+                    && &pending.request_id == request_id
+            })
+            .map(|(key, _)| key.clone())?;
+        self.requests.remove_entry(&key)
+    }
+
     /// Takes the accepted URL request `elicitation_id` of this connection,
     /// with its key. Open requests and other connections' ids are left alone.
     pub fn take_completed(

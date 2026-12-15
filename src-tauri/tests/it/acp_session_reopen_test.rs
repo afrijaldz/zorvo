@@ -182,7 +182,9 @@ fn import_routes_the_replay_to_the_app_session() {
     let replay: Vec<(String, String)> = rx
         .try_iter()
         .filter_map(|event| match event {
-            AcpEvent::Update { session_id, update } if session_id == "s-imp" => Some((
+            AcpEvent::Update {
+                session_id, update, ..
+            } if session_id == "s-imp" => Some((
                 update["sessionUpdate"]
                     .as_str()
                     .unwrap_or_default()
@@ -272,7 +274,7 @@ fn stopping_an_import_mid_replay_drops_the_rest() {
     };
 
     let first = wait_for(&rx, |event| {
-        matches!(event, AcpEvent::Update { session_id, update }
+        matches!(event, AcpEvent::Update { session_id, update, .. }
             if session_id == "s-imp" && update["sessionUpdate"] == "user_message_chunk")
     });
     assert_eq!(chunk_text(&first).as_deref(), Some("earlier question"));

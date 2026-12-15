@@ -11,6 +11,7 @@ use crate::registry::{resolve::SystemTools, Catalog, BUNDLED_HISTORY};
 fn update_events_carry_the_raw_update() {
     let payload = event_payload(&AcpEvent::Update {
         session_id: "s-1".into(),
+        protocol: AcpVersion::V1,
         update: json!({ "sessionUpdate": "agent_message_chunk" }),
     });
 
@@ -825,6 +826,7 @@ fn a_private_session_is_checked_against_the_workspaces_like_any_other() {
 fn a_tool_update_reaches_the_webview_without_its_images() {
     let payload = event_payload(&AcpEvent::Update {
         session_id: "s-1".into(),
+        protocol: AcpVersion::V1,
         update: json!({
             "sessionUpdate": "tool_call_update",
             "toolCallId": "t-1",
@@ -856,6 +858,7 @@ fn a_raw_output_that_is_json_in_a_string_loses_its_images_too() {
     .to_string();
     let payload = event_payload(&AcpEvent::Update {
         session_id: "s-1".into(),
+        protocol: AcpVersion::V1,
         update: json!({ "sessionUpdate": "tool_call_update", "rawOutput": raw }),
     });
 
@@ -866,6 +869,7 @@ fn a_raw_output_that_is_json_in_a_string_loses_its_images_too() {
     // Plain text that only mentions the word stays as it is.
     let plain = event_payload(&AcpEvent::Update {
         session_id: "s-1".into(),
+        protocol: AcpVersion::V1,
         update: json!({ "sessionUpdate": "tool_call_update", "rawOutput": "an \"image\" of it" }),
     });
     assert_eq!(plain["update"]["rawOutput"], "an \"image\" of it");
@@ -879,6 +883,7 @@ fn an_update_that_is_not_a_tools_keeps_its_images() {
     });
     let payload = event_payload(&AcpEvent::Update {
         session_id: "s-1".into(),
+        protocol: AcpVersion::V1,
         update: update.clone(),
     });
     assert_eq!(payload["update"], update);

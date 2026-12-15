@@ -420,6 +420,8 @@ export interface ToolExecution {
   thinking?: string;
   /** The subagent wrote more text than is kept. */
   isTextCut?: boolean;
+  /** ACP v2 tool call metadata, patched key by key by `tool_call_update`. */
+  acpMeta?: Record<string, unknown>;
 }
 
 export type DiffRowKind = 'added' | 'removed' | 'context' | 'skipped';
@@ -452,7 +454,7 @@ export type ChatMessagePart =
 /** One step of an agent's plan, as reported over ACP. */
 export interface PlanEntry {
   content: string;
-  status: 'pending' | 'in_progress' | 'completed';
+  status: 'pending' | 'in_progress' | 'completed' | 'cancelled';
   priority?: string;
 }
 
@@ -497,6 +499,16 @@ export interface ChatMessage {
   attachments?: string[];
   /** The agent's `messageId` for a user message replayed by `session/load`; its chunks share it. */
   replayId?: string;
+  /** The agent's ACP v2 `messageId` for this message, keyed by role (user or agent). */
+  acpMessageId?: string;
+  /** The ACP v2 `messageId` of the agent thought shown in this reply's `thinking`. */
+  acpThoughtId?: string;
+  /** ACP v2 entity metadata, patched key by key by message upserts. */
+  acpMeta?: Record<string, unknown>;
+  /** ACP v2 thought metadata, patched key by key by thought upserts. */
+  acpThoughtMeta?: Record<string, unknown>;
+  /** A user prompt sent in ACP v2 whose agent message id has not been bound yet. */
+  acpPending?: true;
   /** A report from a delegated session in A's transcript; the chat labels it From <agent>. */
   delegationReport?: { agentName: string; agentId?: string; handle?: string };
   /** One message that reports on several workers; the chat labels it Worker reports and lists them. */

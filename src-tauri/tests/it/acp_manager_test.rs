@@ -375,6 +375,169 @@ fn a_v2_prompt_ends_on_the_idle_state_update() {
 }
 
 #[test]
+fn a_v2_session_reports_its_protocol_and_prompt_acceptance() {
+    let (manager, rx) = manager();
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    let started = manager
+        .start("s-v2-ack", &cwd(), &launch, json!([]))
+        .expect("start");
+    assert_eq!(started.protocol, AcpVersion::V2);
+
+    manager.prompt("s-v2-ack", "hi", &[]).expect("prompt");
+    let mut accepted = None;
+    let mut saw_v2_update = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "the v2 turn never ended");
+        match rx.recv_timeout(left).expect("event") {
+            AcpEvent::PromptAccepted {
+                message_id,
+                session_id,
+            } if session_id == "s-v2-ack" => accepted = Some(message_id),
+            AcpEvent::Update { protocol, .. } => {
+                if protocol == AcpVersion::V2 {
+                    saw_v2_update = true;
+                }
+            }
+            AcpEvent::TurnEnded { .. } => break,
+            _ => {}
+        }
+    }
+    assert!(accepted.as_deref().is_some_and(|id| id.starts_with("msg-")));
+    assert!(saw_v2_update);
+    manager.stop("s-v2-ack");
+}
+
+#[test]
+fn a_v2_session_without_stdio_advertised_gets_no_mcp_servers() {
+    let (manager, _rx) = manager();
+    let log = params_log("v2-no-stdio");
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let launch = with_env(launch, "FAKE_ACP_NO_MCP_STDIO", "1");
+    let launch = with_env(launch, "FAKE_ACP_PARAMS_LOG", log.to_str().unwrap());
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    manager
+        .start(
+            "s-v2-no-stdio",
+            &cwd(),
+            &launch,
+            json!([{ "name": "zorvo", "command": "/bin/zorvo" }]),
+        )
+        .expect("start");
+
+    assert_eq!(logged_params(&log)[0].1, json!([]));
+    manager.stop("s-v2-no-stdio");
+}
+
+#[test]
+fn duplicate_mcp_server_names_are_dropped_keeping_the_first() {
+    let (manager, _rx) = manager();
+    let log = params_log("duplicate-servers");
+    let mut launch = with_env(fake_agent(), "FAKE_ACP_PARAMS_LOG", log.to_str().unwrap());
+    launch.mcp_servers = vec![json!({ "name": "same", "command": "/bin/first" })];
+    let given = json!([
+        { "name": "same", "command": "/bin/second" },
+        { "name": "other", "command": "/bin/other" },
+    ]);
+
+    manager
+        .start("s-dupe", &cwd(), &launch, given)
+        .expect("start");
+
+    let sent = logged_params(&log)[0].1.clone();
+    let servers = sent.as_array().expect("servers");
+    assert_eq!(servers.len(), 2);
+    assert_eq!(servers[0]["name"], "same");
+    assert_eq!(servers[0]["command"], "/bin/first");
+    assert_eq!(servers[1]["name"], "other");
+    manager.stop("s-dupe");
+}
+
+#[test]
+fn a_v2_request_rejected_with_32022_falls_back_to_a_supported_v1() {
+    let (manager, _rx) = manager();
+    let calls = std::env::temp_dir().join(format!(
+        "zorvo-acp-v2-reject-calls-{}.log",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&calls);
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "reject-v2");
+    let launch = with_env(launch, "FAKE_ACP_REJECT_SUPPORTED", "[1]");
+    let launch = with_env(launch, "FAKE_ACP_CALL_LOG", calls.to_str().unwrap());
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    let started = manager
+        .start("s-v2-reject", &cwd(), &launch, json!([]))
+        .expect("start after rejection");
+
+    assert_eq!(started.protocol, AcpVersion::V1);
+    let logged = std::fs::read_to_string(&calls).unwrap();
+    assert_eq!(
+        logged.lines().filter(|line| *line == "initialize").count(),
+        2
+    );
+    manager.stop("s-v2-reject");
+}
+
+#[test]
+fn a_v1_request_rejected_with_only_v2_supported_asks_to_turn_on_acp_v2() {
+    let (manager, _rx) = manager();
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "reject");
+    let launch = with_env(launch, "FAKE_ACP_REJECT_SUPPORTED", "[2]");
+
+    let error = manager
+        .start("s-v1-v2-only", &cwd(), &launch, json!([]))
+        .expect_err("v1-only request should fail");
+
+    assert!(error.contains("ACP v2"), "{error}");
+    assert!(error.contains("Settings"), "{error}");
+}
+
+#[test]
+fn a_v2_agent_cancel_request_answers_and_dismisses_its_permission_request() {
+    let (manager, rx) = manager();
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    manager
+        .start("s-v2-cancel-req", &cwd(), &launch, json!([]))
+        .expect("start");
+    manager
+        .prompt("s-v2-cancel-req", "cancel-permission", &[])
+        .expect("prompt");
+
+    let request = wait_for(&rx, |event| {
+        matches!(event, AcpEvent::PermissionRequest { .. })
+    });
+    let AcpEvent::PermissionRequest { request_id, .. } = request else {
+        unreachable!()
+    };
+    assert_eq!(request_id, json!("perm-cancel"));
+    let cancelled = wait_for(&rx, |event| {
+        matches!(event, AcpEvent::PermissionCancelled { .. })
+    });
+    assert!(matches!(
+        cancelled,
+        AcpEvent::PermissionCancelled { session_id, request_id }
+            if session_id == "s-v2-cancel-req" && request_id == json!("perm-cancel")
+    ));
+    let ended = wait_for(&rx, |event| matches!(event, AcpEvent::TurnEnded { .. }));
+    assert!(matches!(
+        ended,
+        AcpEvent::TurnEnded { stop_reason: Ok(ref reason), .. } if reason == "end_turn"
+    ));
+    manager.stop("s-v2-cancel-req");
+}
+
+#[test]
 fn a_v2_session_reopens_with_resume() {
     let (manager, _rx) = manager();
     let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
@@ -399,6 +562,61 @@ fn a_v2_session_reopens_with_resume() {
 
     assert!(matches!(reopened.reopened_with, Some(ReopenMethod::Resume)));
     manager.stop("s-v2-reopen");
+}
+
+#[test]
+fn a_v2_import_replays_with_the_v2_protocol_in_events() {
+    let (manager, rx) = manager();
+    let launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    let mut launch = launch;
+    launch.protocol = AcpVersion::V2;
+
+    let started = manager
+        .start("s-v2-history-open", &cwd(), &launch, json!([]))
+        .expect("start");
+    manager.stop("s-v2-history-open");
+
+    let reopened = manager
+        .reopen(
+            "s-v2-history-import",
+            &cwd(),
+            &launch,
+            &started.acp_session_id,
+            ReopenPurpose::Import,
+            json!([]),
+        )
+        .expect("import");
+
+    assert_eq!(reopened.protocol, AcpVersion::V2);
+    assert!(matches!(reopened.reopened_with, Some(ReopenMethod::Load)));
+    let updates: Vec<Value> = rx
+        .try_iter()
+        .filter_map(|event| match event {
+            AcpEvent::Update {
+                session_id,
+                update,
+                protocol,
+            } if session_id == "s-v2-history-import" => {
+                assert_eq!(protocol, AcpVersion::V2);
+                Some(update)
+            }
+            _ => None,
+        })
+        .collect();
+    let kinds: Vec<&str> = updates
+        .iter()
+        .filter_map(|update| update["sessionUpdate"].as_str())
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            "user_message",
+            "agent_message",
+            "replay_complete",
+            "state_update"
+        ]
+    );
+    manager.stop("s-v2-history-import");
 }
 
 #[test]

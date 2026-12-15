@@ -19,7 +19,9 @@ use super::elicitation::{Pending, PendingElicitations};
 use super::permission_response::permission_response;
 use super::pool::{IdlePool, PoolKey, PooledConnection, PooledKind};
 use super::prompt_blocks::prompt_blocks;
-use super::protocol::{capabilities_value, config_options_for_webview, AcpVersion};
+use super::protocol::{
+    capabilities_of, capabilities_value, config_options_for_webview, AcpVersion,
+};
 use super::terminal_auth::SignInAttempts;
 use crate::private_mode::PrivateError;
 use crate::pty_session::validate_cwd;
@@ -37,7 +39,7 @@ pub use elicitation_routes::{
 };
 pub(super) use handshake::{
     agent_error, auth_methods_of, auth_required_error, failure_message, initialize, open_request,
-    spawn_unrouted,
+    spawn_unrouted, ACP_V2_REQUIRED,
 };
 use handshake::{is_terminal_method, started_session};
 pub use reopen::{ReopenMethod, ReopenPurpose};
@@ -83,9 +85,21 @@ pub struct AcpLaunch {
 
 /// The `mcpServers` a session is opened with: a private launch's own (its credits server), then the
 /// ones the command layer hands in (Zorvo's agent tools). A value that is not an array adds none.
+/// Names are unique within a session, so a later server with a name already taken is dropped.
 pub(super) fn all_servers(own: &[Value], given: &Value) -> Value {
     let given = given.as_array().map(Vec::as_slice).unwrap_or_default();
-    Value::Array(own.iter().chain(given).cloned().collect())
+    let mut names = HashSet::new();
+    let mut servers = Vec::new();
+    for server in own.iter().chain(given) {
+        let name = server["name"].as_str();
+        if let Some(name) = name {
+            if !names.insert(name.to_string()) {
+                continue;
+            }
+        }
+        servers.push(server.clone());
+    }
+    Value::Array(servers)
 }
 
 /// The `session/set_config_option` params. v2 names the value's kind with a
@@ -115,11 +129,20 @@ fn config_option_params(
 }
 
 /// The `mcpServers` for a session: v2 requires a `type` discriminator on every
-/// server config; v1 has none.
-fn mcp_servers_for(version: AcpVersion, own: &[Value], given: &Value) -> Value {
+/// server config and only accepts stdio servers when `session.mcp.stdio` is
+/// advertised; v1 has no discriminator and always supports stdio.
+fn mcp_servers_for(
+    version: AcpVersion,
+    supports_stdio: bool,
+    own: &[Value],
+    given: &Value,
+) -> Value {
     let servers = all_servers(own, given);
     if version == AcpVersion::V1 {
         return servers;
+    }
+    if !supports_stdio {
+        return Value::Array(Vec::new());
     }
     let Value::Array(list) = servers else {
         return servers;
@@ -206,6 +229,8 @@ pub struct StartedSession {
     /// the agent be told to show a page. Filled in by the command layer too.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub agent_tools: bool,
+    /// The ACP version this connection negotiated.
+    pub protocol: AcpVersion,
 }
 
 /// Events for the UI, already routed to the app session they belong to.
@@ -214,6 +239,7 @@ pub enum AcpEvent {
     Update {
         session_id: String,
         update: Value,
+        protocol: AcpVersion,
     },
     /// OpenCode's `opencode/session/child_update` notification for a background child subagent.
     ChildUpdate {
@@ -225,10 +251,22 @@ pub enum AcpEvent {
         request_id: Value,
         params: Value,
     },
+    /// The agent cancelled its pending permission request.
+    PermissionCancelled {
+        session_id: String,
+        request_id: Value,
+    },
+    /// The agent cancelled its pending elicitation request.
+    ElicitationCancelled { session_id: String, key: String },
     /// The prompt turn finished: `Ok(stopReason)` or `Err(message)`.
     TurnEnded {
         session_id: String,
         stop_reason: Result<String, String>,
+    },
+    /// A v2 prompt was inserted; `messageId` is the agent's id for it.
+    PromptAccepted {
+        session_id: String,
+        message_id: String,
     },
     Exited {
         session_id: String,
@@ -241,10 +279,7 @@ pub enum AcpEvent {
         view: Value,
     },
     /// The agent says the URL request `key` is done.
-    ElicitationComplete {
-        session_id: String,
-        key: String,
-    },
+    ElicitationComplete { session_id: String, key: String },
 }
 
 pub type AcpEventSink = Box<dyn Fn(AcpEvent) + Send + Sync>;
@@ -297,11 +332,12 @@ struct Routes {
     /// (connection key, acp session id) -> app session id. Keyed by connection
     /// too: two agent processes may give their sessions the same id.
     by_acp_id: HashMap<(u64, String), String>,
-    /// (connection key, acp session id) -> app session id, for an import whose
-    /// `session/load` is replaying: only its `session/update`s are routed.
-    /// Requests keep to `by_acp_id`, so one sent mid-replay is answered as
-    /// during any open instead of waiting on a session that is not registered.
-    replaying: HashMap<(u64, String), String>,
+    /// (connection key, acp session id) -> app session id and protocol, for
+    /// an import whose history is replaying: only its `session/update`s are
+    /// routed. Requests keep to `by_acp_id`, so one sent mid-replay is
+    /// answered as during any open instead of waiting on a session that is not
+    /// registered.
+    replaying: HashMap<(u64, String), (String, AcpVersion)>,
     /// connection key -> app sessions currently being opened on it, for
     /// requests sent before the answer that routes each session.
     opening: HashMap<u64, HashSet<String>>,
@@ -447,12 +483,21 @@ impl AcpManager {
             pool_tools_scope,
             |connection, init, key| {
                 let version = AcpVersion::selected(init).map_err(OpenError::Agent)?;
+                let capabilities = capabilities_of(init, version);
                 let mut session = open_request(
                     connection,
                     init,
                     "session/new",
                     with_launch_meta(
-                        json!({ "cwd": cwd, "mcpServers": mcp_servers_for(version, &launch.mcp_servers, &mcp_servers) }),
+                        json!({
+                            "cwd": cwd,
+                            "mcpServers": mcp_servers_for(
+                                version,
+                                capabilities.mcp_stdio,
+                                &launch.mcp_servers,
+                                &mcp_servers,
+                            ),
+                        }),
                         launch,
                     ),
                     launch,
@@ -460,7 +505,8 @@ impl AcpManager {
                 )?;
                 session["configOptions"] =
                     config_options_for_webview(&session["configOptions"], version);
-                started_session(session, capabilities_value(init)).map_err(OpenError::Agent)
+                started_session(session, capabilities_value(init), version)
+                    .map_err(OpenError::Agent)
             },
         )
     }
@@ -498,40 +544,61 @@ impl AcpManager {
             return Ok(());
         }
 
-        let connection_key = self.next_connection_key.fetch_add(1, Ordering::SeqCst);
-        let spawned = AcpConnection::spawn(
-            &launch.program,
-            &launch.args,
-            cwd,
-            &launch.env,
-            |connection| self.connection_sink(connection_key, connection),
-        );
-        let connection = match spawned {
-            Ok(conn) => conn,
-            Err(err) => {
-                if let Ok(mut routes) = self.routes.lock() {
-                    routes.prewarming.remove(&key);
+        let mut requested = launch.protocol;
+        let (connection, connection_key, init) = loop {
+            let connection_key = self.next_connection_key.fetch_add(1, Ordering::SeqCst);
+            let spawned = AcpConnection::spawn(
+                &launch.program,
+                &launch.args,
+                cwd,
+                &launch.env,
+                |connection| self.connection_sink(connection_key, connection),
+            );
+            let connection = match spawned {
+                Ok(conn) => conn,
+                Err(err) => {
+                    if let Ok(mut routes) = self.routes.lock() {
+                        routes.prewarming.remove(&key);
+                    }
+                    return Err(err);
                 }
-                return Err(err);
-            }
-        };
-        let init = match initialize(&connection, launch.protocol) {
-            Ok(init) => init,
-            Err(err) => {
+            };
+            let init = match initialize(&connection, requested) {
+                Ok(init) => init,
+                Err(error) => {
+                    connection.kill();
+                    if requested == AcpVersion::V2 && error.supports(AcpVersion::V1) {
+                        requested = AcpVersion::V1;
+                        continue;
+                    }
+                    if let Ok(mut routes) = self.routes.lock() {
+                        routes.prewarming.remove(&key);
+                    }
+                    let message = if requested == AcpVersion::V1
+                        && error.supports(AcpVersion::V2)
+                        && !error.supports(AcpVersion::V1)
+                    {
+                        ACP_V2_REQUIRED.to_string()
+                    } else {
+                        error.message
+                    };
+                    return Err(message);
+                }
+            };
+            let selected = AcpVersion::selected(&init).unwrap_or(requested);
+            if selected != requested {
                 connection.kill();
+                if requested == AcpVersion::V2 && selected == AcpVersion::V1 {
+                    requested = AcpVersion::V1;
+                    continue;
+                }
                 if let Ok(mut routes) = self.routes.lock() {
                     routes.prewarming.remove(&key);
                 }
-                return Err(err);
+                return Ok(());
             }
+            break (connection, connection_key, init);
         };
-        if AcpVersion::selected(&init).ok() != Some(launch.protocol) {
-            connection.kill();
-            if let Ok(mut routes) = self.routes.lock() {
-                routes.prewarming.remove(&key);
-            }
-            return Ok(());
-        }
 
         let mut to_kill = Vec::new();
         let parked_any = {
@@ -786,7 +853,20 @@ impl AcpManager {
             }
             let init = match initialize(&connection, requested) {
                 Ok(init) => init,
-                Err(message) => {
+                Err(error) => {
+                    if requested == AcpVersion::V2 && error.supports(AcpVersion::V1) {
+                        connection.kill();
+                        requested = AcpVersion::V1;
+                        continue;
+                    }
+                    let message = if requested == AcpVersion::V1
+                        && error.supports(AcpVersion::V2)
+                        && !error.supports(AcpVersion::V1)
+                    {
+                        ACP_V2_REQUIRED.to_string()
+                    } else {
+                        error.message
+                    };
                     return Err(failure_message(&connection, OpenError::Transport(message)));
                 }
             };
@@ -859,8 +939,27 @@ impl AcpManager {
             }
             let init = match initialize(&connection, requested) {
                 Ok(init) => init,
-                Err(message) => {
+                Err(error) => {
+                    if requested == AcpVersion::V2 && error.supports(AcpVersion::V1) {
+                        let retry_key = self.next_connection_key.fetch_add(1, Ordering::SeqCst);
+                        if !self.transfer_opening(connection_key, retry_key, app_session_id) {
+                            connection.kill();
+                            return Err("The session was stopped while it opened.".to_string());
+                        }
+                        connection.kill();
+                        connection_key = retry_key;
+                        requested = AcpVersion::V1;
+                        continue;
+                    }
                     self.set_opening(connection_key, app_session_id, false);
+                    let message = if requested == AcpVersion::V1
+                        && error.supports(AcpVersion::V2)
+                        && !error.supports(AcpVersion::V1)
+                    {
+                        ACP_V2_REQUIRED.to_string()
+                    } else {
+                        error.message
+                    };
                     return Err(failure_message(&connection, OpenError::Transport(message)));
                 }
             };
@@ -930,7 +1029,7 @@ impl AcpManager {
             routes.elicitations.take_session(app_session_id);
             routes
                 .replaying
-                .retain(|_, routed| routed != app_session_id);
+                .retain(|_, (routed, _)| routed != app_session_id);
         }
     }
 
@@ -1044,7 +1143,7 @@ impl AcpManager {
                 )
             })?;
         // The UI offers fork only when the agent can, but don't rely on it.
-        if !capabilities["sessionCapabilities"]["fork"].is_object() {
+        if !capabilities_of(&traits.init, traits.protocol).fork {
             return Err("This agent cannot fork sessions".to_string());
         }
         // A native fork lives in its source's process.
@@ -1052,11 +1151,21 @@ impl AcpManager {
         let private = traits.private;
         // Marked opening so a stop during the fork keeps it from registering.
         self.set_opening(connection_key, new_app_id, true);
+        let supports_stdio = capabilities_of(&traits.init, traits.protocol).mcp_stdio;
         let forked = (|| -> Result<StartedSession, String> {
             let response = connection
                 .request_raw_with(
                     "session/fork",
-                    json!({ "sessionId": acp_id, "cwd": cwd, "mcpServers": mcp_servers_for(traits.protocol, &traits.mcp_servers, &mcp_servers) }),
+                    json!({
+                        "sessionId": acp_id,
+                        "cwd": cwd,
+                        "mcpServers": mcp_servers_for(
+                            traits.protocol,
+                            supports_stdio,
+                            &traits.mcp_servers,
+                            &mcp_servers,
+                        ),
+                    }),
                     SESSION_REQUEST_TIMEOUT,
                     self.route_on_answer(connection_key, new_app_id, None, false, false),
                 )?
@@ -1066,9 +1175,11 @@ impl AcpManager {
                     private
                         .then(|| private_credits_error(&error))
                         .flatten()
-                        .unwrap_or_else(|| format!("session/fork failed: {}", error_message(&error)))
+                        .unwrap_or_else(|| {
+                            format!("session/fork failed: {}", error_message(&error))
+                        })
                 })?;
-            started_session(response, capabilities)
+            started_session(response, capabilities, traits.protocol)
         })();
         let started = match forked {
             Ok(started) => started,
@@ -1151,6 +1262,12 @@ impl AcpManager {
                 // prompt (Claude Code does): the UI then asks for a sign-in.
                 // A private session is never asked to sign in: used-up credits
                 // and a refused key come first, as `PRIVATE_CREDITS:` errors.
+                let message_id = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|r| r["messageId"].as_str())
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string);
                 let stop_reason = result
                     .map(|r| r["stopReason"].as_str().unwrap_or("end_turn").to_string())
                     .map_err(|e| {
@@ -1177,6 +1294,11 @@ impl AcpManager {
                         sink(AcpEvent::TurnEnded {
                             session_id,
                             stop_reason: Err(message),
+                        });
+                    } else if let Some(message_id) = message_id {
+                        sink(AcpEvent::PromptAccepted {
+                            session_id,
+                            message_id,
                         });
                     }
                     return;
@@ -1484,7 +1606,7 @@ impl AcpManager {
         // An import stopped while its replay streams: the rest goes nowhere.
         routes
             .replaying
-            .retain(|_, routed| routed != app_session_id);
+            .retain(|_, (routed, _)| routed != app_session_id);
         // Requests still unanswered never reach the agent: its session is going away.
         routes.permissions.retain(|_, owners| {
             owners.retain(|(owner, _)| owner != app_session_id);

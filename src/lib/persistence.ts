@@ -31,6 +31,7 @@ import { validAgentWork } from './agent-work';
 import { parseArtifactCard } from './artifacts';
 import { WORKER_STATES, type WorkerState } from './workers';
 import { toCommands, toConfigOptions, toModels, toModes } from '../hooks/useAcpSessions';
+import { validMeta } from './acp-meta';
 
 export const STATE_VERSION = 2;
 
@@ -662,14 +663,36 @@ function withOnlyTools(message: ChatMessage): ChatMessage {
   return tools.length === message.tools.length ? message : { ...message, tools };
 }
 
+/** Keeps valid ACP v2 ids and metadata; a pending flag is live-only and is dropped on load. */
+function withValidAcpFields(message: ChatMessage): ChatMessage {
+  const { acpMessageId, acpThoughtId, acpMeta, acpThoughtMeta, acpPending: _pending, tools, ...rest } =
+    message as ChatMessage & { acpPending?: unknown };
+  const kept: ChatMessage = { ...rest };
+  if (typeof acpMessageId === 'string' && acpMessageId !== '') kept.acpMessageId = acpMessageId;
+  if (typeof acpThoughtId === 'string' && acpThoughtId !== '') kept.acpThoughtId = acpThoughtId;
+  const meta = validMeta(acpMeta);
+  if (meta) kept.acpMeta = meta;
+  const thoughtMeta = validMeta(acpThoughtMeta);
+  if (thoughtMeta) kept.acpThoughtMeta = thoughtMeta;
+  if (Array.isArray(tools)) {
+    kept.tools = tools.map((tool): ToolExecution => {
+      if (!isObject(tool)) return tool;
+      const { acpMeta: toolMeta, ...restTool } = tool;
+      const keptMeta = validMeta(toolMeta);
+      return (keptMeta ? { ...restTool, acpMeta: keptMeta } : restTool) as ToolExecution;
+    });
+  }
+  return kept;
+}
+
 export function normalizeTranscript(raw: unknown): ChatMessage[] {
   if (!Array.isArray(raw)) return [];
   return raw.flatMap((entry): ChatMessage[] => {
     if (!isMessage(entry)) return [];
     const raw = withOnlyTools(entry);
-    const message = withValidNote(withValidCompaction(withValidNextStep(withValidArtifactCard(
+    const message = withValidAcpFields(withValidNote(withValidCompaction(withValidNextStep(withValidArtifactCard(
       withValidSubagentFields(withValidVerification(withValidDelegationReport(withReadableDiffs(withValidEndTime(raw))))),
-    ))));
+    )))));
     if (!('parts' in message)) return [message];
     const { parts, ...rest } = message;
     const isWellFormed = Array.isArray(parts) && parts.length > 0 && parts.every(isMessagePart);

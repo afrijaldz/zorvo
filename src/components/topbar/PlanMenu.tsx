@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Circle, CircleCheck, ListChecks, LoaderCircle, type LucideIcon } from "lucide-react";
+import { Circle, CircleCheck, CircleX, ListChecks, LoaderCircle, type LucideIcon } from "lucide-react";
 import { Chip } from "../ui/Chip";
 import { Popover, PopoverTitle } from "../ui/Popover";
 import { planProgress } from "../../lib/plan";
@@ -20,6 +20,7 @@ const STEP: Record<PlanEntry["status"], { icon: LucideIcon; word: string; iconCl
     textClass: "text-fg",
   },
   pending: { icon: Circle, word: "Not started", iconClass: "text-fg-subtle", textClass: "text-fg-secondary" },
+  cancelled: { icon: CircleX, word: "Cancelled", iconClass: "text-fg-subtle", textClass: "text-fg-subtle" },
 };
 
 /**

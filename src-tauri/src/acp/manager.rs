@@ -522,6 +522,18 @@ impl AcpManager {
         }
     }
 
+    /// Drops a cached version after its fallback retry failed, so the next launch
+    /// starts from the launch's own request instead of repeating the stale retry.
+    fn forget_protocol(&self, launch: &AcpLaunch) {
+        if let Some(key) = &launch.protocol_cache_key {
+            let mut cache = self
+                .protocol_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.remove(key);
+        }
+    }
+
     /// Who to tell which agent process each session runs in.
     pub fn set_process_listener(&self, listener: ProcessListener) {
         if let Ok(mut slot) = self.process_listener.lock() {
@@ -649,6 +661,9 @@ impl AcpManager {
             let connection = match spawned {
                 Ok(conn) => conn,
                 Err(err) => {
+                    if switched {
+                        self.forget_protocol(launch);
+                    }
                     if let Ok(mut routes) = self.routes.lock() {
                         routes.prewarming.remove(&key);
                     }
@@ -666,6 +681,9 @@ impl AcpManager {
                             continue;
                         }
                     }
+                    if switched {
+                        self.forget_protocol(launch);
+                    }
                     if let Ok(mut routes) = self.routes.lock() {
                         routes.prewarming.remove(&key);
                     }
@@ -680,6 +698,7 @@ impl AcpManager {
                     requested = selected;
                     continue;
                 }
+                self.forget_protocol(launch);
                 if let Ok(mut routes) = self.routes.lock() {
                     routes.prewarming.remove(&key);
                 }
@@ -937,7 +956,15 @@ impl AcpManager {
                 let callback = Arc::clone(&on_notification);
                 move |method: &str, params: &Value| callback(method, params)
             };
-            let connection = spawn_unrouted(cwd, launch, sink)?;
+            let connection = match spawn_unrouted(cwd, launch, sink) {
+                Ok(connection) => connection,
+                Err(error) => {
+                    if switched {
+                        self.forget_protocol(launch);
+                    }
+                    return Err(error);
+                }
+            };
             if !on_spawned(&connection) {
                 connection.kill();
                 return Err(super::terminal_auth::CANCELLED_MESSAGE.to_string());
@@ -952,6 +979,9 @@ impl AcpManager {
                             requested = next;
                             continue;
                         }
+                    }
+                    if switched {
+                        self.forget_protocol(launch);
                     }
                     return Err(failure_message(
                         &connection,
@@ -970,6 +1000,7 @@ impl AcpManager {
                 requested = selected;
                 continue;
             }
+            self.forget_protocol(launch);
             return Err(format!(
                 "The agent selected ACP version {} but this session asked for {}",
                 selected.requested(),
@@ -1017,6 +1048,9 @@ impl AcpManager {
             ) {
                 Ok(connection) => connection,
                 Err(err) => {
+                    if switched {
+                        self.forget_protocol(launch);
+                    }
                     if mark_set {
                         self.set_opening(connection_key, app_session_id, false);
                     }
@@ -1048,6 +1082,9 @@ impl AcpManager {
                             continue;
                         }
                     }
+                    if switched {
+                        self.forget_protocol(launch);
+                    }
                     self.set_opening(connection_key, app_session_id, false);
                     return Err(failure_message(
                         &connection,
@@ -1072,6 +1109,7 @@ impl AcpManager {
                 requested = selected;
                 continue;
             }
+            self.forget_protocol(launch);
             self.set_opening(connection_key, app_session_id, false);
             connection.kill();
             return Err(format!(

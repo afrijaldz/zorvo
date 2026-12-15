@@ -562,6 +562,48 @@ fn a_v1_only_agent_pays_the_v2_fallback_once_per_profile_version() {
 }
 
 #[test]
+fn a_failed_fallback_retry_forgets_the_stale_protocol_cache() {
+    let (manager, _rx) = manager();
+    let calls = std::env::temp_dir().join(format!(
+        "zorvo-acp-v2-stale-fail-{}.log",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&calls);
+    let key = ("broken-agent".to_string(), "1.0.0".to_string());
+
+    let mut old = with_env(fake_agent(), "FAKE_ACP_CALL_LOG", calls.to_str().unwrap());
+    old.protocol = AcpVersion::V2;
+    old.protocol_cache_key = Some(key.clone());
+    let first = manager
+        .start("s-stale-fail-1", &cwd(), &old, json!([]))
+        .expect("v1-only start");
+    assert_eq!(first.protocol, AcpVersion::V1);
+    manager.stop("s-stale-fail-1");
+    assert_eq!(initialize_count(&calls), 2);
+
+    let mut failing = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "reject");
+    failing = with_env(failing, "FAKE_ACP_REJECT_SUPPORTED", "[2]");
+    failing = with_env(failing, "FAKE_ACP_CALL_LOG", calls.to_str().unwrap());
+    failing.protocol = AcpVersion::V2;
+    failing.protocol_cache_key = Some(key.clone());
+    assert!(manager
+        .start("s-stale-fail-2", &cwd(), &failing, json!([]))
+        .is_err());
+    assert_eq!(initialize_count(&calls), 4);
+
+    let mut next = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "v2-only");
+    next = with_env(next, "FAKE_ACP_CALL_LOG", calls.to_str().unwrap());
+    next.protocol = AcpVersion::V2;
+    next.protocol_cache_key = Some(key);
+    let third = manager
+        .start("s-stale-fail-3", &cwd(), &next, json!([]))
+        .expect("start after forgetting the stale cache entry");
+    assert_eq!(third.protocol, AcpVersion::V2);
+    manager.stop("s-stale-fail-3");
+    assert_eq!(initialize_count(&calls), 5);
+}
+
+#[test]
 fn a_stale_v1_cache_entry_retries_v2_and_is_replaced() {
     let (manager, _rx) = manager();
     let calls = std::env::temp_dir().join(format!(

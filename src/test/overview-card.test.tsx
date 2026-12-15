@@ -152,6 +152,25 @@ describe("OverviewCard", () => {
     expect(within(running).getByRole("list", { name: "Recent activity of Audit ACP" })).toHaveTextContent("newest.rs");
   });
 
+  it("stops a running background tool from its row", () => {
+    const workflow = task("wf", "running", {
+      kind: "tool",
+      tab: undefined,
+      title: "Workflow: Review",
+      detail: "Tool",
+      status: "Running",
+      cancel: { kind: "tool_call", id: "wf" },
+    });
+    const onCancelTask = vi.fn(async () => true);
+    const { card } = show({ tasks: [workflow], runningCount: 1 }, { onCancelTask });
+    const running = section(card, /^Running/);
+
+    expect(within(running).getByText("Tool, running.")).toBeInTheDocument();
+    fireEvent.click(within(running).getByRole("button", { name: "Stop Workflow: Review" }));
+
+    expect(onCancelTask).toHaveBeenCalledWith("s-1", workflow);
+  });
+
   it("does not offer Stop on a background agent that is waiting for the user", () => {
     const waiting = task("bg-w", "needs-you", {
       tab: undefined,

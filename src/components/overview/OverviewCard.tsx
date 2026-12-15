@@ -19,6 +19,7 @@ import {
   PanelsTopLeft,
   Terminal,
   Users,
+  Wrench,
   X,
 } from "lucide-react";
 import type { PullRequestStatus } from "../../hooks/usePullRequest";
@@ -126,7 +127,7 @@ function Section({ id, title, count, children, aside }: { id: string; title: str
   );
 }
 
-const TASK_ICON = { subagent: Users, shell: Terminal } as const;
+const TASK_ICON = { subagent: Users, shell: Terminal, tool: Wrench } as const;
 
 /** The mark at a task's start: work in progress spins, a question waits, the end says how it went. */
 function TaskState({ task }: { task: OverviewTask }) {
@@ -190,8 +191,9 @@ function TaskRowOf({
   const Kind = TASK_ICON[task.kind];
   const statusWord = task.state === "failed" ? "Failed" : task.state === "needs-you" ? "Needs you" : task.status === "Quiet" ? "Quiet" : undefined;
   // A visible status word is read anyway; only a row without one spells the status out for a reader.
+  const spokenKind = task.kind === "tool" ? "Tool" : task.kind === "shell" ? "Shell command" : "Subagent";
   const spokenStatus = statusWord === undefined ? (
-    <span className="sr-only">{`Subagent, ${task.status.toLowerCase()}.`}</span>
+    <span className="sr-only">{`${spokenKind}, ${task.status.toLowerCase()}.`}</span>
   ) : null;
   const label = (
     <>

@@ -58,6 +58,13 @@ function textOf(content: unknown): string | undefined {
   return isObject(content) && content.type === 'text' ? str(content.text) : undefined;
 }
 
+/** Replaces a reply's text with a whole-message update's text, keeping its tools. */
+function replaceText(reply: ChatMessage, text: string): ChatMessage {
+  const parts = partsOf(reply).filter((part) => part.kind !== 'text');
+  const next: ChatMessagePart[] = text ? [...parts, { kind: 'text', text }] : parts;
+  return { ...reply, parts: next, content: textOfParts(next) };
+}
+
 function toToolStatus(status: unknown): ToolExecution['status'] | undefined {
   if (status === 'completed') return 'completed';
   if (status === 'failed') return 'failed';
@@ -526,12 +533,62 @@ export function applyAcpUpdate(
         withOpenReply(messages, ctx, (reply) => ({ ...reply, thinking: (reply.thinking ?? '') + chunk }))
       );
     }
+    case 'agent_message': {
+      const text = textOfBlocks(update.content);
+      return text === undefined
+        ? messages
+        : withOpenReply(messages, ctx, (reply) => replaceText(reply, text));
+    }
+    case 'agent_thought': {
+      const text = textOfBlocks(update.content);
+      return text === undefined
+        ? messages
+        : withOpenReply(messages, ctx, (reply) => ({ ...reply, thinking: text }));
+    }
     case 'tool_call':
       return addToolCall(messages, update, ctx);
-    case 'tool_call_update':
-      return updateToolCall(messages, update);
+    case 'tool_call_update': {
+      const id = str(update.toolCallId);
+      const exists = id !== undefined && messages.some((message) => message.tools?.some((tool) => tool.id === id));
+      return exists ? updateToolCall(messages, update) : addToolCall(messages, update, ctx);
+    }
+    case 'tool_call_content_chunk': {
+      const id = str(update.toolCallId);
+      if (!id) return messages;
+      const details = toDetails([update.content]) ?? [];
+      if (details.length === 0) return messages;
+      return messages.map((message) => {
+        if (!message.tools?.some((tool) => tool.id === id)) return message;
+        return {
+          ...message,
+          tools: message.tools.map((tool) =>
+            tool.id === id ? { ...tool, details: [...(tool.details ?? []), ...details] } : tool,
+          ),
+        };
+      });
+    }
     case 'plan':
       return withOpenReply(messages, ctx, (reply) => ({ ...reply, plan: toPlan(update.entries) }));
+    case 'plan_update': {
+      const plan = isObject(update.plan) ? update.plan : {};
+      if (plan.type !== 'items') return messages;
+      return withOpenReply(messages, ctx, (reply) => ({
+        ...reply,
+        plan: toPlan(plan.entries),
+        planId: str(plan.planId),
+      }));
+    }
+    case 'plan_removed': {
+      const planId = str(update.planId);
+      return messages.map((message) =>
+        message.role === 'agent' &&
+        !message.isComplete &&
+        message.plan &&
+        (!planId || message.planId === planId)
+          ? { ...message, plan: undefined, planId: undefined }
+          : message,
+      );
+    }
     case 'session_info_update': {
       const messageId = completedCompactionOf(update);
       if (messageId) return withCompactionRow(messages, { messageId, status: 'completed' }, ctx);

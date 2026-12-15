@@ -216,6 +216,7 @@ pub(super) fn started_session(
         modes: response["modes"].clone(),
         models: response["models"].clone(),
         config_options: response["configOptions"].clone(),
+        commands: response["availableCommands"].clone(),
         reopened_with: None,
         tools_path: None,
         agent_tools: false,

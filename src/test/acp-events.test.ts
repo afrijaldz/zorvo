@@ -325,6 +325,90 @@ describe("tool call details", () => {
   });
 });
 
+describe("ACP v2 updates", () => {
+  it("folds a whole agent message into the open reply", () => {
+    const result = applyAcpUpdate(
+      [],
+      { sessionUpdate: "agent_message", messageId: "m1", content: [{ type: "text", text: "hello" }] },
+      ctx(),
+    );
+
+    expect(result[0].content).toBe("hello");
+  });
+
+  it("creates a tool call from its first tool_call_update", () => {
+    const result = applyAcpUpdate(
+      [],
+      { sessionUpdate: "tool_call_update", toolCallId: "t1", title: "Read file", status: "completed" },
+      ctx(),
+    );
+
+    expect(result[0].tools?.[0]).toMatchObject({ id: "t1", name: "Read file", status: "completed" });
+  });
+
+  it("reads a v2 plan_update items plan", () => {
+    const result = applyAcpUpdate(
+      [],
+      {
+        sessionUpdate: "plan_update",
+        plan: {
+          type: "items",
+          planId: "p1",
+          entries: [{ content: "Check the tests", status: "pending", priority: "high" }],
+        },
+      },
+      ctx(),
+    );
+
+    expect(result[0].plan?.[0]).toMatchObject({ content: "Check the tests", status: "pending" });
+  });
+
+  it("takes a whole agent thought update", () => {
+    const result = applyAcpUpdate(
+      [],
+      { sessionUpdate: "agent_thought", messageId: "m2", content: [{ type: "text", text: "thinking" }] },
+      ctx(),
+    );
+
+    expect(result[0].thinking).toBe("thinking");
+  });
+
+  it("appends a tool_call_content_chunk to its tool", () => {
+    const withTool = applyAcpUpdate(
+      [],
+      { sessionUpdate: "tool_call_update", toolCallId: "t1", title: "Read file", status: "running" },
+      ctx(),
+    );
+    const result = applyAcpUpdate(
+      withTool,
+      {
+        sessionUpdate: "tool_call_content_chunk",
+        toolCallId: "t1",
+        content: { type: "content", content: { type: "text", text: "output" } },
+      },
+      ctx(),
+    );
+
+    expect(result[0].tools?.[0].details?.length).toBe(1);
+  });
+
+  it("clears the open plan only when its plan id is removed", () => {
+    const withPlan = applyAcpUpdate(
+      [],
+      {
+        sessionUpdate: "plan_update",
+        plan: { type: "items", planId: "p1", entries: [{ content: "Step", status: "pending", priority: "high" }] },
+      },
+      ctx(),
+    );
+    const other = applyAcpUpdate(withPlan, { sessionUpdate: "plan_removed", planId: "other" }, ctx());
+    expect(other[0].plan).toBeDefined();
+
+    const result = applyAcpUpdate(withPlan, { sessionUpdate: "plan_removed", planId: "p1" }, ctx());
+    expect(result[0].plan).toBeUndefined();
+  });
+});
+
 describe("permission requests", () => {
   const request = {
     requestId: "perm-1",

@@ -1,6 +1,7 @@
 import { Suspense, useEffect, useId, useRef, type ReactNode } from "react";
 import { AgentCatalogPanel } from "../agents/AgentCatalogPanel";
 import { AgentToolsSetting } from "./AgentToolsSetting";
+import { AcpV2Setting } from "./AcpV2Setting";
 import { ComputerUseGroup } from "./ComputerUseGroup";
 import { WorkflowsSetting } from "./WorkflowsSetting";
 import type { FolderOption } from "../onboarding/types";
@@ -183,6 +184,10 @@ export function SettingsPage({
             <WorkflowsSetting
               isOn={settings.workflows === true}
               onChange={(workflows) => updateSettings({ workflows })}
+            />
+            <AcpV2Setting
+              isOn={settings.acpV2 === true}
+              onChange={(acpV2) => updateSettings({ acpV2 })}
             />
             {computerUse && (
               <ComputerUseGroup

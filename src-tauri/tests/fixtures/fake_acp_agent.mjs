@@ -93,6 +93,7 @@ if (process.env.FAKE_ACP_ENV_LOG) {
 }
 
 let nextSession = 1;
+let nextMessage = 1;
 // The mcpServers each session was opened with, by session id.
 const sessionMcpServers = new Map();
 // The folder each session was opened in, by session id.
@@ -241,6 +242,19 @@ function reportUsage(sessionId) {
 }
 
 function handlePrompt(id, params) {
+  if (process.env.FAKE_ACP_PROTOCOL === "2") {
+    if (process.env.FAKE_ACP_PROMPT_LOG) appendFileSync(process.env.FAKE_ACP_PROMPT_LOG, `${JSON.stringify(params)}\n`);
+    const text = params.prompt.map((block) => block.text ?? "").join("");
+    const messageId = `msg-${nextMessage++}`;
+    // v2 accepts the message first; the turn ends on the idle state update.
+    reply(id, { messageId });
+    update(params.sessionId, { sessionUpdate: "state_update", state: "running" });
+    setTimeout(() => {
+      say(params.sessionId, `echo: ${text}`);
+      update(params.sessionId, { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
+    }, 0);
+    return;
+  }
   const privateError = privateRefusal();
   if (privateError) {
     send({ id, error: privateError });

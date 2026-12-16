@@ -253,10 +253,12 @@ fn skips_git_fsmonitor_daemon_wrappers_and_still_lists_real_shells() {
 12 11 11 09:59:30 /opt/homebrew/bin/git -c protocol.ext.allow=never fsmonitor--daemon run
 13 10 13 00:10:00 /bin/zsh -c npm run dev
 14 13 13 00:10:00 npm run dev
+15 10 15 00:05:00 /bin/zsh -c git fsmonitor--daemon run
+16 15 15 00:05:00 /opt/homebrew/bin/git fsmonitor--daemon run
 "#,
     );
     let tasks = select_tasks(&rows, &[("s1".to_owned(), 10)]);
-    assert_eq!(tasks.iter().map(|t| t.pid).collect::<Vec<_>>(), [13]);
+    assert_eq!(tasks.iter().map(|t| t.pid).collect::<Vec<_>>(), [13, 15]);
 }
 
 #[test]
@@ -268,10 +270,23 @@ fn skips_mcp_servers_in_their_own_process_groups() {
 22 10 22 00:29:50 /usr/bin/python3 /Users/me/.claude/plugins/cache/foo/mcp/hackerone/server.py
 23 10 23 00:10:00 /bin/zsh -c rg mcp src
 24 23 23 00:10:00 rg mcp src
+25 10 25 00:12:00 /bin/zsh -c node scripts/mcp-server.js
+26 25 25 00:12:00 node scripts/mcp-server.js
+27 10 27 00:11:00 /bin/zsh -c python tools/mcp-launcher.py
+28 27 27 00:11:00 python tools/mcp-launcher.py
+29 10 29 00:09:00 /usr/bin/python3 /project/src/mcp/server.py
+30 10 30 00:08:00 node /project/scripts/mcp-server.js
+31 10 31 00:07:00 python /project/tools/mcp-launcher.py
+32 10 32 00:30:00 /bin/sh -c npm exec @modelcontextprotocol/server-pdf --stdio
+33 10 33 00:30:00 /Applications/Zorvo.app/Contents/MacOS/zorvo mcp-bridge
+34 32 34 00:30:00 node /Users/me/.npm/_npx/x/node_modules/.bin/mcp-pdf-server --stdio
 "#,
     );
     let tasks = select_tasks(&rows, &[("s1".to_owned(), 10)]);
-    assert_eq!(tasks.iter().map(|t| t.pid).collect::<Vec<_>>(), [23]);
+    assert_eq!(
+        tasks.iter().map(|t| t.pid).collect::<Vec<_>>(),
+        [23, 25, 27, 29, 30, 31]
+    );
 }
 
 #[test]

@@ -164,7 +164,9 @@ pub fn select_tasks(rows: &[ProcessRow], roots: &[(String, u32)]) -> Vec<TaskPro
 /// it started together with the root, whose age is `root_elapsed`.
 fn is_launcher(row: &ProcessRow, root_elapsed: Option<u64>) -> bool {
     root_elapsed.is_some_and(|root_elapsed| {
-        root_elapsed.saturating_sub(row.elapsed_secs) <= LAUNCHER_START_SECS
+        root_elapsed
+            .checked_sub(row.elapsed_secs)
+            .is_some_and(|age| age <= LAUNCHER_START_SECS)
     })
 }
 
@@ -264,11 +266,21 @@ fn is_opencode_pty_daemon(parent: &str, child: &str) -> bool {
 /// under the same parent (agents such as OpenCode and Codex start every configured
 /// local stdio MCP server together in separate process groups when a session opens).
 fn started_alongside_bridge(row: &ProcessRow, children: &HashMap<u32, Vec<&ProcessRow>>) -> bool {
+    near_bridge(row, children, LAUNCHER_START_SECS)
+}
+
+/// Whether a sibling `zorvo mcp-bridge` under the same parent started within
+/// `window_secs` of `row`.
+fn near_bridge(
+    row: &ProcessRow,
+    children: &HashMap<u32, Vec<&ProcessRow>>,
+    window_secs: u64,
+) -> bool {
     children.get(&row.ppid).is_some_and(|siblings| {
         siblings.iter().any(|sibling| {
             sibling.pid != row.pid
                 && is_zorvo_mcp_bridge(&sibling.command)
-                && row.elapsed_secs.abs_diff(sibling.elapsed_secs) <= STARTUP_WAVE_SECS
+                && row.elapsed_secs.abs_diff(sibling.elapsed_secs) <= window_secs
         })
     })
 }
@@ -281,23 +293,30 @@ fn in_startup_wave(
     children: &HashMap<u32, Vec<&ProcessRow>>,
 ) -> bool {
     root_elapsed.is_some_and(|root_elapsed| {
-        root_elapsed.saturating_sub(row.elapsed_secs) <= STARTUP_WAVE_SECS
-    }) || started_alongside_bridge(row, children)
+        root_elapsed
+            .checked_sub(row.elapsed_secs)
+            .is_some_and(|age| age <= STARTUP_WAVE_SECS)
+    }) || near_bridge(row, children, STARTUP_WAVE_SECS)
 }
 
 /// Whether `command` is an MCP server launch a user configured for OpenCode.
 /// OpenCode starts these as direct children of `opencode serve`, with whatever
-/// command the configuration gives: `browse mcp`, `lightpanda mcp`, a Python
-/// script under `/mcp/`, or an MCP entry point.
+/// command the configuration gives: `browse mcp`, `lightpanda mcp`, an MCP
+/// package entry point, or a script under `/mcp/`.
 fn is_opencode_mcp_launcher(command: &str) -> bool {
     let lower = command.to_ascii_lowercase();
     lower.ends_with(" mcp")
-        || lower.contains("/mcp/")
         || lower.contains("@modelcontextprotocol/")
         || lower.contains("node_modules/.bin/mcp-")
         || lower.contains("node_modules/@modelcontextprotocol/")
-        || lower.contains("-mcp.")
-        || lower.contains("_mcp.")
+}
+
+/// Whether `command` looks like an MCP server script path. A user could also
+/// run such a script from their workspace, so only treat it as OpenCode's own
+/// when it started in the bridge's launch wave.
+fn is_mcp_script_command(command: &str) -> bool {
+    let lower = command.to_ascii_lowercase();
+    lower.contains("/mcp/") || lower.contains("-mcp.") || lower.contains("_mcp.")
 }
 
 fn is_git_fsmonitor_wrapper(command: &str) -> bool {
@@ -351,8 +370,10 @@ fn is_session_helper(
     }
     // OpenCode starts its configured MCP servers as direct children in the launch wave.
     if is_opencode_serve(&parent.command)
-        && is_opencode_mcp_launcher(&row.command)
         && in_startup_wave(row, root_elapsed, children)
+        && (is_opencode_mcp_launcher(&row.command)
+            || (near_bridge(row, children, STARTUP_WAVE_SECS)
+                && is_mcp_script_command(&row.command)))
     {
         return true;
     }

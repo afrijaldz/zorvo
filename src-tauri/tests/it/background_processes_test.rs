@@ -274,7 +274,30 @@ fn skips_opencode_mcp_launchers_without_a_bridge_near_start() {
          14 11 14 59:40 node vite\n",
     );
     let tasks = select_tasks(&rows, &[("session".to_owned(), 10)]);
-    assert_eq!(tasks.iter().map(|t| t.pid).collect::<Vec<_>>(), [14]);
+    assert_eq!(tasks.iter().map(|t| t.pid).collect::<Vec<_>>(), [13, 14]);
+}
+
+#[test]
+fn does_not_treat_a_process_older_than_the_agent_as_launch_wave() {
+    let rows = parse_ps(
+        "10 1 10 60:00 /tools/opencode acp\n\
+         11 10 11 60:01 /tools/opencode serve --stdio --port 0\n\
+         12 11 12 60:01 /Users/me/.local/bin/browse mcp\n",
+    );
+    let tasks = select_tasks(&rows, &[("session".to_owned(), 10)]);
+    assert_eq!(tasks.iter().map(|t| t.pid).collect::<Vec<_>>(), [12]);
+}
+
+#[test]
+fn does_not_call_a_late_sibling_of_the_bridge_a_session_helper() {
+    let rows = parse_ps(
+        "10 1 10 60:00 /tools/opencode acp\n\
+         11 10 11 60:00 /tools/opencode serve --stdio --port 0\n\
+         12 11 12 30:00 /Applications/Zorvo.app/Contents/MacOS/zorvo mcp-bridge\n\
+         13 11 13 29:54 node build.mjs\n",
+    );
+    let tasks = select_tasks(&rows, &[("session".to_owned(), 10)]);
+    assert_eq!(tasks.iter().map(|t| t.pid).collect::<Vec<_>>(), [13]);
 }
 
 #[test]

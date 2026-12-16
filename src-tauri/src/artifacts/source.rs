@@ -52,6 +52,14 @@ pub(crate) fn read_checked(path: &Path) -> Result<Vec<u8>, String> {
 
 /// `read_checked` without the text check: a canvas serves pictures and fonts too.
 pub(crate) fn read_bytes_checked(path: &Path) -> Result<Vec<u8>, String> {
+    read_bytes_checked_with(path, MAX_PAGE_BYTES, TOO_LARGE)
+}
+
+fn read_bytes_checked_with(
+    path: &Path,
+    max_bytes: u64,
+    too_large: &str,
+) -> Result<Vec<u8>, String> {
     use std::os::unix::fs::OpenOptionsExt;
     let refused = || NOT_ALLOWED.to_string();
     let file = fs::OpenOptions::new()
@@ -63,15 +71,15 @@ pub(crate) fn read_bytes_checked(path: &Path) -> Result<Vec<u8>, String> {
     if !metadata.is_file() {
         return Err(refused());
     }
-    if metadata.len() > MAX_PAGE_BYTES {
-        return Err(TOO_LARGE.to_string());
+    if metadata.len() > max_bytes {
+        return Err(too_large.to_string());
     }
     let mut bytes = Vec::new();
-    file.take(MAX_PAGE_BYTES + 1)
+    file.take(max_bytes + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| refused())?;
-    if bytes.len() as u64 > MAX_PAGE_BYTES {
-        return Err(TOO_LARGE.to_string());
+    if bytes.len() as u64 > max_bytes {
+        return Err(too_large.to_string());
     }
     Ok(bytes)
 }
@@ -131,6 +139,49 @@ pub fn read_visual_source(
         return Err(too_large.to_string());
     }
     Ok(bytes)
+}
+
+fn image_mime_for(path: &Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// Whether a path names a picture file that `show_visual` turns into an image.
+pub fn is_image_visual_path(path: &Path) -> bool {
+    image_mime_for(path).is_some()
+}
+
+/// Reads an inline visual's picture file under the same folder rules as markup, checking the
+/// extension against the file's real bytes.
+pub fn read_visual_image(
+    session_folder: &Path,
+    temp_roots: &[PathBuf],
+    path: &str,
+    max_bytes: usize,
+    too_large: &str,
+) -> Result<(&'static str, Vec<u8>), String> {
+    let refused = || NOT_ALLOWED.to_string();
+    if path.is_empty() || path.chars().count() > MAX_PATH_CHARS {
+        return Err(refused());
+    }
+    let canonical = fs::canonicalize(session_folder.join(path)).map_err(|_| refused())?;
+    let is_inside = canonical.starts_with(session_folder)
+        || temp_roots.iter().any(|root| canonical.starts_with(root));
+    let declared = image_mime_for(&canonical).ok_or_else(refused)?;
+    if !is_inside {
+        return Err(refused());
+    }
+    let bytes = read_bytes_checked_with(&canonical, max_bytes as u64, too_large)?;
+    let actual = crate::attachments::sniff_mime(&bytes).ok_or_else(refused)?;
+    if actual != declared {
+        return Err(refused());
+    }
+    Ok((actual, bytes))
 }
 
 #[cfg(test)]
@@ -204,6 +255,57 @@ mod tests {
         let read = read_source(&session.0, std::slice::from_ref(&temp_root.0), text(&page));
 
         assert!(read.is_ok());
+    }
+
+    #[test]
+    fn reads_an_image_by_its_real_type_under_the_visual_rules() {
+        use crate::artifacts::visuals::{MAX_VISUAL_IMAGE_BYTES, VISUAL_IMAGE_TOO_LARGE};
+        let session = Temp::new("img-in");
+        session.file("chart.png", b"\x89PNG\r\n\x1a\nrest");
+        let (mime, bytes) = read_visual_image(
+            &session.0,
+            &[],
+            "chart.png",
+            MAX_VISUAL_IMAGE_BYTES,
+            VISUAL_IMAGE_TOO_LARGE,
+        )
+        .unwrap();
+        assert_eq!(mime, "image/png");
+        assert_eq!(bytes, b"\x89PNG\r\n\x1a\nrest");
+
+        let temp_root = Temp::new("img-temp");
+        let outside = temp_root.file("photo.jpg", b"\xff\xd8\xffrest");
+        let read = read_visual_image(
+            &session.0,
+            std::slice::from_ref(&temp_root.0),
+            text(&outside),
+            MAX_VISUAL_IMAGE_BYTES,
+            VISUAL_IMAGE_TOO_LARGE,
+        );
+        assert!(read.is_ok());
+
+        session.file("fake.png", b"<p>no</p>");
+        session.file("page.html", b"\x89PNG\r\n\x1a\n");
+        session.file("big.png", &vec![0; 2048]);
+        for path in ["fake.png", "page.html", "missing.png"] {
+            assert_eq!(
+                read_visual_image(
+                    &session.0,
+                    &[],
+                    path,
+                    MAX_VISUAL_IMAGE_BYTES,
+                    VISUAL_IMAGE_TOO_LARGE
+                )
+                .unwrap_err(),
+                NOT_ALLOWED,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            read_visual_image(&session.0, &[], "big.png", 1024, VISUAL_IMAGE_TOO_LARGE)
+                .unwrap_err(),
+            VISUAL_IMAGE_TOO_LARGE
+        );
     }
 
     #[test]

@@ -7,6 +7,7 @@ import {
   cancelPermissionRequest,
   closeImportedTurn,
   closeTurn,
+  isCompactionCompleted,
   markEmptyCommandReply,
   noteModeChange,
   pendingCardsInTurn,
@@ -334,6 +335,8 @@ export function useAcpEngine({
   // Hidden context a refused prompt carried (a rewound session's conversation): it goes out with the next message.
   // Sessions with Zorvo's tools that have not been told of them since they last opened, by the way they reach them.
   const toolsContextDueRef = useRef(new Map<string, ToolsNote>());
+  // The note each session is due again after a compaction, by the way it reaches Zorvo's tools.
+  const toolsNoteRef = useRef(new Map<string, ToolsNote>());
   const unsentContextRef = useRef(new Map<string, string>());
   // The picks a session was opened with when its agent refused to open it until the user signs in.
   const refusedChoicesRef = useRef(new Map<string, AcpChoices>());
@@ -426,6 +429,10 @@ export function useAcpEngine({
           if (list) list.push(update);
           else pendingBgUpdatesRef.current.set(sessionId, [update]);
         }
+      }
+      if (!replayingRef.current.has(sessionId) && isCompactionCompleted(update)) {
+        const note = toolsNoteRef.current.get(sessionId);
+        if (note) toolsContextDueRef.current.set(sessionId, note);
       }
       queued.update(sessionId, (prev) => {
         const updateCtx = ctx(sessionId);
@@ -820,17 +827,25 @@ export function useAcpEngine({
     const path = info.toolsPath;
     if (path === undefined) {
       toolsContextDueRef.current.delete(sessionId);
+      toolsNoteRef.current.delete(sessionId);
       return;
     }
     // A worker hears its own note and never a coordinator's, whatever the answer's `agentTools` says.
+    let note: ToolsNote | undefined;
     if (toolsRoleOf(session, sessions) === 'worker') {
       const link = session.delegatedFrom;
       const coordinator = sessions.find((candidate) => candidate.id === link?.sessionId);
       const name = agents.find((agent) => agent.id === coordinator?.profileId)?.name ?? 'Another agent';
-      toolsContextDueRef.current.set(sessionId, { role: 'worker', path, coordinator: name });
-    } else if (path === 'command') toolsContextDueRef.current.set(sessionId, 'command');
-    else if (info.agentTools) toolsContextDueRef.current.set(sessionId, 'mcp');
-    else toolsContextDueRef.current.delete(sessionId);
+      note = { role: 'worker', path, coordinator: name };
+    } else if (path === 'command') note = 'command';
+    else if (info.agentTools) note = 'mcp';
+    if (note === undefined) {
+      toolsContextDueRef.current.delete(sessionId);
+      toolsNoteRef.current.delete(sessionId);
+      return;
+    }
+    toolsNoteRef.current.set(sessionId, note);
+    toolsContextDueRef.current.set(sessionId, note);
   };
 
   /**
@@ -1172,6 +1187,7 @@ export function useAcpEngine({
     stoppedRef.current.add(sessionId);
     // Its agent process is ending: a later reopen notes the path again.
     toolsContextDueRef.current.delete(sessionId);
+    toolsNoteRef.current.delete(sessionId);
     // A launch still opening is superseded. An import that made the record keeps its
     // token: when it answers it still closes its last reply and sets the history note;
     // a resume in the meantime bumps the token and makes it stale.

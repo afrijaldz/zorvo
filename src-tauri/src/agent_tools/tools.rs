@@ -164,13 +164,13 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "show_visual",
-            "description": "Show the user a picture inside your reply: a flow or architecture diagram, or a mockup of a card or screen. Use it without being asked when a picture explains the answer better than a list. Pass an SVG document or an HTML fragment with its CSS as code, or write a .svg or .html file in this folder or the temporary folder and pass its path. No script runs and nothing loads from the network. For a page the user keeps and reopens, use show_artifact. Call artifact_guide with kind visual before your first visual.",
+            "description": "Show the user a picture inside your reply: a flow or architecture diagram, or a mockup of a card or screen. Use it without being asked when a picture explains the answer better than a list. Pass an SVG document or an HTML fragment with its CSS as code, or pass the path of a .svg, .html, .htm or picture file (.png, .jpg, .jpeg, .gif, .webp) in this folder or the temporary folder. A picture file, such as a generated image or screenshot, is shown as an image inside your reply. No script runs and nothing loads from the network. For a page the user keeps and reopens, use show_artifact. Call artifact_guide with kind visual before your first visual.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "title": { "type": "string", "maxLength": MAX_TITLE_CHARS, "description": "A short name for the picture." },
                     "code": { "type": "string", "description": "An SVG document, or an HTML fragment with its CSS, at most 256 KB. Give this or path." },
-                    "path": { "type": "string", "maxLength": MAX_PATH_CHARS, "description": "A .svg or .html file, absolute or relative to this folder. Give this or code." }
+                    "path": { "type": "string", "maxLength": MAX_PATH_CHARS, "description": "A .svg, .html, .htm or picture file (.png, .jpg, .jpeg, .gif, .webp), absolute or relative to this folder. Give this or code." }
                 },
                 "required": ["title"],
                 "additionalProperties": false
@@ -1445,6 +1445,8 @@ mod tests {
             "inside your reply",
             "No script runs",
             "artifact_guide with kind visual",
+            ".png",
+            "picture file",
         ] {
             assert!(d.contains(part), "{part}");
         }

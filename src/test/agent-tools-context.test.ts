@@ -113,6 +113,14 @@ describe("a title an agent cut from Zorvo's hidden note", () => {
   it("says in both contexts when to show a visual", () => {
     for (const context of [MCP_PATH_CONTEXT, COMMAND_PATH_CONTEXT]) expect(context).toContain("show_visual");
   });
+
+  it("names the MCP tool names and says a saved picture can be shown too", () => {
+    expect(MCP_PATH_CONTEXT).toContain("mcp__zorvo__show_visual");
+    expect(MCP_PATH_CONTEXT).toContain("mcp__zorvo__show_artifact");
+    for (const context of [MCP_PATH_CONTEXT, COMMAND_PATH_CONTEXT]) {
+      expect(context).toContain(".png");
+    }
+  });
 });
 
 describe("the end of a turn", () => {

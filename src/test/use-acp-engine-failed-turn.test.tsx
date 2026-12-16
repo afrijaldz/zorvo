@@ -195,6 +195,40 @@ describe("useAcpEngine when a turn fails", () => {
     }
   });
 
+  it("sends the MCP context again after a compaction", async () => {
+    (window as unknown as { __FAKE_TOOLS_PATH__?: string }).__FAKE_TOOLS_PATH__ = "mcp";
+    (window as unknown as { __FAKE_AGENT_TOOLS__?: boolean }).__FAKE_AGENT_TOOLS__ = true;
+    try {
+      const spy = vi.spyOn(tauriInternals(), "invoke");
+      const engine = renderEngine();
+      await act(async () => {
+        await engine.result.current.start(SESSION, { text: "draw the data flow" });
+      });
+      await emit({
+        kind: "update",
+        update: { sessionUpdate: "session_info_update", _meta: { "opencode/compaction": { status: "completed", messageId: "msg-c" } } },
+      });
+      await act(async () => {
+        await engine.result.current.send("s-1", "now make it clearer");
+      });
+      await emit({
+        kind: "update",
+        update: { sessionUpdate: "compaction_update", compactionId: "cmp-1", status: "completed" },
+      });
+      await act(async () => {
+        await engine.result.current.send("s-1", "and smaller");
+      });
+      expect(promptsSent(spy)).toEqual([
+        `${MCP_PATH_CONTEXT}\n\ndraw the data flow`,
+        `${MCP_PATH_CONTEXT}\n\nnow make it clearer`,
+        `${MCP_PATH_CONTEXT}\n\nand smaller`,
+      ]);
+    } finally {
+      delete (window as unknown as { __FAKE_AGENT_TOOLS__?: boolean }).__FAKE_AGENT_TOOLS__;
+      delete (window as unknown as { __FAKE_TOOLS_PATH__?: string }).__FAKE_TOOLS_PATH__;
+    }
+  });
+
   it("does not try again while a turn runs", async () => {
     const spy = vi.spyOn(tauriInternals(), "invoke");
     const engine = renderEngine();

@@ -7,6 +7,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
 use super::store::{clean_title_within, is_session_id, ArtifactStore, MAX_TITLE_CHARS};
@@ -15,9 +16,14 @@ pub use super::visual_clean::{VisualKind, MAX_VISUAL_BYTES};
 use crate::store::atomic_write;
 
 pub const MAX_VISUALS: usize = 100;
+/// A raster picture shown in the chat is limited separately from markup.
+pub const MAX_VISUAL_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+/// Base64 markup is about a third larger than the picture plus the image tag.
+pub const MAX_VISUAL_IMAGE_MARKUP_BYTES: usize = MAX_VISUAL_IMAGE_BYTES.div_ceil(3) * 4 + 1024;
 /// A visual this young is never swept: its part may not have reached the transcript yet.
 pub const SWEEP_GRACE: Duration = Duration::from_secs(60);
 pub const VISUAL_TOO_LARGE: &str = "The visual is over 256 KB.";
+pub const VISUAL_IMAGE_TOO_LARGE: &str = "The image is over 5 MB.";
 pub const VISUAL_NOT_TEXT: &str = "The visual is not valid UTF-8 text.";
 pub const VISUAL_EMPTY: &str = "There is nothing to show in that visual.";
 pub const TOO_MANY_VISUALS: &str = "This session already has 100 visuals.";
@@ -61,6 +67,21 @@ fn new_visual_id() -> Result<String, String> {
         .map_err(|_| VISUAL_FAILED.to_string())?;
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     Ok(format!("{VISUAL_ID_PREFIX}{hex}"))
+}
+
+fn escape_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 fn extension(kind: VisualKind) -> &'static str {
@@ -120,11 +141,65 @@ impl ArtifactStore {
         raw: &[u8],
         now_ms: u64,
     ) -> Result<VisualEntry, String> {
+        self.put_visual_capped(
+            session_id,
+            title,
+            raw,
+            MAX_VISUAL_BYTES,
+            VISUAL_TOO_LARGE,
+            now_ms,
+        )
+    }
+
+    /// Keeps a raster picture as an HTML visual with one inline `data:` image.
+    pub fn put_image_visual(
+        &self,
+        session_id: &str,
+        title: &str,
+        mime: &str,
+        bytes: &[u8],
+        now_ms: u64,
+    ) -> Result<VisualEntry, String> {
+        if bytes.len() > MAX_VISUAL_IMAGE_BYTES {
+            return Err(VISUAL_IMAGE_TOO_LARGE.to_string());
+        }
+        if !matches!(
+            mime,
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+        ) {
+            return Err(VISUAL_FAILED.to_string());
+        }
+        let title = clean_title_within(title, MAX_TITLE_CHARS)
+            .ok_or_else(|| NEEDS_TITLE_VISUAL.to_string())?;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let markup = format!(
+            "<img src=\"data:{mime};base64,{encoded}\" alt=\"{}\">",
+            escape_html(&title)
+        );
+        self.put_visual_capped(
+            session_id,
+            &title,
+            markup.as_bytes(),
+            MAX_VISUAL_IMAGE_MARKUP_BYTES,
+            VISUAL_IMAGE_TOO_LARGE,
+            now_ms,
+        )
+    }
+
+    fn put_visual_capped(
+        &self,
+        session_id: &str,
+        title: &str,
+        raw: &[u8],
+        max_bytes: usize,
+        too_large: &str,
+        now_ms: u64,
+    ) -> Result<VisualEntry, String> {
         if !is_session_id(session_id) {
             return Err(VISUAL_FAILED.to_string());
         }
-        if raw.len() > MAX_VISUAL_BYTES {
-            return Err(VISUAL_TOO_LARGE.to_string());
+        if raw.len() > max_bytes {
+            return Err(too_large.to_string());
         }
         let text = std::str::from_utf8(raw).map_err(|_| VISUAL_NOT_TEXT.to_string())?;
         let title = clean_title_within(title, MAX_TITLE_CHARS)
@@ -134,8 +209,8 @@ impl ArtifactStore {
         if is_empty_visual(&cleaned) {
             return Err(VISUAL_EMPTY.to_string());
         }
-        if cleaned.len() > MAX_VISUAL_BYTES {
-            return Err(VISUAL_TOO_LARGE.to_string());
+        if cleaned.len() > max_bytes {
+            return Err(too_large.to_string());
         }
         let lock = self.lock_for(session_id);
         let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());

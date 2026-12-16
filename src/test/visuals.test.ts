@@ -9,7 +9,8 @@ describe("visual rules", () => {
   it("keeps the refusals equal to the sentences Rust returns", () => {
     const rust = readFileSync("src-tauri/src/artifacts/visuals.rs", "utf8") + readFileSync("src-tauri/src/artifacts/source.rs", "utf8");
     for (const sentence of VISUAL_REFUSALS) expect(rust).toContain(`"${sentence}"`);
-    expect(VISUAL_REFUSALS.size).toBe(8);
+    expect(VISUAL_REFUSALS.size).toBe(9);
+    expect(VISUAL_REFUSALS.has("The image is over 5 MB.")).toBe(true);
     expect(VISUAL_REFUSALS.has("That visual is no longer available.")).toBe(false);
   });
 

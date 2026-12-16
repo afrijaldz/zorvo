@@ -4,6 +4,10 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ## [Unreleased]
 
+### Fixed
+
+- **Running hides OpenCode MCP servers.** Configured stdio MCP servers OpenCode starts with its session, including commands such as `browse mcp`, `lightpanda mcp` or a script under `/mcp/`, no longer appear as Shell tasks in Running.
+
 ## [0.28.1] - 2026-12-16
 
 ### Fixed

@@ -246,6 +246,57 @@ fn skips_opencode_startup_mcp_servers_and_pty_daemon() {
 }
 
 #[test]
+fn skips_opencode_mcp_launchers_and_scripts_started_in_the_launch_wave() {
+    let rows = parse_ps(
+        r#"10 1 10 60:00 /Users/me/Library/Application Support/xyz.zorvo.desktop/tools/agents/opencode/2.5.1/opencode acp
+11 10 11 60:00 /Users/me/Library/Application Support/xyz.zorvo.desktop/tools/agents/opencode/2.5.1/opencode serve --stdio --port 0
+12 11 12 59:55 /Users/me/.local/bin/browse mcp
+13 11 13 59:55 /Users/me/.local/bin/lightpanda mcp
+14 11 14 59:55 /Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python /Users/me/developer/Claude-BugHunter/mcp/hackerone/server.py
+15 11 15 59:54 /usr/bin/python3 /Users/me/.agents/skills/antislop-human/contrast-mcp.py
+16 11 16 59:52 /Users/me/.local/bin/node /Users/me/.local/share/fnm/node-versions/v24.22.2/installation/lib/node_modules/rea-agents/scripts/rea.mjs mcp
+17 11 17 59:51 /Applications/Zorvo.app/Contents/MacOS/zorvo mcp-bridge
+18 11 18 59:40 /bin/zsh -c npm run dev
+19 18 19 59:40 npm run dev
+"#,
+    );
+    let tasks = select_tasks(&rows, &[("session".to_owned(), 10)]);
+    assert_eq!(tasks.iter().map(|t| t.pid).collect::<Vec<_>>(), [18]);
+}
+
+#[test]
+fn skips_opencode_mcp_launchers_without_a_bridge_near_start() {
+    let rows = parse_ps(
+        "10 1 10 60:00 /tools/opencode acp\n\
+         11 10 11 60:00 /tools/opencode serve --stdio --port 0\n\
+         12 11 12 59:55 /Users/me/.local/bin/browse mcp\n\
+         13 11 13 59:55 /usr/bin/python3 /project/src/mcp/server.py\n\
+         14 11 14 59:40 node vite\n",
+    );
+    let tasks = select_tasks(&rows, &[("session".to_owned(), 10)]);
+    assert_eq!(tasks.iter().map(|t| t.pid).collect::<Vec<_>>(), [14]);
+}
+
+#[test]
+fn keeps_real_opencode_work_that_mentions_mcp_after_the_launch_wave() {
+    let rows = parse_ps(
+        r#"10 1 10 60:00 /Users/me/Library/Application Support/xyz.zorvo.desktop/tools/agents/opencode/2.5.1/opencode acp
+11 10 11 60:00 /Users/me/Library/Application Support/xyz.zorvo.desktop/tools/agents/opencode/2.5.1/opencode serve --stdio --port 0
+12 11 12 30:00 /Applications/Zorvo.app/Contents/MacOS/zorvo mcp-bridge
+13 11 13 10:00 /bin/zsh -c node scripts/mcp-server.js
+14 13 13 10:00 node scripts/mcp-server.js
+15 11 15 10:10 /usr/bin/python3 /project/src/mcp/server.py
+16 11 16 10:05 node /project/tools/mcp-launcher.py
+"#,
+    );
+    let tasks = select_tasks(&rows, &[("session".to_owned(), 10)]);
+    assert_eq!(
+        tasks.iter().map(|t| t.pid).collect::<Vec<_>>(),
+        [13, 15, 16]
+    );
+}
+
+#[test]
 fn skips_git_fsmonitor_daemon_wrappers_and_still_lists_real_shells() {
     let rows = parse_ps(
         r#"10 1 10 10:00:00 /usr/bin/claude --sdk

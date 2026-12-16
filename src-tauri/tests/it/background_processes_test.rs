@@ -246,6 +246,35 @@ fn skips_opencode_startup_mcp_servers_and_pty_daemon() {
 }
 
 #[test]
+fn skips_git_fsmonitor_daemon_wrappers_and_still_lists_real_shells() {
+    let rows = parse_ps(
+        r#"10 1 10 10:00:00 /usr/bin/claude --sdk
+11 10 11 09:59:30 /bin/sh -c exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; wait $watcher; kill $stopper sh /opt/homebrew/bin/git -c protocol.ext.allow=never -c core.alternateRefsCommand=f() { git --git-dir="$1" for-each-ref --format='%(objectname)'; }; f fsmonitor--daemon run
+12 11 11 09:59:30 /opt/homebrew/bin/git -c protocol.ext.allow=never fsmonitor--daemon run
+13 10 13 00:10:00 /bin/zsh -c npm run dev
+14 13 13 00:10:00 npm run dev
+"#,
+    );
+    let tasks = select_tasks(&rows, &[("s1".to_owned(), 10)]);
+    assert_eq!(tasks.iter().map(|t| t.pid).collect::<Vec<_>>(), [13]);
+}
+
+#[test]
+fn skips_mcp_servers_in_their_own_process_groups() {
+    let rows = parse_ps(
+        r#"10 1 10 10:00:00 node /tools/claude --sdk
+20 10 20 00:30:00 npm exec @modelcontextprotocol/server-pdf --stdio
+21 10 21 00:30:00 node /Users/me/.npm/_npx/x/node_modules/.bin/mcp-pdf-server --stdio
+22 10 22 00:29:50 /usr/bin/python3 /Users/me/.claude/plugins/cache/foo/mcp/hackerone/server.py
+23 10 23 00:10:00 /bin/zsh -c rg mcp src
+24 23 23 00:10:00 rg mcp src
+"#,
+    );
+    let tasks = select_tasks(&rows, &[("s1".to_owned(), 10)]);
+    assert_eq!(tasks.iter().map(|t| t.pid).collect::<Vec<_>>(), [23]);
+}
+
+#[test]
 fn skips_user_mcp_server_started_alongside_codex_bridge() {
     let folder = "/Users/me/Library/Application Support/xyz.zorvo.desktop/tools/agents/codex-acp/2.6.0/vendor/bin";
     let rows = parse_ps(&format!(

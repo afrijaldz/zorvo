@@ -263,15 +263,36 @@ fn started_alongside_bridge(row: &ProcessRow, children: &HashMap<u32, Vec<&Proce
     })
 }
 
+fn is_git_fsmonitor_helper(command: &str) -> bool {
+    command.contains("fsmonitor--daemon run")
+}
+
+fn is_mcp_helper_command(command: &str) -> bool {
+    let lower = command.to_ascii_lowercase();
+    lower.contains("@modelcontextprotocol/")
+        || lower.contains("/mcp/")
+        || lower.contains("mcp-bridge")
+        || lower.contains("mcp-launcher")
+        || lower.contains("mcp-server")
+        || lower.contains("mcp-pdf-server")
+        || lower.contains("-mcp.")
+        || lower.contains("_mcp.")
+}
+
 fn is_session_helper(
     row: &ProcessRow,
     root_elapsed: Option<u64>,
     children: &HashMap<u32, Vec<&ProcessRow>>,
     by_pid: &HashMap<u32, &ProcessRow>,
 ) -> bool {
-    // Shells are decided by `is_launcher` in `is_task`, never as session helpers.
+    // Shells are decided by `is_launcher` in `is_task`; a shell that wraps a helper daemon is a helper too.
     if is_shell(&row.command) {
-        return false;
+        return is_git_fsmonitor_helper(&row.command)
+            || (is_mcp_helper_command(&display_command(&row.command))
+                && started_alongside_bridge(row, children));
+    }
+    if is_git_fsmonitor_helper(&row.command) || is_mcp_helper_command(&row.command) {
+        return true;
     }
     let Some(parent) = by_pid.get(&row.ppid) else {
         return false;

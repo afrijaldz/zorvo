@@ -169,13 +169,17 @@ pub fn read_visual_image(
     if path.is_empty() || path.chars().count() > MAX_PATH_CHARS {
         return Err(refused());
     }
-    let canonical = fs::canonicalize(session_folder.join(path)).map_err(|_| refused())?;
-    let is_inside = canonical.starts_with(session_folder)
-        || temp_roots.iter().any(|root| canonical.starts_with(root));
-    let declared = image_mime_for(&canonical).ok_or_else(refused)?;
+    let folder = fs::canonicalize(session_folder).map_err(|_| refused())?;
+    let canonical = fs::canonicalize(folder.join(path)).map_err(|_| refused())?;
+    let is_inside = canonical.starts_with(&folder)
+        || temp_roots
+            .iter()
+            .filter_map(|root| fs::canonicalize(root).ok())
+            .any(|root| canonical.starts_with(root));
     if !is_inside {
         return Err(refused());
     }
+    let declared = image_mime_for(&canonical).ok_or_else(refused)?;
     let bytes = read_bytes_checked_with(&canonical, max_bytes as u64, too_large)?;
     let actual = crate::attachments::sniff_mime(&bytes).ok_or_else(refused)?;
     if actual != declared {
@@ -306,6 +310,37 @@ mod tests {
                 .unwrap_err(),
             VISUAL_IMAGE_TOO_LARGE
         );
+    }
+
+    #[test]
+    fn accepts_a_folder_and_temp_root_passed_as_links() {
+        use crate::artifacts::visuals::{MAX_VISUAL_IMAGE_BYTES, VISUAL_IMAGE_TOO_LARGE};
+        let session = Temp::new("img-real");
+        session.file("chart.png", b"\x89PNG\r\n\x1a\nrest");
+        let links = Temp::new("img-links");
+        let folder_link = links.0.join("session");
+        std::os::unix::fs::symlink(&session.0, &folder_link).unwrap();
+        let read = read_visual_image(
+            &folder_link,
+            &[],
+            "chart.png",
+            MAX_VISUAL_IMAGE_BYTES,
+            VISUAL_IMAGE_TOO_LARGE,
+        );
+        assert_eq!(read.unwrap().0, "image/png");
+
+        let temp_root = Temp::new("img-root");
+        let photo = temp_root.file("photo.jpg", b"\xff\xd8\xffrest");
+        let root_link = links.0.join("root");
+        std::os::unix::fs::symlink(&temp_root.0, &root_link).unwrap();
+        let read = read_visual_image(
+            &session.0,
+            std::slice::from_ref(&root_link),
+            text(&photo),
+            MAX_VISUAL_IMAGE_BYTES,
+            VISUAL_IMAGE_TOO_LARGE,
+        );
+        assert_eq!(read.unwrap().0, "image/jpeg");
     }
 
     #[test]

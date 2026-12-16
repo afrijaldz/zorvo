@@ -263,19 +263,51 @@ fn started_alongside_bridge(row: &ProcessRow, children: &HashMap<u32, Vec<&Proce
     })
 }
 
+fn is_git_fsmonitor_wrapper(command: &str) -> bool {
+    command.contains("fsmonitor--daemon run")
+        && command.contains("$@")
+        && command.contains("watcher=$!")
+        && command.contains("wait $watcher")
+}
+
+fn is_mcp_helper_command(command: &str) -> bool {
+    let lower = command.to_ascii_lowercase();
+    if lower.contains("@modelcontextprotocol/")
+        || lower.contains("node_modules/.bin/mcp-")
+        || lower.contains("node_modules/@modelcontextprotocol/")
+    {
+        return true;
+    }
+    let plugin_path = lower.contains(".claude/plugins/cache/");
+    let skill_path = lower.contains(".agents/skills/") || lower.contains(".claude/skills/");
+    let mcp_name = lower.contains("mcp-")
+        || lower.contains("/mcp/")
+        || lower.contains("-mcp.")
+        || lower.contains("_mcp.");
+    (plugin_path && (mcp_name || lower.ends_with(" mcp"))) || (skill_path && mcp_name)
+}
+
 fn is_session_helper(
     row: &ProcessRow,
     root_elapsed: Option<u64>,
     children: &HashMap<u32, Vec<&ProcessRow>>,
     by_pid: &HashMap<u32, &ProcessRow>,
 ) -> bool {
-    // Shells are decided by `is_launcher` in `is_task`, never as session helpers.
-    if is_shell(&row.command) {
-        return false;
-    }
     let Some(parent) = by_pid.get(&row.ppid) else {
         return false;
     };
+    // Shells are decided by `is_launcher` in `is_task`; a shell that wraps a helper daemon is a helper too.
+    if is_shell(&row.command) {
+        return is_git_fsmonitor_wrapper(&row.command)
+            || (is_mcp_helper_command(&display_command(&row.command))
+                && started_alongside_bridge(row, children));
+    }
+    if is_git_fsmonitor_wrapper(&parent.command) && row.command.contains("fsmonitor--daemon run") {
+        return true;
+    }
+    if is_mcp_helper_command(&row.command) {
+        return true;
+    }
     // A shell runs what the agent was asked to run: what it starts is never the agent's own.
     if is_shell(&parent.command) {
         return false;

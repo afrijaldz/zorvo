@@ -7,6 +7,7 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 ### Fixed
 
 - **Running background tools show in the overview.** A running tool that advertises cancel, such as a Claude Code Workflow, now appears in the Running section with Stop; subagents and shell tasks stay unchanged.
+- **Running no longer lists session helpers.** The overview hides Git fsmonitor daemons and MCP server processes or wrappers, while commands the agent started still show in Running with Stop.
 
 ## [0.28.0] - 2026-12-16
 

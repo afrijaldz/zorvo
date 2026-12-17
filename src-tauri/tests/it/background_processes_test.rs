@@ -298,6 +298,21 @@ fn skips_opencode_mcp_servers_that_start_tens_of_seconds_after_the_agent() {
 }
 
 #[test]
+fn keeps_mcp_named_user_commands_run_through_opencode_pty_daemon() {
+    let rows = parse_ps(
+        "10 1 10 60:00 /tools/opencode acp\n\
+         11 10 11 60:00 /tools/opencode serve --stdio --port 0\n\
+         12 11 12 59:36 /Users/me/.local/bin/browse mcp\n\
+         13 11 13 59:36 /usr/bin/python3 /Users/me/developer/Claude-BugHunter/mcp/hackerone/server.py\n\
+         17 11 17 59:22 /Users/me/.cache/opencode/bin/opencode-pty/0.6.0/opencode-pty daemon --name abc\n\
+         18 17 18 00:10 /bin/zsh -c /Users/me/.local/bin/browse mcp\n\
+         19 17 19 00:05 /usr/bin/python3 /project/src/mcp/server.py\n",
+    );
+    let tasks = select_tasks(&rows, &[("session".to_owned(), 10)]);
+    assert_eq!(tasks.iter().map(|t| t.pid).collect::<Vec<_>>(), [18, 19]);
+}
+
+#[test]
 fn does_not_treat_a_process_older_than_the_agent_as_launch_wave() {
     let rows = parse_ps(
         "10 1 10 60:00 /tools/opencode acp\n\

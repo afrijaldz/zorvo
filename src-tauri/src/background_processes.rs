@@ -29,9 +29,10 @@ const MAX_COMMAND_CHARS: usize = 300;
 /// asked to run starts that soon, as it waits for a prompt and the model first.
 const LAUNCHER_START_SECS: u64 = 3;
 /// How long after an agent starts its helper processes may still appear when a
-/// session opens. OpenCode spawns configured MCP servers a few seconds after
-/// `opencode serve` and `zorvo mcp-bridge`, and `ps` reports whole seconds.
-const STARTUP_WAVE_SECS: u64 = 12;
+/// session opens. OpenCode can spawn configured MCP servers tens of seconds
+/// after `opencode serve` (24 s observed), even with no sibling bridge, and
+/// `ps` reports whole seconds.
+const STARTUP_WAVE_SECS: u64 = 60;
 /// How long a task has to end after `TERM` before it is sent `KILL`.
 const KILL_GRACE: Duration = Duration::from_secs(2);
 /// Where a shell snapshot's wrapper continues after the command it runs.
@@ -311,9 +312,8 @@ fn is_opencode_mcp_launcher(command: &str) -> bool {
         || lower.contains("node_modules/@modelcontextprotocol/")
 }
 
-/// Whether `command` looks like an MCP server script path. A user could also
-/// run such a script from their workspace, so only treat it as OpenCode's own
-/// when it started in the bridge's launch wave.
+/// Whether `command` looks like an MCP server script path. It is only hidden
+/// as a direct child of OpenCode's stdio server in its startup wave.
 fn is_mcp_script_command(command: &str) -> bool {
     let lower = command.to_ascii_lowercase();
     lower.contains("/mcp/") || lower.contains("-mcp.") || lower.contains("_mcp.")
@@ -371,9 +371,7 @@ fn is_session_helper(
     // OpenCode starts its configured MCP servers as direct children in the launch wave.
     if is_opencode_serve(&parent.command)
         && in_startup_wave(row, root_elapsed, children)
-        && (is_opencode_mcp_launcher(&row.command)
-            || (near_bridge(row, children, STARTUP_WAVE_SECS)
-                && is_mcp_script_command(&row.command)))
+        && (is_opencode_mcp_launcher(&row.command) || is_mcp_script_command(&row.command))
     {
         return true;
     }

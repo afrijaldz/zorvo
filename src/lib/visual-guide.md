@@ -5,7 +5,8 @@ A visual is a picture inside your reply: a flow or architecture diagram, or a mo
 ## What it is
 
 - An SVG document, or an HTML fragment with its CSS. No `<html>` or `<body>`.
-- At most 256 KB.
+- A picture file passed by `path`: `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp`, at most 5 MB. Use this for a generated picture or screenshot saved in the session folder or the temporary folder.
+- At most 256 KB of markup.
 - No script runs. Handlers such as `onclick` are removed.
 - Nothing loads from the network. Draw with inline SVG, or embed a picture as a `data:` URI.
 - A visual has no links. An `<a>` shows as plain text; put a link in your reply's text.

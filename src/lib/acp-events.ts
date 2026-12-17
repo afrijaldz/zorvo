@@ -461,6 +461,13 @@ interface CompactionPatch {
   error?: string | null;
 }
 
+/** Whether an update marks a compaction as completed in either ACP version. */
+export function isCompactionCompleted(update: unknown): boolean {
+  if (!isObject(update)) return false;
+  if (completedCompactionOf(update) !== undefined) return true;
+  return update.sessionUpdate === 'compaction_update' && update.status === 'completed';
+}
+
 function compactionPatchOf(update: Json): CompactionPatch | undefined {
   if (update.sessionUpdate !== 'compaction_update') return undefined;
   const messageId = str(update.compactionId);

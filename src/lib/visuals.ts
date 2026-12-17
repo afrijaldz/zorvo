@@ -11,6 +11,7 @@ export const VISUAL_GUIDE: string = guide;
  */
 export const VISUAL_REFUSALS: ReadonlySet<string> = new Set([
   'The visual is over 256 KB.',
+  'The image is over 5 MB.',
   'The visual is not valid UTF-8 text.',
   'There is nothing to show in that visual.',
   'This session already has 100 visuals.',

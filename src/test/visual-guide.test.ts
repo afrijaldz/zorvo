@@ -16,6 +16,12 @@ describe("the visual guide", () => {
     }
   });
 
+  it("says a saved picture can be shown by its path", () => {
+    for (const phrase of [".png", "5 MB", "generated picture"]) {
+      expect(VISUAL_GUIDE).toContain(phrase);
+    }
+  });
+
   it("is short enough to read once", () => {
     expect(VISUAL_GUIDE.length).toBeGreaterThan(800);
     expect(VISUAL_GUIDE.length).toBeLessThan(4000);

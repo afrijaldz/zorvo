@@ -95,7 +95,7 @@ fn notification(method: &str, params: &Value) -> Step {
 
 /// Read by the agent at the start, unlike a tool's description, which an agent that loads its
 /// MCP tools on demand (Qwen Code) never sees before it answers.
-pub const ARTIFACT_INSTRUCTIONS: &str = "Zorvo shows web pages beside the chat. When your answer is better seen than read (a report, a summary of what changed, a comparison, a chart, a diagram, a dashboard, a mockup of a screen, or something the user can click through), show it as a page without being asked: call artifact_guide once, write one self-contained .html file, then call show_artifact with its path. If your tools are loaded on demand, look up show_artifact first. Keep short text and code answers in the chat. For browsing websites call browser directly: {\"operation\":\"tabs.open\",\"url\":\"https://example.com/\"} opens the native Browser panel after its session grant; {\"operation\":\"scroll\",\"deltaY\":800} scrolls the active WebKit tab down. A tabID is optional for the active WebKit tab. Use browser_guide for advanced parameters, rather than before every simple action. Do not start a local HTTP server just to open a remote page.";
+pub const ARTIFACT_INSTRUCTIONS: &str = "Zorvo shows web pages and pictures in the chat. When your answer is better seen than read (a report, a summary of what changed, a comparison, a chart, a diagram, a dashboard, a mockup of a screen, or something the user can click through), show it as a page without being asked: call artifact_guide once, write one self-contained .html file, then call show_artifact with its path. When a picture explains the answer better than a list (a flow, an architecture, a diagram, a mockup of a card or screen), or when an image such as a .png was generated or saved, show it inside your reply with show_visual: call artifact_guide with kind visual once, then pass SVG or HTML as code or the picture path. If your tools are loaded on demand, look up show_artifact and show_visual first. Keep short text and code answers in the chat. For browsing websites call browser directly: {\"operation\":\"tabs.open\",\"url\":\"https://example.com/\"} opens the native Browser panel after its session grant; {\"operation\":\"scroll\",\"deltaY\":800} scrolls the active WebKit tab down. A tabID is optional for the active WebKit tab. Use browser_guide for advanced parameters, rather than before every simple action. Do not start a local HTTP server just to open a remote page.";
 
 fn initialize_result(params: &Value, caller: &Caller) -> Value {
     let requested = params.get("protocolVersion").and_then(Value::as_str);
@@ -416,8 +416,10 @@ mod tests {
         for words in [
             "without being asked",
             "show_artifact",
+            "show_visual",
             "artifact_guide",
             "diagram",
+            "picture",
             "look up",
         ] {
             assert!(instructions.contains(words), "{words} in {instructions}");

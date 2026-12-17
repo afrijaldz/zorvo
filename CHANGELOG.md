@@ -4,8 +4,13 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ## [Unreleased]
 
+### Added
+
+- **Show a saved picture in the chat.** Agents can call `show_visual` with a local `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` file in the session folder or a temporary folder (up to 5 MB), and Zorvo shows it inside the reply as an inline visual.
+
 ### Fixed
 
+- **Agents remember Zorvo's visual tools.** The MCP server instructions now name `show_visual` and saved pictures, the hidden note tells agents to search for both `show_artifact` and `show_visual`, and Zorvo sends the note again after an agent compacts its context.
 - **Running hides OpenCode MCP servers.** Configured stdio MCP servers OpenCode starts with its session, including commands such as `browse mcp`, `lightpanda mcp` or a script under `/mcp/`, no longer appear as Shell tasks in Running.
 
 ## [0.28.1] - 2026-12-16

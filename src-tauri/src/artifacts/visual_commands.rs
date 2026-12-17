@@ -12,7 +12,7 @@ use tauri_plugin_dialog::DialogExt;
 use super::commands::{changed, now_ms};
 use super::protocol::Served;
 use super::render::snapshot_visual_png;
-use super::source::{read_visual_source, temp_roots};
+use super::source::{is_image_visual_path, read_visual_image, read_visual_source, temp_roots};
 use super::store::{is_session_id, ArtifactStore};
 use super::visual_export::{
     checked_size, copy_png, export_name, offered, standalone_svg, theme_of, Format, Theme,
@@ -20,7 +20,8 @@ use super::visual_export::{
 };
 use super::visual_wrapper::document;
 use super::visuals::{
-    VisualEntry, MAX_VISUAL_BYTES, VISUAL_FAILED, VISUAL_ONE_SOURCE, VISUAL_TOO_LARGE,
+    VisualEntry, MAX_VISUAL_BYTES, MAX_VISUAL_IMAGE_BYTES, VISUAL_FAILED, VISUAL_IMAGE_TOO_LARGE,
+    VISUAL_ONE_SOURCE, VISUAL_TOO_LARGE,
 };
 use crate::files::{canonical_root, ensure_known_workspace};
 use crate::store::AppStore;
@@ -53,14 +54,25 @@ pub fn show_visual(
         (Some(code), None) => artifacts.put_visual(session_id, title, code.as_bytes(), now_ms),
         (None, Some(path)) => {
             let folder = canonical_root(cwd)?;
-            let bytes = read_visual_source(
-                &folder,
-                &temp_roots(),
-                path,
-                MAX_VISUAL_BYTES,
-                VISUAL_TOO_LARGE,
-            )?;
-            artifacts.put_visual(session_id, title, &bytes, now_ms)
+            if is_image_visual_path(Path::new(path)) {
+                let (mime, bytes) = read_visual_image(
+                    &folder,
+                    &temp_roots(),
+                    path,
+                    MAX_VISUAL_IMAGE_BYTES,
+                    VISUAL_IMAGE_TOO_LARGE,
+                )?;
+                artifacts.put_image_visual(session_id, title, mime, &bytes, now_ms)
+            } else {
+                let bytes = read_visual_source(
+                    &folder,
+                    &temp_roots(),
+                    path,
+                    MAX_VISUAL_BYTES,
+                    VISUAL_TOO_LARGE,
+                )?;
+                artifacts.put_visual(session_id, title, &bytes, now_ms)
+            }
         }
         _ => Err(VISUAL_ONE_SOURCE.to_string()),
     }
@@ -307,6 +319,41 @@ mod tests {
         assert_eq!(show("a.txt").unwrap_err(), NOT_ALLOWED);
         assert_eq!(show("../outside.svg").unwrap_err(), NOT_ALLOWED);
         assert_eq!(show("big.html").unwrap_err(), VISUAL_TOO_LARGE);
+    }
+
+    #[test]
+    fn a_picture_file_becomes_an_html_visual_with_a_data_uri() {
+        let (temp, store) = visual_store("visual-image");
+        let cwd = temp.0.to_str().unwrap();
+        let mut png = vec![0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
+        png.resize(300 * 1024, 0);
+        std::fs::write(temp.0.join("chart.png"), &png).unwrap();
+        std::fs::write(temp.0.join("fake.png"), "<p>not a picture</p>").unwrap();
+        let mut big = vec![0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
+        big.resize(5 * 1024 * 1024 + 1, 0);
+        std::fs::write(temp.0.join("big.png"), &big).unwrap();
+        let show = |path: &str| {
+            show_visual(
+                &store,
+                |_| Ok(true),
+                VISUAL_SESSION,
+                cwd,
+                "A & B",
+                None,
+                Some(path),
+                0,
+            )
+        };
+        let entry = show("chart.png").unwrap();
+        assert_eq!(entry.kind, crate::artifacts::visual_clean::VisualKind::Html);
+        let (_, markup) = store.visual(VISUAL_SESSION, &entry.id).unwrap();
+        assert!(markup.starts_with("<img src=\"data:image/png;base64,"));
+        assert!(markup.contains(" alt=\"A &amp; B\""));
+        assert_eq!(show("fake.png").unwrap_err(), NOT_ALLOWED);
+        assert_eq!(
+            show("big.png").unwrap_err(),
+            crate::artifacts::visuals::VISUAL_IMAGE_TOO_LARGE
+        );
     }
 
     #[test]

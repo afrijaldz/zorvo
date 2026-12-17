@@ -4,6 +4,8 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ## [Unreleased]
 
+## [0.29.1] - 2026-12-18
+
 ### Fixed
 
 - **Running hides slow-starting OpenCode MCP servers.** Configured MCP servers that OpenCode starts up to a minute after its session opens (observed 24 seconds, with or without a nearby Zorvo bridge) no longer appear as Shell tasks in Running.
@@ -780,7 +782,8 @@ Tagged but never published; its fix shipped in 0.11.2.
 
 - Approval safety, terminal handling, the stream parser and working folders. ([#1])
 
-[Unreleased]: https://github.com/zakyirsyaad/zorvo/compare/v0.29.0...HEAD
+[Unreleased]: https://github.com/zakyirsyaad/zorvo/compare/v0.29.1...HEAD
+[0.29.1]: https://github.com/zakyirsyaad/zorvo/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/zakyirsyaad/zorvo/compare/v0.28.1...v0.29.0
 [0.28.1]: https://github.com/zakyirsyaad/zorvo/compare/v0.28.0...v0.28.1
 [0.28.0]: https://github.com/zakyirsyaad/zorvo/compare/v0.27.0...v0.28.0

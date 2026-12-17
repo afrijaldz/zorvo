@@ -274,7 +274,27 @@ fn skips_opencode_mcp_launchers_without_a_bridge_near_start() {
          14 11 14 59:40 node vite\n",
     );
     let tasks = select_tasks(&rows, &[("session".to_owned(), 10)]);
-    assert_eq!(tasks.iter().map(|t| t.pid).collect::<Vec<_>>(), [13, 14]);
+    assert_eq!(tasks.iter().map(|t| t.pid).collect::<Vec<_>>(), [14]);
+}
+
+#[test]
+fn skips_opencode_mcp_servers_that_start_tens_of_seconds_after_the_agent() {
+    // Observed live on OpenCode 2.5.1: MCP servers started 24 s after `opencode acp`
+    // and `opencode serve`, with no sibling `zorvo mcp-bridge` near that wave.
+    let rows = parse_ps(
+        "10 1 10 60:00 /Users/me/Library/Application Support/xyz.zorvo.desktop/tools/agents/opencode/2.5.1/opencode acp\n\
+         11 10 11 60:00 /Users/me/Library/Application Support/xyz.zorvo.desktop/tools/agents/opencode/2.5.1/opencode serve --stdio --port 0\n\
+         12 11 12 59:36 /Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python /Users/me/.agents/skills/antislop-human/contrast-mcp.py\n\
+         13 11 13 59:36 /Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python /Users/me/developer/Claude-BugHunter/mcp/hackerone/server.py\n\
+         14 11 14 59:36 /Users/me/.local/bin/node /Users/me/.local/share/fnm/node-versions/v24.22.2/installation/lib/node_modules/rea-agents/scripts/rea.mjs mcp\n\
+         15 11 15 59:36 /Users/me/.local/bin/lightpanda mcp\n\
+         16 11 16 59:36 /Users/me/.local/bin/browse mcp\n\
+         17 11 17 59:22 /Users/me/.cache/opencode/bin/opencode-pty/0.6.0/opencode-pty daemon --name abc\n\
+         18 17 18 00:10 /bin/zsh -c npm run dev\n\
+         19 11 19 00:05 node vite\n",
+    );
+    let tasks = select_tasks(&rows, &[("session".to_owned(), 10)]);
+    assert_eq!(tasks.iter().map(|t| t.pid).collect::<Vec<_>>(), [18, 19]);
 }
 
 #[test]

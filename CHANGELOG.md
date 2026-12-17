@@ -4,6 +4,8 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-17
+
 ### Added
 
 - **Show a saved picture in the chat.** Agents can call `show_visual` with a local `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp` file in the session folder or a temporary folder (up to 5 MB), and Zorvo shows it inside the reply as an inline visual.
@@ -774,7 +776,8 @@ Tagged but never published; its fix shipped in 0.11.2.
 
 - Approval safety, terminal handling, the stream parser and working folders. ([#1])
 
-[Unreleased]: https://github.com/zakyirsyaad/zorvo/compare/v0.28.1...HEAD
+[Unreleased]: https://github.com/zakyirsyaad/zorvo/compare/v0.29.0...HEAD
+[0.29.0]: https://github.com/zakyirsyaad/zorvo/compare/v0.28.1...v0.29.0
 [0.28.1]: https://github.com/zakyirsyaad/zorvo/compare/v0.28.0...v0.28.1
 [0.28.0]: https://github.com/zakyirsyaad/zorvo/compare/v0.27.0...v0.28.0
 [0.27.0]: https://github.com/zakyirsyaad/zorvo/compare/v0.26.0...v0.27.0

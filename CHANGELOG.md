@@ -4,6 +4,10 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ## [Unreleased]
 
+### Fixed
+
+- **The window's traffic lights line up with the 48px header again.** The flush sidebar moved the header's center line to 24px while the lights stayed at 32px; they now sit on that line in the main window and on the popout sheet's own line. With the sidebar hidden, the top bar also clears the lights, so **Show sidebar** no longer touches the zoom button.
+
 ## [0.29.1] - 2026-12-18
 
 ### Fixed

@@ -4,6 +4,7 @@ import { render, screen, act, fireEvent, within } from "@testing-library/react";
 import { closeInspector, openInspectorTab } from "./inspector-helpers";
 import { fakeTauriInvoke, type FakeTauriStore } from "./setup";
 import App from "../App";
+import { TOP_BAR_TRAFFIC_LIGHT_INSET_PX } from "../components/TopBar";
 
 type TauriInternals = { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
 
@@ -61,7 +62,7 @@ describe("Window chrome wiring", () => {
     const sidebarHeader = sidebar.firstElementChild as HTMLElement;
     expect(sidebarHeader).toHaveClass("h-12");
     expect(sidebarHeader.hasAttribute("data-tauri-drag-region")).toBe(true);
-    expect(sidebarHeader.style.paddingLeft).toBe("78px");
+    expect(sidebarHeader.style.paddingLeft).toBe(`${TOP_BAR_TRAFFIC_LIGHT_INSET_PX}px`);
     expect(within(sidebarHeader).getByRole("button", { name: "Hide sidebar" })).toBeDefined();
     // The banner comes after the sidebar, in the chat's column, and has no inset of its own.
     const banner = screen.getByRole("banner");
@@ -82,9 +83,11 @@ describe("Window chrome wiring", () => {
 
     // Hidden, the top bar takes the inset; shown again, the sidebar's header has it back.
     await click(within(sidebarHeader).getByRole("button", { name: "Hide sidebar" }));
-    expect(screen.getByRole("banner").style.paddingLeft).toBe("78px");
+    expect(screen.getByRole("banner").style.paddingLeft).toBe(`${TOP_BAR_TRAFFIC_LIGHT_INSET_PX}px`);
     await click(header().getByRole("button", { name: "Show sidebar" }));
-    expect((screen.getByRole("complementary").firstElementChild as HTMLElement).style.paddingLeft).toBe("78px");
+    expect((screen.getByRole("complementary").firstElementChild as HTMLElement).style.paddingLeft).toBe(
+      `${TOP_BAR_TRAFFIC_LIGHT_INSET_PX}px`,
+    );
     expect(screen.getByRole("banner").style.paddingLeft).toBe("");
   });
 

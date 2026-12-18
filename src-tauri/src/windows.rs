@@ -21,12 +21,19 @@ pub const SESSION_WINDOW_HEIGHT: f64 = 700.0;
 /// A popout keeps room for its chat and composer: below this the composer's Send would be out of reach.
 pub const SESSION_WINDOW_MIN_WIDTH: f64 = 480.0;
 pub const SESSION_WINDOW_MIN_HEIGHT: f64 = 560.0;
-/// Where the macOS traffic lights sit in the main window and in a popout (logical points from the
-/// window's top left). Their center is 32px from the top, the top bar's center line inside its
-/// sheet; it sits 2px above the y given here (measured), hence 34.
-/// `tauri.conf.json`'s `trafficLightPosition` for the main window must match; a test checks it.
+/// The main window's traffic lights (logical points from its top left). The sidebar header and the
+/// top bar are flush with the window's top and 48px tall, so their center line is 24px; AppKit
+/// puts a light's center 2px above the y given here, hence 26.
+/// `tauri.conf.json`'s `trafficLightPosition` must match; a test checks it, and the config builds
+/// the main window, so nothing in this crate reads the constant at run time.
 #[cfg(target_os = "macos")]
-const TRAFFIC_LIGHT_POSITION: (f64, f64) = (20.0, 34.0);
+#[allow(dead_code)]
+const MAIN_TRAFFIC_LIGHT_POSITION: (f64, f64) = (20.0, 26.0);
+
+/// A popout's traffic lights. Its top bar sits inside a sheet inset 8px with a 1px border, so its
+/// center line is 33px from the window's top; 35 puts the lights' center there.
+#[cfg(target_os = "macos")]
+const POPOUT_TRAFFIC_LIGHT_POSITION: (f64, f64) = (20.0, 35.0);
 
 /// Whether `session_id` is safe to embed in a window label and a URL query.
 ///
@@ -149,8 +156,8 @@ pub fn open_session_window(app: AppHandle, session_id: String) -> Result<(), Str
         .title_bar_style(TitleBarStyle::Overlay)
         .hidden_title(true)
         .traffic_light_position(tauri::LogicalPosition::new(
-            TRAFFIC_LIGHT_POSITION.0,
-            TRAFFIC_LIGHT_POSITION.1,
+            POPOUT_TRAFFIC_LIGHT_POSITION.0,
+            POPOUT_TRAFFIC_LIGHT_POSITION.1,
         ));
 
     builder.build().map_err(|e| e.to_string())?;

@@ -9,16 +9,24 @@ describe("window sizes", () => {
     expect(main).toMatchObject({ minWidth: 640, minHeight: 560 });
   });
 
-  it("places the traffic lights the same way in the main window and in popouts", () => {
+  it("puts each window's traffic lights on its own 48px header's center line", () => {
     const config = JSON.parse(readFileSync(resolve(__dirname, "../../src-tauri/tauri.conf.json"), "utf8"));
     const main = config.app.windows.find((window: { label: string }) => window.label === "main");
-    expect(main.trafficLightPosition.x).toBe(20);
-    // Measured in the running app: with y = 26 the lights' center sat at 24, so y = 34 puts it at 32,
-    // the center line of the top bar and the sidebar header.
-    expect(main.trafficLightPosition.y).toBe(34);
     const rust = readFileSync(resolve(__dirname, "../../src-tauri/src/windows.rs"), "utf8");
-    const [, x, y] = rust.match(/TRAFFIC_LIGHT_POSITION: \(f64, f64\) = \(([\d.]+), ([\d.]+)\)/)!;
-    expect([Number(x), Number(y)]).toEqual([main.trafficLightPosition.x, main.trafficLightPosition.y]);
+    const position = (name: string) => {
+      const match = rust.match(new RegExp(`${name}: \\(f64, f64\\) = \\(([\\d.]+), ([\\d.]+)\\)`));
+      expect(match, `${name} must be declared`).not.toBeNull();
+      return [Number(match![1]), Number(match![2])];
+    };
+
+    // The main window's headers are flush with its top, so their center is 24px and AppKit leaves
+    // the light's center 2px above the configured y.
+    expect(position("MAIN_TRAFFIC_LIGHT_POSITION")).toEqual([main.trafficLightPosition.x, main.trafficLightPosition.y]);
+    expect(main.trafficLightPosition.x).toBe(20);
+    expect(main.trafficLightPosition.y - 2).toBe(24);
+
+    // A popout's top bar sits 9px down inside its sheet, so its center is 33px.
+    expect(position("POPOUT_TRAFFIC_LIGHT_POSITION")).toEqual([20, 35]);
     expect(rust).toContain(".traffic_light_position(");
   });
 });

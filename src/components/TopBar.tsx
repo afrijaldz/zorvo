@@ -15,10 +15,11 @@ import type { PlanEntry } from "../types";
  * The window uses `titleBarStyle: Overlay` with a hidden title, so the real
  * close/minimise/zoom buttons float over this header. Nothing may be rendered
  * under them, and the inset replaces the fake circles that used to stand in for
- * them. The value is wider than the buttons themselves so a click just past
- * them does not hit an interactive control.
+ * them. On current macOS the lights start at x=20, are 14px wide and sit 23px
+ * apart, so the last one ends at x=80; 86 leaves a 6px gap before the first
+ * control, wide enough that a click just past the lights hits nothing.
  */
-export const TOP_BAR_TRAFFIC_LIGHT_INSET_PX = 78;
+export const TOP_BAR_TRAFFIC_LIGHT_INSET_PX = 86;
 
 /**
  * The session's title. With `onRename`, a double-click turns it into a field;

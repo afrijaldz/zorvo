@@ -34,6 +34,7 @@ import { PopoutApp } from "../components/PopoutApp";
 import { verificationCenterUrl } from "../components/private/PrivateInspector";
 import { readWindowMode } from "../lib/window-mode";
 import { browserCard } from "../lib/agent-tool-card";
+import { TOP_BAR_TRAFFIC_LIGHT_INSET_PX } from "../components/TopBar";
 
 type TauriInternals = { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
 
@@ -313,7 +314,7 @@ describe("Popout windows", () => {
       render(<PopoutApp sessionId="s-1" />);
     });
     // The popout is an Overlay window with no sidebar: the traffic lights always float over its bar.
-    expect(screen.getByRole("banner").style.paddingLeft).toBe("78px");
+    expect(screen.getByRole("banner").style.paddingLeft).toBe(`${TOP_BAR_TRAFFIC_LIGHT_INSET_PX}px`);
   });
 
   it("draws one sheet inset on the ground, with the top bar inside it", async () => {

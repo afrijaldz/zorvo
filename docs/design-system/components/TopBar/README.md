@@ -1,6 +1,6 @@
 # Top bar
 
-The 48px bar across the top of the chat, padded 18px at the left and 10px at the right with 10px between its parts: what is open on the left, the chips that have something to say and the session's controls on the right. The sidebar runs the window's full height beside it, and the native macOS traffic lights float in the sidebar's own header; while the sidebar is hidden they float over this bar, which then keeps their 78px inset.
+The 48px bar across the top of the chat, padded 18px at the left and 10px at the right with 10px between its parts: what is open on the left, the chips that have something to say and the session's controls on the right. The sidebar runs the window's full height beside it, and the native macOS traffic lights float in the sidebar's own header; while the sidebar is hidden they float over this bar, which then keeps their 86px inset (the lights end at 80px, leaving a 6px gap before the first control).
 
 The consumer provides the session's title, branch and pull request, the plan, the background tasks, the diff totals, and a handler for each action that applies.
 

@@ -36,7 +36,7 @@ describe("TopBar", () => {
 
       rerender(<TopBar onShowSidebar={() => {}} hasTrafficLights />);
 
-      expect(TOP_BAR_TRAFFIC_LIGHT_INSET_PX).toBe(78);
+      expect(TOP_BAR_TRAFFIC_LIGHT_INSET_PX).toBe(86);
       expect(headerOf(container).style.paddingLeft).toBe(`${TOP_BAR_TRAFFIC_LIGHT_INSET_PX}px`);
     });
 

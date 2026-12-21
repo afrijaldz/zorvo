@@ -173,10 +173,10 @@ describe("ACP v2 engine flows", () => {
   });
 
   it.each([
-    ["First message rejected", "First message rejected"],
+    ["Agent error with private details", "The agent did not accept this message."],
     ['ACP_AUTH_REQUIRED:[{"id":"login","env":{"DETAIL":"private"}}]', "Sign in to send the rejected message again."],
     ['PRIVATE_CREDITS:{"reason":"empty"}', "Your credits ran out. Top up to continue."],
-  ])("reports a late rejection without ending newer foreground work (case %#)", async (error, notice) => {
+  ])("shows a late rejection only beside the rejected message (case %#)", async (error, notice) => {
     stubStart();
     const engine = renderEngine();
     await engine.start("first");
@@ -187,11 +187,30 @@ describe("ACP v2 engine flows", () => {
     await engine.send("second");
     await engine.emitUpdate({ sessionUpdate: "state_update", state: "running" }, "v2");
     await engine.emit({ sessionId: SESSION.id, kind: "prompt-rejected", localMessageId, error });
+    await engine.emit({ sessionId: SESSION.id, kind: "prompt-rejected", localMessageId, error });
+    expect(engine.messages()).toMatchObject([
+      { id: localMessageId, content: "first" },
+      { role: "agent", isComplete: true, timestamp: engine.messages()[0].timestamp, note: { text: notice, tone: "warning" } },
+      { content: "second", acpPending: true },
+    ]);
     expect(engine.messages()[0].acpPending).toBeUndefined();
-    expect(engine.messages()[1].acpPending).toBe(true);
+    expect(JSON.stringify(engine.messages())).not.toContain("private");
     expect(engine.result.current.isBusy(SESSION.id)).toBe(true);
     expect(engine.result.current.info[SESSION.id].turnsEnded).toBe(1);
-    expect(engine.reportError.mock.calls).toEqual([[notice]]);
+    expect(engine.reportError).not.toHaveBeenCalled();
+  });
+
+  it("does not leave a late rejection under an in-place retry of a failed turn", async () => {
+    stubStart();
+    const engine = renderEngine();
+    await engine.start("retry me");
+    const localMessageId = engine.messages()[0].id;
+    await engine.emit({ sessionId: SESSION.id, kind: "turn-end", error: "Agent failure" });
+    await engine.emit({ sessionId: SESSION.id, kind: "prompt-rejected", localMessageId, error: "Rejected" });
+    expect(engine.messages()[0].acpPending).toBeUndefined();
+    await act(async () => { await engine.result.current.retryFailedTurn(SESSION.id); });
+    expect(engine.messages()).toMatchObject([{ content: "retry me", acpPending: true }]);
+    expect(engine.reportError).not.toHaveBeenCalled();
   });
 
   it("ignores a stale rejection after the original message was accepted", async () => {
@@ -204,6 +223,7 @@ describe("ACP v2 engine flows", () => {
     await engine.send("second");
     await engine.emit({ sessionId: SESSION.id, kind: "prompt-rejected", localMessageId, error: "Stale error" });
     expect(engine.reportError).not.toHaveBeenCalled();
+    expect(engine.messages().some((m) => m.note)).toBe(false);
     expect(engine.messages()[0].acpMessageId).toBe("remote-first");
     expect(engine.result.current.isBusy(SESSION.id)).toBe(true);
   });

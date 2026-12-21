@@ -14,6 +14,7 @@ import {
   reopenPermissionCard,
   resolvePermissionCard,
   settlePermissionCards,
+  withNote,
   type PermissionRequestPayload,
 } from '../../lib/acp-events';
 import {
@@ -76,6 +77,13 @@ export type AttentionReason = 'needs-answer' | 'finished' | 'failed';
 function withPendingPrompt(message: ChatMessage): ChatMessage {
   const { acpMessageId: _id, ...rest } = message;
   return { ...rest, acpPending: true, acpOptimistic: true };
+}
+
+/** Only Zorvo's own wording can go into a saved note. Agent errors may contain sign-in details. */
+function promptRejectionNotice(error: string, isPrivate: boolean): string | undefined {
+  const refusal = privateOpenOutcome(error, isPrivate, false);
+  if (refusal && 'report' in refusal) return refusal.report;
+  if (parseAuthRequired(error)) return 'Sign in to send the rejected message again.';
 }
 
 /** How a turn that came back normally ended, with the agent's own words when it failed. */
@@ -471,20 +479,25 @@ export function useAcpEngine({
       updateNow(sessionId, (prev) => acceptPromptMessage(prev, messageId, localMessageId));
     }),
     onPromptRejected: unlessStopped((sessionId, localMessageId: string, result: TurnResult, standalone: boolean) => {
-      // A pre-insertion hook can reach idle before the prompt error arrives.
-      // Report it only for its pending row, without settling a newer turn.
       const current = lastPromptRef.current.get(sessionId)?.message.id === localMessageId;
-      const pending = current || transcriptOf(sessionId)?.some((m) => m.id === localMessageId && m.acpPending);
-      updateNow(sessionId, (prev) => clearPendingPrompts(prev, localMessageId));
+      const alreadyFailed = failedPromptRef.current.get(sessionId)?.message.id === localMessageId;
+      const notice = result.error && promptRejectionNotice(result.error, isPrivateSession(sessionId));
+      updateNow(sessionId, (prev) => {
+        const cleared = clearPendingPrompts(prev, localMessageId);
+        // A pre-insertion hook can reach idle before the prompt error arrives.
+        // Explain it beside that message, leaving newer work and retry notices alone.
+        if (current || alreadyFailed || !result.error || cleared === prev) return cleared;
+        const note = {
+          key: `prompt-rejected:${localMessageId}`,
+          tone: 'warning' as const,
+          text: notice ?? 'The agent did not accept this message.',
+        };
+        return cleared.flatMap((m) => m.id === localMessageId
+          ? withNote([m], note, { sessionId, now: m.timestamp, createId })
+          : m);
+      });
       if (current && standalone) finishTurn(sessionId, result);
-      else if (pending && result.error) {
-        // The active turn owns any retry. Never print the refused prompt's
-        // sign-in methods or internal credit marker in a notice.
-        const refusal = privateOpenOutcome(result.error, isPrivateSession(sessionId), false);
-        if (refusal && 'report' in refusal) reportError(refusal.report);
-        else if (parseAuthRequired(result.error)) reportError('Sign in to send the rejected message again.');
-        else reportError(result.error);
-      }
+      else if (current && result.error) reportError(notice ?? result.error);
     }),
     onChildUpdate: unlessStopped((sessionId, childUpdate: unknown) => {
       const now = Date.now();

@@ -1,13 +1,12 @@
 //! Asks an ACP agent what it offers before the user starts a session with it.
 //!
-//! An agent reports its modes, models, efforts and slash commands only once a
-//! session is open, and some (Claude Code) open one while signed out and
-//! refuse only the first prompt. A probe asks in a short-lived process, so the
-//! composer can offer the agent's own choices and ask for a sign-in before the
-//! user writes a message.
+//! Some agents open sessions while signed out and refuse only the first prompt.
+//! A probe lets the composer offer the agent's own choices and ask for a
+//! sign-in before the user writes a message.
 //!
 //! Opening a session is not free: the agent may run the user's session hooks
-//! and record the session in its history. So a session is opened only when
+//! and record the session in its history. Prefer ACP v2's read-only
+//! `auth/status` and `session/options`. A session is opened only when
 //! needed, and deleted afterwards: to learn the options of an agent that never
 //! ran, or to learn whether someone is signed in to an agent that cannot say
 //! so on its own. An agent that reports its sign-in (Claude Code) and whose
@@ -53,10 +52,8 @@ const DISCARD_TIMEOUT: Duration = Duration::from_secs(5);
 const AUTH_STATUS_UPDATE: &str = "_auth/status_update";
 /// The same notification in ACP v2.
 const AUTH_STATUS_UPDATE_V2: &str = "auth/status_update";
-/// The `authStatus.kind` that means nobody is signed in.
-const SIGNED_OUT: &str = "none";
 
-/// What an agent offers in a new session; empty when no session was opened.
+/// What an agent offers in a new session, from a session or a read-only query.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbedAgent {
@@ -76,41 +73,183 @@ pub struct ProbedAgent {
     pub missing_env: Vec<String>,
     /// Whether the agent can list its own sessions (`session/list`).
     pub can_list_sessions: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_logout: bool,
 }
 
 /// What a sign-in-only probe saw. It never opens a session in the agent.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SignInProbe {
-    /// Whether the agent can say who is signed in (`_meta.authStatus`). When it
-    /// cannot, the only way to learn it is to open a session, which this never does.
+    /// Whether the agent supports auth/status or the legacy status push.
     pub reports_status: bool,
-    /// Whether the agent reported an account.
+    /// Whether sign-in was confirmed or the agent requires none.
     pub sign_in_checked: bool,
     /// The sign-in methods `initialize` listed, always an array. The UI validates them as it does
     /// the ones a sign-in refusal carries, so a signed-in agent can be signed in to again without a session.
     pub auth_methods: Value,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub can_logout: bool,
 }
 
-/// What the agent pushes on its own while a probe waits.
+fn can_logout(init: &Value, version: AcpVersion) -> bool {
+    version == AcpVersion::V2
+        && init["authMethods"]
+            .as_array()
+            .is_some_and(|methods| !methods.is_empty())
+}
+
+impl ProbedAgent {
+    fn without_options(init: &Value, version: AcpVersion, checked: bool) -> Self {
+        Self {
+            modes: Value::Null,
+            models: Value::Null,
+            config_options: json!([]),
+            commands: json!([]),
+            sign_in_checked: checked,
+            missing_env: Vec::new(),
+            can_list_sessions: capabilities_of(init, version).list,
+            can_logout: can_logout(init, version),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AuthState {
+    Ready,
+    SignedOut,
+    Unknown,
+}
+
+impl AuthState {
+    fn from_v2(status: &Value) -> Self {
+        match status["state"].as_str() {
+            Some("authenticated" | "not_required") => Self::Ready,
+            Some("unauthenticated") => Self::SignedOut,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// The query response and status updates are recorded in wire order. No
+/// account details from the agent enter the probe result or the channel.
 enum Pushed {
     Commands(Value),
-    AuthStatus(String),
+    Standard(AuthState),
+    Legacy(AuthState),
+}
+
+fn from_notification(method: &str, params: &Value) -> Option<Pushed> {
+    match method {
+        "session/update" if params["update"]["sessionUpdate"] == "available_commands_update" => {
+            Some(Pushed::Commands(
+                params["update"]["availableCommands"].clone(),
+            ))
+        }
+        AUTH_STATUS_UPDATE_V2 if params.get("state").is_some() => {
+            Some(Pushed::Standard(AuthState::from_v2(params)))
+        }
+        AUTH_STATUS_UPDATE | AUTH_STATUS_UPDATE_V2 => {
+            let kind = params["authStatus"]["kind"].as_str()?;
+            Some(Pushed::Legacy(match kind {
+                "none" => AuthState::SignedOut,
+                "" => AuthState::Unknown,
+                _ => AuthState::Ready,
+            }))
+        }
+        _ => None,
+    }
+}
+
+struct ProbeConnection {
+    /// A login can be scoped to one live connection. A probe may borrow it
+    /// for read-only queries, never for a throwaway session.
+    borrowed: bool,
+    connection: Arc<AcpConnection>,
+    init: Value,
+    updates: Receiver<Pushed>,
+    version: AcpVersion,
+    auth_until: Option<Instant>,
+    standard_status: bool,
+    initial_state: Option<AuthState>,
 }
 
 /// What a probe waits for, and until when.
 struct Awaited {
     commands_until: Option<Instant>,
     auth_until: Option<Instant>,
+    standard_status: bool,
 }
 
 impl AcpManager {
-    /// Asks the agent what it offers and whether someone is signed in, then
-    /// ends it. With `needs_options`, or when the agent cannot report its
-    /// sign-in, a throwaway session is opened (and deleted in the background)
-    /// to learn the modes, options and commands; otherwise only the sign-in
-    /// status is read. Fails with the sign-in error the UI parses when the
-    /// agent will not open a session, or says nobody is signed in.
+    fn connect_probe(&self, cwd: &str, launch: &AcpLaunch) -> Result<ProbeConnection, String> {
+        let started = Instant::now();
+        let (tx, updates) = mpsc::channel();
+        let cached = self.authenticated_agent(cwd, launch);
+        let borrowed = cached.is_some();
+        let (connection, init) = match cached {
+            Some(agent) => agent,
+            None => {
+                let notifications = tx.clone();
+                self.connect_with(cwd, launch, move |method, params| {
+                    if let Some(pushed) = from_notification(method, params) {
+                        let _ = notifications.send(pushed);
+                    }
+                })?
+            }
+        };
+        let version = AcpVersion::selected(&init)?;
+        let standard_status =
+            version == AcpVersion::V2 && capabilities_of(&init, version).auth_status;
+        let auth_until = (borrowed || auth_status_reported(&init, version))
+            .then(|| started + AUTH_STATUS_TIMEOUT);
+        let initial_state = if standard_status {
+            let response = connection.request_with(
+                "auth/status",
+                json!({}),
+                AUTH_STATUS_TIMEOUT,
+                move |status| {
+                    let _ = tx.send(Pushed::Standard(AuthState::from_v2(status)));
+                },
+            );
+            // Some agents push a definitive status and then reject the query.
+            // Only fresh connections route later notifications through this channel.
+            let state = settle(
+                &updates,
+                &Awaited {
+                    commands_until: None,
+                    auth_until: auth_until.filter(|_| !borrowed && response.is_ok()),
+                    standard_status: true,
+                },
+            )
+            .1;
+            if let (Err(error), None | Some(AuthState::Unknown)) = (response, state) {
+                if !borrowed {
+                    connection.kill();
+                }
+                return Err(error);
+            }
+            state
+        } else {
+            borrowed.then_some(AuthState::Ready)
+        };
+        if borrowed && initial_state == Some(AuthState::SignedOut) {
+            self.login_expired(&connection);
+        }
+        Ok(ProbeConnection {
+            borrowed,
+            auth_until,
+            initial_state,
+            connection,
+            init,
+            updates,
+            version,
+            standard_status,
+        })
+    }
+
+    /// Asks for sign-in and draft options. Prefer read-only queries. A
+    /// throwaway session is opened only when the agent cannot answer otherwise.
     pub fn probe(
         &self,
         cwd: &str,
@@ -118,164 +257,145 @@ impl AcpManager {
         needs_options: bool,
     ) -> Result<ProbedAgent, String> {
         validate_cwd(cwd)?;
-        let started = Instant::now();
-        let (tx, rx) = mpsc::channel();
-        let (connection, init) = self.connect_with(cwd, launch, move |method, params| {
-            let pushed = match method {
-                "session/update"
-                    if params["update"]["sessionUpdate"] == "available_commands_update" =>
-                {
-                    Pushed::Commands(params["update"]["availableCommands"].clone())
-                }
-                AUTH_STATUS_UPDATE | AUTH_STATUS_UPDATE_V2 => Pushed::AuthStatus(
-                    params["authStatus"]["kind"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_string(),
-                ),
-                _ => return,
-            };
-            let _ = tx.send(pushed);
-        })?;
-        let version = AcpVersion::selected(&init)?;
-        let caps = capabilities_of(&init, version);
-
-        let result = (|| -> ProbeOutcome {
-            let reports_auth = auth_status_reported(&init, version);
-            let auth_until = reports_auth.then(|| started + AUTH_STATUS_TIMEOUT);
-            if !needs_options && reports_auth {
-                let outcome =
-                    read_reported_sign_in(&rx, &init, started).map(|checked| ProbedAgent {
-                        modes: Value::Null,
-                        models: Value::Null,
-                        config_options: Value::Array(Vec::new()),
-                        commands: Value::Array(Vec::new()),
-                        sign_in_checked: checked,
-                        missing_env: Vec::new(),
-                        can_list_sessions: caps.list,
-                    });
-                return Ok((outcome, None));
-            }
-            // Opening a session is also how an agent that cannot report its sign-in refuses it.
-            let session = open_request(
-                &connection,
-                &init,
-                "session/new",
-                with_launch_meta(json!({ "cwd": cwd, "mcpServers": [] }), launch),
-                launch,
-                |_| {},
-            )?;
-            let awaited = Awaited {
-                commands_until: Some(Instant::now() + COMMANDS_TIMEOUT),
-                auth_until,
-            };
-            let (commands, auth_kind) = settle(&rx, &awaited);
-            let commands = commands
-                .or_else(|| {
-                    session["availableCommands"]
-                        .is_array()
-                        .then(|| session["availableCommands"].clone())
-                })
-                .unwrap_or_else(|| Value::Array(Vec::new()));
-            // An agent that cannot report who is signed in may open a session without a key
-            // and refuse only the prompt: if it names where its key lives, look there.
-            let missing_env = if reports_auth {
-                Vec::new()
-            } else {
-                missing_key_variables(&auth_methods_of(&init), &launch.env, |name| {
-                    std::env::var(name).ok()
-                })
-            };
-            let probed = ProbedAgent {
-                modes: session["modes"].clone(),
-                models: session["models"].clone(),
-                config_options: config_options_for_webview(&session["configOptions"], version),
-                commands,
-                // An agent that reports its sign-in may open sessions signed out
-                // (Claude Code): then only a reported account shows one.
-                sign_in_checked: (!reports_auth && missing_env.is_empty()) || auth_kind.is_some(),
-                missing_env,
-                can_list_sessions: caps.list,
-            };
-            let discard =
-                discard_method(&init, version).map(|method| (method, session["sessionId"].clone()));
-            Ok((
-                signed_in(&init, auth_kind.as_deref()).map(|()| probed),
-                discard,
-            ))
-        })();
-        match result {
-            // Signed in or not, the agent answered: its session goes in the background.
+        let probe = self.connect_probe(cwd, launch)?;
+        let caps = capabilities_of(&probe.init, probe.version);
+        let status_only = !caps.session
+            || (probe.borrowed && !caps.session_options)
+            || (!needs_options && probe.auth_until.is_some());
+        let initial = if status_only {
+            probe.status()
+        } else {
+            probe.initial_state
+        };
+        if let Err(error) = signed_in(&probe.init, initial) {
+            return Err(probe.failure(error));
+        }
+        if status_only {
+            let result = ProbedAgent::without_options(
+                &probe.init,
+                probe.version,
+                initial == Some(AuthState::Ready),
+            );
+            probe.finish(None);
+            return Ok(result);
+        }
+        match probe.options(cwd, launch) {
             Ok((outcome, discard)) => {
-                finish_in_background(connection, discard);
+                probe.finish(discard);
                 outcome.map_err(failure_message_without_stderr)
             }
-            Err(error) => Err(failure_message(&connection, error)),
+            Err(error) => Err(probe.failure(error)),
         }
     }
-}
 
-impl AcpManager {
-    /// Asks only who the agent is signed in as, and never opens a session in it:
-    /// an agent that cannot report its sign-in is left unasked (`reports_status`
-    /// false) rather than asked through a session that would stay in its
-    /// history. Fails with the sign-in error the UI parses when the agent says
-    /// nobody is signed in.
+    /// Checks sign-in without creating a session or consuming an authenticated connection.
     pub fn probe_sign_in(&self, cwd: &str, launch: &AcpLaunch) -> Result<SignInProbe, String> {
         validate_cwd(cwd)?;
-        let started = Instant::now();
-        let (tx, rx) = mpsc::channel();
-        let (connection, init) = self.connect_with(cwd, launch, move |method, params| {
-            if method == AUTH_STATUS_UPDATE || method == AUTH_STATUS_UPDATE_V2 {
-                let kind = params["authStatus"]["kind"].as_str().unwrap_or_default();
-                let _ = tx.send(Pushed::AuthStatus(kind.to_string()));
-            }
-        })?;
-        let version = AcpVersion::selected(&init)?;
-        let result = (|| {
-            if !auth_status_reported(&init, version) {
-                return Ok(SignInProbe {
-                    reports_status: false,
-                    sign_in_checked: false,
-                    auth_methods: auth_methods_of(&init),
-                });
-            }
-            read_reported_sign_in(&rx, &init, started).map(|checked| SignInProbe {
-                reports_status: true,
-                sign_in_checked: checked,
-                auth_methods: auth_methods_of(&init),
-            })
-        })();
-        match result {
-            Ok(probe) => {
-                connection.kill();
-                Ok(probe)
-            }
-            // Signed out is an answer; any other failure may carry the agent's stderr.
-            Err(OpenError::Agent(message)) => {
-                connection.kill();
-                Err(message)
-            }
-            Err(error) => Err(failure_message(&connection, error)),
-        }
+        let probe = self.connect_probe(cwd, launch)?;
+        let state = probe.status();
+        let result = signed_in(&probe.init, state).map(|()| SignInProbe {
+            reports_status: probe.auth_until.is_some(),
+            sign_in_checked: state == Some(AuthState::Ready),
+            auth_methods: auth_methods_of(&probe.init),
+            can_logout: can_logout(&probe.init, probe.version),
+        });
+        probe.finish(None);
+        result.map_err(failure_message_without_stderr)
     }
 }
 
-/// Removes the throwaway session. A failure only leaves it as it was.
-/// True when it reported an account, false when it said nothing in time; fails
-/// with the sign-in error when it says nobody is signed in.
-fn read_reported_sign_in(
-    rx: &Receiver<Pushed>,
-    init: &Value,
-    started: Instant,
-) -> Result<bool, OpenError> {
-    let awaited = Awaited {
-        commands_until: None,
-        auth_until: Some(started + AUTH_STATUS_TIMEOUT),
-    };
-    let auth_kind = settle(rx, &awaited).1;
-    signed_in(init, auth_kind.as_deref())?;
-    Ok(auth_kind.is_some())
+impl ProbeConnection {
+    fn finish(self, discard: Option<(&'static str, Value)>) {
+        if !self.borrowed {
+            finish_in_background(self.connection, discard);
+        }
+    }
+
+    fn failure(self, error: OpenError) -> String {
+        if self.borrowed {
+            failure_message_without_stderr(error)
+        } else {
+            failure_message(&self.connection, error)
+        }
+    }
+
+    fn status(&self) -> Option<AuthState> {
+        if self.standard_status || self.borrowed {
+            return self.initial_state;
+        }
+        self.auth_until?;
+        settle(
+            &self.updates,
+            &Awaited {
+                commands_until: None,
+                auth_until: self.auth_until,
+                standard_status: self.standard_status,
+            },
+        )
+        .1
+    }
+
+    fn options(&self, cwd: &str, launch: &AcpLaunch) -> ProbeOutcome {
+        let caps = capabilities_of(&self.init, self.version);
+        let (method, params) = if caps.session_options {
+            ("session/options", json!({ "cwd": cwd }))
+        } else {
+            ("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+        };
+        let session = open_request(
+            &self.connection,
+            &self.init,
+            method,
+            with_launch_meta(params, launch),
+            launch,
+            |_| {},
+        )?;
+        // Read-only discovery has no session to push more commands or to discard.
+        let wait_commands = !caps.session_options
+            && (self.version == AcpVersion::V1 || !session["availableCommands"].is_array());
+        let awaited = Awaited {
+            commands_until: wait_commands.then(|| Instant::now() + COMMANDS_TIMEOUT),
+            auth_until: self
+                .auth_until
+                .filter(|_| !self.standard_status && !self.borrowed),
+            standard_status: self.standard_status,
+        };
+        let (commands, latest) = settle(&self.updates, &awaited);
+        let state = latest.or(self.initial_state);
+        let commands = commands
+            .or_else(|| {
+                session["availableCommands"]
+                    .is_array()
+                    .then(|| session["availableCommands"].clone())
+            })
+            .unwrap_or_else(|| json!([]));
+        // A successful preview does not prove sign-in. For agents that may
+        // only refuse the first prompt, retain the key-presence check.
+        let missing_env = if self.auth_until.is_some() {
+            Vec::new()
+        } else {
+            missing_key_variables(&auth_methods_of(&self.init), &launch.env, |name| {
+                std::env::var(name).ok()
+            })
+        };
+        let probed = ProbedAgent {
+            modes: session["modes"].clone(),
+            models: session["models"].clone(),
+            config_options: config_options_for_webview(&session["configOptions"], self.version),
+            commands,
+            sign_in_checked: (!caps.session_options
+                && self.auth_until.is_none()
+                && missing_env.is_empty())
+                || state == Some(AuthState::Ready),
+            missing_env,
+            can_list_sessions: caps.list,
+            can_logout: can_logout(&self.init, self.version),
+        };
+        let discard = discard_method(&self.init, self.version)
+            .filter(|_| !caps.session_options)
+            .map(|method| (method, session["sessionId"].clone()));
+        Ok((signed_in(&self.init, state).map(|()| probed), discard))
+    }
 }
 
 /// The message of an answer the agent gave itself (the sign-in error the UI parses).
@@ -286,8 +406,8 @@ fn failure_message_without_stderr(error: OpenError) -> String {
 }
 
 /// Fails with the sign-in error when the agent said nobody is signed in.
-fn signed_in(init: &Value, auth_kind: Option<&str>) -> Result<(), OpenError> {
-    if auth_kind == Some(SIGNED_OUT) {
+fn signed_in(init: &Value, state: Option<AuthState>) -> Result<(), OpenError> {
+    if state == Some(AuthState::SignedOut) {
         return Err(OpenError::Agent(auth_required_error(&auth_methods_of(
             init,
         ))));
@@ -328,15 +448,27 @@ fn discard_session(connection: &AcpConnection, method: &str, session_id: &Value)
 
 /// Collects the pushes `awaited` names until each arrived or its deadline
 /// passed. The latest of each wins.
-fn settle(rx: &Receiver<Pushed>, awaited: &Awaited) -> (Option<Value>, Option<String>) {
+fn settle(rx: &Receiver<Pushed>, awaited: &Awaited) -> (Option<Value>, Option<AuthState>) {
     let mut commands = None;
-    let mut auth_kind = None;
+    let mut status = None;
+    let apply = |pushed, commands: &mut Option<Value>, status: &mut Option<AuthState>| match pushed
+    {
+        Pushed::Commands(value) => *commands = Some(value),
+        Pushed::Standard(state) if awaited.standard_status => *status = Some(state),
+        Pushed::Legacy(state) if !awaited.standard_status && awaited.auth_until.is_some() => {
+            *status = Some(state)
+        }
+        _ => {}
+    };
     loop {
         let now = Instant::now();
         let still = |until: Option<Instant>, got: bool| until.filter(|u| !got && *u > now);
         let next_deadline = [
             still(awaited.commands_until, commands.is_some()),
-            still(awaited.auth_until, auth_kind.is_some()),
+            still(
+                awaited.auth_until,
+                matches!(status, Some(AuthState::Ready | AuthState::SignedOut)),
+            ),
         ]
         .into_iter()
         .flatten()
@@ -345,18 +477,14 @@ fn settle(rx: &Receiver<Pushed>, awaited: &Awaited) -> (Option<Value>, Option<St
             break;
         };
         match rx.recv_timeout(deadline - now) {
-            Ok(Pushed::Commands(value)) => commands = Some(value),
-            Ok(Pushed::AuthStatus(kind)) => auth_kind = Some(kind),
+            Ok(pushed) => apply(pushed, &mut commands, &mut status),
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
     // Pushes that came in together with the last one awaited.
     for pushed in rx.try_iter() {
-        match pushed {
-            Pushed::Commands(value) => commands = Some(value),
-            Pushed::AuthStatus(kind) => auth_kind = Some(kind),
-        }
+        apply(pushed, &mut commands, &mut status);
     }
-    (commands, auth_kind)
+    (commands, status)
 }

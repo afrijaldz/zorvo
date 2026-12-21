@@ -1,6 +1,7 @@
 //! Routes what an agent process sends to the app sessions it hosts, and
 //! answers the requests no app session can.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 
@@ -11,9 +12,6 @@ use super::{AcpEvent, AcpEventSink, ChildRoute, Routes, METHOD_NOT_FOUND};
 use crate::acp::connection::{AcpConnection, ConnectionEvent};
 use crate::acp::protocol::AcpVersion;
 
-/// How long an unanswered permission request keeps its owner. Older entries are dropped as new ones arrive.
-const PERMISSION_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
-
 pub(super) fn route_event(
     routes: &Arc<Mutex<Routes>>,
     sink: &Arc<AcpEventSink>,
@@ -22,42 +20,30 @@ pub(super) fn route_event(
     event: ConnectionEvent,
 ) {
     match event {
-        ConnectionEvent::Notification { method, params } if method == "session/update" => {
+        ConnectionEvent::Notification { method, mut params } if method == "session/update" => {
+            let Ok(mut routes) = routes.lock() else {
+                return;
+            };
             if let Some((session_id, protocol, child_session_id)) =
-                session_update_route(routes, connection_key, &params)
+                session_update_route(&mut routes, connection_key, &mut params)
             {
                 let is_child = child_session_id.is_some();
                 if !is_child
                     && params["update"]["sessionUpdate"] == "config_option_update"
                     && params["update"]["configOptions"].is_array()
                 {
-                    let mut routes = routes
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                     if let Some(entry) = routes.sessions.get_mut(&session_id) {
                         entry.boolean_options = crate::acp::protocol::boolean_options_of(
                             &params["update"]["configOptions"],
                         );
                     }
                 }
-                let is_idle = !is_child
+                let ended = !is_child
+                    && protocol == AcpVersion::V2
                     && params["update"]["sessionUpdate"] == "state_update"
-                    && params["update"]["state"] == "idle";
-                let in_flight = if is_idle {
-                    let mut routes = routes
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    routes.sessions.get_mut(&session_id).is_some_and(|entry| {
-                        let in_flight = entry.protocol == AcpVersion::V2 && entry.prompt_in_flight;
-                        if in_flight {
-                            entry.prompt_in_flight = false;
-                        }
-                        in_flight
-                    })
-                } else {
-                    false
-                };
-                if in_flight {
+                    && ends_foreground(&mut routes, connection_key, &session_id, &params["update"]);
+                drop(routes);
+                if ended {
                     let update = &params["update"];
                     let stop = update["stopReason"].as_str().unwrap_or("unknown");
                     let stop_reason = if stop == "error" {
@@ -97,14 +83,28 @@ pub(super) fn route_event(
         ConnectionEvent::Notification { method, params } if method == "$/cancel_request" => {
             route_cancel_request(routes, sink, connection, connection_key, &params)
         }
+        ConnectionEvent::Notification { method, params }
+            if method == "auth/status_update" && params["state"] == "unauthenticated" =>
+        {
+            // Keep the process alive until the routes lock is released.
+            let _agent = connection.upgrade();
+            if let Ok(mut routes) = routes.lock() {
+                routes.signed_out(connection_key);
+            }
+        }
         ConnectionEvent::Notification { .. } => {}
         ConnectionEvent::Request { id, method, params } if method == "elicitation/create" => {
             route_create(routes, sink, connection, connection_key, id, params)
         }
-        ConnectionEvent::Request { id, method, params } => {
-            let session_id = app_id_for(routes, connection_key, &params);
-            route_request(routes, sink, connection, session_id, id, &method, params)
-        }
+        ConnectionEvent::Request { id, method, params } => route_request(
+            routes,
+            sink,
+            connection,
+            connection_key,
+            id,
+            &method,
+            params,
+        ),
         ConnectionEvent::Exited { code } => {
             let gone: Vec<String> = routes
                 .lock()
@@ -116,6 +116,7 @@ pub(super) fn route_event(
                         .map(|(id, _)| id.clone())
                         .collect();
                     r.sessions.retain(|_, e| e.connection_key != connection_key);
+                    r.foreground.retain(|(key, _)| *key != connection_key);
                     // Also drops a session routed by its answer that never registered.
                     r.by_acp_id.retain(|(key, _), _| *key != connection_key);
                     r.children.retain(|(key, _), _| *key != connection_key);
@@ -126,7 +127,9 @@ pub(super) fn route_event(
                     // The replay's protocol goes with it.
                     // Nobody is left to answer: covers a session that never registered.
                     r.elicitations.take_connection(connection_key);
+                    r.permissions.retain(|(key, _), _| *key != connection_key);
                     r.opening.remove(&connection_key);
+                    r.authenticated.remove(&connection_key);
                     r.pool.remove_by_key(connection_key);
                     ids
                 })
@@ -135,6 +138,29 @@ pub(super) fn route_event(
                 sink(AcpEvent::Exited { session_id, code });
             }
         }
+    }
+}
+
+/// Only an observed transition from active work to idle ends a turn.
+/// Restoring a known state after loss of observability resets the baseline.
+fn ends_foreground(
+    routes: &mut Routes,
+    connection_key: u64,
+    session_id: &str,
+    update: &Value,
+) -> bool {
+    let key = (connection_key, session_id.to_string());
+    match update["state"].as_str() {
+        Some("running" | "requires_action") => {
+            routes.foreground.insert(key);
+            false
+        }
+        Some("idle") => routes.foreground.remove(&key),
+        Some("unknown") => {
+            routes.foreground.remove(&key);
+            false
+        }
+        _ => false,
     }
 }
 
@@ -151,43 +177,20 @@ fn route_cancel_request(
     let Some(request_id) = params.get("requestId").cloned().filter(|id| !id.is_null()) else {
         return;
     };
-    let key = request_id.to_string();
-    let owners = routes
-        .lock()
-        .ok()
-        .map(|mut routes| {
-            let Some(current) = routes.permissions.remove(&key) else {
-                return Vec::new();
-            };
-            let (matching, others): (Vec<_>, Vec<_>) =
-                current.into_iter().partition(|(owner, _)| {
-                    routes.sessions.get(owner).map_or_else(
-                        || {
-                            routes
-                                .opening
-                                .get(&connection_key)
-                                .is_some_and(|opening| opening.contains(owner))
-                        },
-                        |entry| entry.connection_key == connection_key,
-                    )
-                });
-            if !others.is_empty() {
-                routes.permissions.insert(key, others);
-            }
-            matching
-        })
-        .unwrap_or_default();
-    if !owners.is_empty() {
+    let permission = routes.lock().ok().and_then(|mut routes| {
+        routes
+            .permissions
+            .remove(&(connection_key, request_id.clone()))
+    });
+    if let Some(owner) = permission {
         let reply_id = request_id.clone();
         answer(connection, move |c| {
             c.respond(&reply_id, json!({ "outcome": { "outcome": "cancelled" } }))
         });
-        for session_id in owners.into_iter().map(|(owner, _)| owner) {
-            sink(AcpEvent::PermissionCancelled {
-                session_id,
-                request_id: request_id.clone(),
-            });
-        }
+        sink(AcpEvent::PermissionCancelled {
+            session_id: owner.app_session_id,
+            request_id,
+        });
         return;
     }
     let cancelled = routes.lock().ok().and_then(|mut routes| {
@@ -207,30 +210,84 @@ fn route_cancel_request(
     }
 }
 
-/// Starts routing the `session/update`s of `connection_key`'s `acp_session_id`
-/// to `app_session_id` while an import's `session/load` replays. The route is
-/// installed only while the session is still opening: once it was stopped
-/// (from `initialize` on), its replay has nowhere to go.
-pub(super) fn begin_replay(
+/// Route a v1 import or a v2 resume before sending the request. Do not
+/// resurrect a session that was stopped during initialization.
+pub(super) fn begin_resume(
     routes: &Arc<Mutex<Routes>>,
     connection_key: u64,
     acp_session_id: &str,
     app_session_id: &str,
     protocol: AcpVersion,
+    replay: bool,
+    delivered: Option<Arc<AtomicBool>>,
 ) {
-    let app_session_id = app_session_id.to_string();
-    if let Ok(mut routes) = routes.lock() {
-        let is_opening = routes
-            .opening
-            .get(&connection_key)
-            .is_some_and(|set| set.contains(&app_session_id));
-        if !is_opening {
-            return;
+    let Ok(mut routes) = routes.lock() else {
+        return;
+    };
+    if !routes
+        .opening
+        .get(&connection_key)
+        .is_some_and(|set| set.contains(app_session_id))
+    {
+        return;
+    }
+    if protocol == AcpVersion::V2 {
+        // Discard the old snapshot in the same critical section that starts
+        // routing the new one. Stopping during initialization must win.
+        routes
+            .foreground
+            .retain(|(_, owner)| owner != app_session_id);
+        routes
+            .children
+            .retain(|_, child| child.app_session_id != app_session_id);
+        routes
+            .cancellable
+            .retain(|_, owner| owner != app_session_id);
+        routes
+            .permissions
+            .retain(|_, request| request.app_session_id != app_session_id);
+    }
+    routes.replaying.insert(
+        (connection_key, acp_session_id.to_owned()),
+        super::ResumeRoute {
+            app_session_id: app_session_id.to_owned(),
+            protocol,
+            completed_streams: (protocol == AcpVersion::V2 && replay).then(Default::default),
+            delivered,
+        },
+    );
+}
+
+/// Record delivery on the root resume even for events from its child streams.
+/// A request has no update body, but is just as unsafe to retry.
+pub(super) fn note_resume_event(
+    routes: &mut Routes,
+    connection_key: u64,
+    app_session_id: &str,
+    event: Option<(&str, &mut Value)>,
+) {
+    let Some((_, route)) = routes.replaying.iter_mut().find(|((key, _), route)| {
+        *key == connection_key
+            && route.app_session_id == app_session_id
+            && route.protocol == AcpVersion::V2
+    }) else {
+        return;
+    };
+    if let Some(delivered) = &route.delivered {
+        delivered.store(true, Ordering::Relaxed);
+    }
+    let (Some(completed), Some((outer, update))) = (&mut route.completed_streams, event) else {
+        return;
+    };
+    // Only announcements after the immediate parent's own marker confirm
+    // child state and permissions. Earlier announcements still route history.
+    if update["sessionUpdate"] == "replay_complete" {
+        completed.insert(outer.to_string());
+    } else if update["sessionUpdate"] == "subagent_update" && !completed.contains(outer) {
+        if let Some(fields) = update.as_object_mut() {
+            fields.remove("state");
+            fields.remove("capabilities");
         }
-        routes.replaying.insert(
-            (connection_key, acp_session_id.to_string()),
-            (app_session_id, protocol),
-        );
     }
 }
 
@@ -239,22 +296,21 @@ pub(super) fn begin_replay(
 /// subagent. It also registers a child a `subagent_update` announces and keeps
 /// each item's `capabilities.cancel` up to date.
 fn session_update_route(
-    routes: &Arc<Mutex<Routes>>,
+    routes: &mut Routes,
     connection_key: u64,
-    params: &Value,
+    params: &mut Value,
 ) -> Option<(String, AcpVersion, Option<String>)> {
-    let mut routes = routes.lock().ok()?;
     let outer = params["sessionId"].as_str()?.to_string();
     let key = (connection_key, outer.clone());
-    let resolved = if let Some(session_id) = routes.by_acp_id.get(&key) {
+    let resolved = if let Some(route) = routes.replaying.get(&key) {
+        Some((route.app_session_id.clone(), route.protocol, None))
+    } else if let Some(session_id) = routes.by_acp_id.get(&key) {
         let protocol = routes
             .sessions
             .get(session_id)
             .map(|entry| entry.protocol)
             .unwrap_or(AcpVersion::V1);
         Some((session_id.clone(), protocol, None))
-    } else if let Some((session_id, protocol)) = routes.replaying.get(&key) {
-        Some((session_id.clone(), *protocol, None))
     } else {
         routes.children.get(&key).map(|child| {
             (
@@ -265,38 +321,52 @@ fn session_update_route(
         })
     }?;
     let (session_id, protocol, child_session_id) = resolved;
-    let update = &params["update"];
-    if protocol == AcpVersion::V2 && update["sessionUpdate"] == "subagent_update" {
-        if let Some(child_id) = update["sessionId"]
-            .as_str()
-            .filter(|id| !id.is_empty() && **id != outer)
-        {
-            let child_key = (connection_key, child_id.to_string());
-            let capabilities = update.get("capabilities");
-            match routes.children.get_mut(&child_key) {
-                Some(existing) => {
-                    if existing.app_session_id == session_id {
-                        if let Some(capabilities) = capabilities {
-                            existing.cancel = capabilities["cancel"].is_object();
-                        }
-                    }
-                }
-                None => {
-                    routes.children.insert(
-                        child_key,
-                        ChildRoute {
-                            app_session_id: session_id.clone(),
-                            cancel: capabilities.is_some_and(|value| value["cancel"].is_object()),
-                        },
-                    );
-                }
-            }
+    if protocol != AcpVersion::V2 {
+        return Some((session_id, protocol, child_session_id));
+    }
+    let update = params.get_mut("update")?;
+    note_resume_event(routes, connection_key, &session_id, Some((&outer, update)));
+    if update["sessionUpdate"] == "subagent_update" {
+        note_child(routes, connection_key, &session_id, &outer, update);
+    }
+    note_cancel_capability(
+        routes,
+        connection_key,
+        &outer,
+        &session_id,
+        update["sessionUpdate"].as_str(),
+        update,
+    );
+    Some((session_id, protocol, child_session_id))
+}
+
+/// A historical announcement still routes the child's own stream. Only an
+/// explicit capabilities patch changes the child's current cancellation grant.
+fn note_child(
+    routes: &mut Routes,
+    connection_key: u64,
+    session_id: &str,
+    outer: &str,
+    update: &Value,
+) {
+    let Some(child_id) = update["sessionId"]
+        .as_str()
+        .filter(|id| !id.is_empty() && *id != outer)
+    else {
+        return;
+    };
+    let child = routes
+        .children
+        .entry((connection_key, child_id.to_owned()))
+        .or_insert_with(|| ChildRoute {
+            app_session_id: session_id.to_owned(),
+            cancel: false,
+        });
+    if child.app_session_id == session_id {
+        if let Some(capabilities) = update.get("capabilities") {
+            child.cancel = capabilities["cancel"].is_object();
         }
     }
-    if protocol == AcpVersion::V2 {
-        note_cancel_capability(&mut routes, connection_key, &outer, &session_id, update);
-    }
-    Some((session_id, protocol, child_session_id))
 }
 
 /// Keeps the advertised `capabilities.cancel` of a tool call or terminal, the
@@ -306,9 +376,10 @@ fn note_cancel_capability(
     connection_key: u64,
     acp_session_id: &str,
     app_session_id: &str,
+    update_kind: Option<&str>,
     update: &Value,
 ) {
-    let (kind, id_field) = match update["sessionUpdate"].as_str() {
+    let (kind, id_field) = match update_kind {
         Some("tool_call_update") => ("tool_call", "toolCallId"),
         Some("terminal_update") => ("terminal", "terminalId"),
         _ => return,
@@ -358,72 +429,116 @@ fn child_update_session(
     routes.lock().ok()?.by_acp_id.get(&key).cloned()
 }
 
-/// The app session a message's `sessionId` belongs to on this connection.
-pub(super) fn app_id_for(
-    routes: &Arc<Mutex<Routes>>,
+/// A child uses the parent's chat but keeps its own ACP session identity.
+pub(super) struct RequestRoute {
+    pub app_session_id: String,
+    pub child_session_id: Option<String>,
+    protocol: AcpVersion,
+}
+
+pub(super) fn request_route(
+    routes: &Routes,
     connection_key: u64,
     params: &Value,
-) -> Option<String> {
+) -> Option<RequestRoute> {
     let acp_id = params["sessionId"].as_str()?;
-    let routes = routes.lock().ok()?;
     let key = (connection_key, acp_id.to_string());
-    routes.by_acp_id.get(&key).cloned().or_else(|| {
-        routes
-            .children
-            .get(&key)
-            .map(|child| child.app_session_id.clone())
+    if let Some(resuming) = routes
+        .replaying
+        .get(&key)
+        .filter(|route| route.protocol == AcpVersion::V2)
+    {
+        return Some(RequestRoute {
+            app_session_id: resuming.app_session_id.clone(),
+            child_session_id: None,
+            protocol: resuming.protocol,
+        });
+    }
+    if let Some(id) = routes.by_acp_id.get(&key) {
+        return Some(RequestRoute {
+            app_session_id: id.clone(),
+            child_session_id: None,
+            protocol: routes
+                .sessions
+                .get(id)
+                .map_or(AcpVersion::V1, |entry| entry.protocol),
+        });
+    }
+    routes.children.get(&key).map(|child| RequestRoute {
+        app_session_id: child.app_session_id.clone(),
+        child_session_id: Some(acp_id.to_string()),
+        protocol: AcpVersion::V2,
     })
 }
 
-/// Answers a request from the agent or hands it to the app session it is for.
+/// Register and resolve the owner under one lock so detaching a session
+/// cannot leave a stale request for the next user of the same app id.
 fn route_request(
     routes: &Arc<Mutex<Routes>>,
     sink: &Arc<AcpEventSink>,
     connection: &Weak<AcpConnection>,
-    session_id: Option<String>,
+    connection_key: u64,
     id: Value,
     method: &str,
     params: Value,
 ) {
-    match (method, session_id) {
-        ("session/request_permission", Some(session_id)) => {
-            // Remembered so only the session it was asked for can answer it; old entries go as new ones come.
-            // Request ids are per agent process, so the same id may name two sessions: keep both owners.
-            if let Ok(mut routes) = routes.lock() {
-                let now = std::time::Instant::now();
-                routes.permissions.retain(|_, owners| {
-                    owners.retain(|(_, asked_at)| now.duration_since(*asked_at) < PERMISSION_TTL);
-                    !owners.is_empty()
-                });
-                let owners = routes.permissions.entry(id.to_string()).or_default();
-                if !owners.iter().any(|(owner, _)| owner == &session_id) {
-                    owners.push((session_id.clone(), now));
-                }
-            }
-            let params = if params["toolCall"].is_object() {
-                params
-            } else {
-                crate::acp::protocol::permission_params(params)
-            };
-            sink(AcpEvent::PermissionRequest {
-                session_id,
-                request_id: id,
-                params,
-            })
+    if method != "session/request_permission" {
+        return refuse(connection, id);
+    }
+    let route = routes.lock().ok().and_then(|mut routes| {
+        let route = request_route(&routes, connection_key, &params)?;
+        routes.permissions.insert(
+            (connection_key, id.clone()),
+            super::PendingPermission {
+                app_session_id: route.app_session_id.clone(),
+                connection: connection.clone(),
+            },
+        );
+        if route.protocol == AcpVersion::V2 {
+            note_resume_event(&mut routes, connection_key, &route.app_session_id, None);
+            note_permission_capability(&mut routes, connection_key, &route, &params);
         }
-        // No app session to ask: the agent asked before answering the
-        // `session/new`, `session/load` or `session/fork` that opens it (its
-        // answer routes it), or the session is unknown. It can't wait for
-        // the session to open, since the agent may finish opening only after
-        // this answer. `cancelled` rather than an error: it is a valid answer
-        // every agent handles (ACP sends it when a turn is cancelled), it
-        // grants nothing the user never saw, and it does not make the agent
-        // fail the session it is opening.
-        ("session/request_permission", None) => answer(connection, move |c| {
+        Some(route)
+    });
+    let Some(route) = route else {
+        // No known session can answer, including a v1 load during replay.
+        return answer(connection, move |c| {
             c.respond(&id, json!({ "outcome": { "outcome": "cancelled" } }))
-        }),
-        // We advertise no fs/terminal capabilities, so anything else is refused.
-        _ => refuse(connection, id),
+        });
+    };
+    let params = match route.protocol {
+        AcpVersion::V2 => crate::acp::protocol::permission_params(params),
+        AcpVersion::V1 => params,
+    };
+    sink(AcpEvent::PermissionRequest {
+        session_id: route.app_session_id,
+        child_session_id: route.child_session_id,
+        protocol: route.protocol,
+        request_id: id,
+        params,
+    })
+}
+
+/// A v2 permission subject patches the stored tool just like a tool update.
+fn note_permission_capability(
+    routes: &mut Routes,
+    connection_key: u64,
+    route: &RequestRoute,
+    params: &Value,
+) {
+    let subject = &params["subject"];
+    if subject["type"] != "tool_call" || !subject["toolCall"].is_object() {
+        return;
+    }
+    if let Some(acp_id) = params["sessionId"].as_str() {
+        note_cancel_capability(
+            routes,
+            connection_key,
+            acp_id,
+            &route.app_session_id,
+            Some("tool_call_update"),
+            &subject["toolCall"],
+        );
     }
 }
 

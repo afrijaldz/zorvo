@@ -38,6 +38,41 @@ use crate::store::AppStore;
 /// The single event channel the UI listens on for every ACP session.
 pub const ACP_EVENT: &str = "acp-event";
 
+// JavaScript rounds integers outside this range. Escape the prefix itself
+// so a string chosen by an agent never collides with an encoded number.
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+const PERMISSION_ID_PREFIX: &str = "zorvo:acp:id:";
+
+fn permission_id_for_ui(id: &Value) -> Value {
+    let magnitude = id.as_i64().map(i64::unsigned_abs).or_else(|| id.as_u64());
+    if magnitude.is_some_and(|n| n > MAX_SAFE_INTEGER) {
+        return Value::String(format!("{PERMISSION_ID_PREFIX}{id}"));
+    }
+    if let Some(text) = id.as_str().filter(|s| s.starts_with(PERMISSION_ID_PREFIX)) {
+        return Value::String(format!("{PERMISSION_ID_PREFIX}{text}"));
+    }
+    id.clone()
+}
+
+fn permission_id_from_ui(id: Value) -> Result<Value, String> {
+    let Some(encoded) = id
+        .as_str()
+        .and_then(|s| s.strip_prefix(PERMISSION_ID_PREFIX))
+    else {
+        return Ok(id);
+    };
+    if encoded.starts_with(PERMISSION_ID_PREFIX) {
+        return Ok(Value::String(encoded.to_string()));
+    }
+    // Only accept the canonical encoding we sent, never an alias for a safe ID.
+    encoded
+        .parse::<serde_json::Number>()
+        .ok()
+        .map(Value::Number)
+        .filter(|number| permission_id_for_ui(number) == id)
+        .ok_or_else(|| "Invalid permission request ID".to_string())
+}
+
 /// The JSON the UI receives for one manager event.
 pub fn event_payload(event: &AcpEvent) -> Value {
     match event {
@@ -66,15 +101,38 @@ pub fn event_payload(event: &AcpEvent) -> Value {
         }
         AcpEvent::PermissionRequest {
             session_id,
+            child_session_id,
+            protocol,
             request_id,
             params,
-        } => json!({
-            "sessionId": session_id,
-            "kind": "permission",
-            "requestId": request_id,
-            "toolCall": params["toolCall"],
-            "options": params["options"],
-        }),
+        } => {
+            let mut payload = json!({
+                "sessionId": session_id,
+                "kind": "permission",
+                "requestId": permission_id_for_ui(request_id),
+                "toolCall": without_tool_images(&params["toolCall"]),
+                "options": params["options"],
+            });
+            if *protocol == AcpVersion::V2 {
+                payload["protocol"] = json!(protocol);
+                for field in ["title", "description"] {
+                    if let Some(text) = params[field].as_str() {
+                        payload[field] = json!(text);
+                    }
+                }
+                if let Some(child) = child_session_id {
+                    payload["childSessionId"] = json!(child);
+                }
+                if params["subject"].is_object() {
+                    let mut subject = params["subject"].clone();
+                    if let Some(tool) = subject.get_mut("toolCall") {
+                        *tool = without_tool_images(tool);
+                    }
+                    payload["subject"] = subject;
+                }
+            }
+            payload
+        }
         AcpEvent::TurnEnded {
             session_id,
             stop_reason,
@@ -87,10 +145,24 @@ pub fn event_payload(event: &AcpEvent) -> Value {
         AcpEvent::PromptAccepted {
             session_id,
             message_id,
+            local_message_id,
         } => json!({
             "sessionId": session_id,
             "kind": "prompt-accepted",
             "messageId": message_id,
+            "localMessageId": local_message_id,
+        }),
+        AcpEvent::PromptRejected {
+            session_id,
+            local_message_id,
+            error,
+            cancelled,
+        } => json!({
+            "sessionId": session_id,
+            "kind": "prompt-rejected",
+            "localMessageId": local_message_id,
+            "error": error,
+            "cancelled": cancelled,
         }),
         AcpEvent::PermissionCancelled {
             session_id,
@@ -98,7 +170,7 @@ pub fn event_payload(event: &AcpEvent) -> Value {
         } => json!({
             "sessionId": session_id,
             "kind": "permission-cancelled",
-            "requestId": request_id,
+            "requestId": permission_id_for_ui(request_id),
         }),
         AcpEvent::ElicitationCancelled { session_id, key } => json!({
             "sessionId": session_id,
@@ -110,9 +182,16 @@ pub fn event_payload(event: &AcpEvent) -> Value {
         }
         AcpEvent::Elicitation {
             session_id,
+            child_session_id,
             key,
             view,
-        } => json!({ "sessionId": session_id, "kind": "elicitation", "key": key, "request": view }),
+        } => {
+            let mut payload = json!({ "sessionId": session_id, "kind": "elicitation", "key": key, "request": view });
+            if let Some(child) = child_session_id {
+                payload["childSessionId"] = json!(child);
+            }
+            payload
+        }
         AcpEvent::ElicitationComplete { session_id, key } => {
             json!({ "sessionId": session_id, "kind": "elicitation-complete", "key": key })
         }
@@ -148,6 +227,10 @@ fn without_images(update: &Value) -> Value {
     if !is_tool_update {
         return update.clone();
     }
+    without_tool_images(update)
+}
+
+fn without_tool_images(update: &Value) -> Value {
     let mut stripped = update.clone();
     for key in ["content", "rawOutput"] {
         if let Some(part) = stripped.get_mut(key) {
@@ -605,10 +688,35 @@ pub fn acp_authenticate(
     profile_id: String,
     cwd: String,
     method_id: String,
-) -> Result<(), String> {
+    auth_id: Option<String>,
+) -> Result<Value, String> {
     let launch = launch_in_workspace(&store, &cwd, &profile_id)?;
-    manager.evict_program(&launch.program);
-    manager.authenticate(&cwd, &launch, &method_id)
+    let Some(id) = auth_id else {
+        return manager
+            .authenticate(&cwd, &launch, &method_id)
+            .map(|_| Value::Null);
+    };
+    match manager.authenticate_attempt(&cwd, &launch, &method_id, &id)? {
+        AcpVersion::V2 => Ok(json!({ "protocol": "v2" })),
+        AcpVersion::V1 => Ok(Value::Null),
+    }
+}
+
+#[tauri::command(async)]
+pub fn acp_cancel_authentication(manager: State<'_, AcpManager>, auth_id: String) {
+    manager.cancel_authentication(&auth_id);
+}
+
+#[tauri::command(async)]
+pub fn acp_logout(
+    manager: State<'_, AcpManager>,
+    store: State<'_, AppStore>,
+    profile_id: String,
+    cwd: String,
+) -> Result<Value, String> {
+    let launch = launch_in_workspace(&store, &cwd, &profile_id)?;
+    let methods = manager.logout(&cwd, &launch)?;
+    Ok(json!({ "authMethods": methods }))
 }
 
 /// Reopens the agent's earlier session `acp_session_id` as app session
@@ -948,8 +1056,14 @@ pub fn acp_prompt(
     session_id: String,
     text: String,
     attachments: Option<Vec<String>>,
+    local_message_id: Option<String>,
 ) -> Result<(), String> {
-    manager.prompt(&session_id, &text, &attachments.unwrap_or_default())
+    manager.prompt_with_id(
+        &session_id,
+        &text,
+        &attachments.unwrap_or_default(),
+        local_message_id,
+    )
 }
 
 /// Cancels the turn; returns the keys of the elicitations it answered `cancel`.
@@ -981,7 +1095,7 @@ pub fn acp_respond_permission(
 ) -> Result<(), String> {
     manager.respond_permission(
         &session_id,
-        &request_id,
+        &permission_id_from_ui(request_id)?,
         option_id.as_deref(),
         answers.as_ref(),
     )

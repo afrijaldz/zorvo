@@ -96,7 +96,8 @@ export interface TurnResult {
 export interface AcpHandlers {
   onUpdate: (sessionId: string, update: unknown, protocol?: 'v1' | 'v2', childSessionId?: string) => void;
   /** The agent acknowledged insertion of a v2 prompt with its message id. */
-  onPromptAccepted?: (sessionId: string, messageId: string) => void;
+  onPromptAccepted?: (sessionId: string, messageId: string, localMessageId?: string) => void;
+  onPromptRejected?: (sessionId: string, localMessageId: string, result: TurnResult, standalone: boolean) => void;
   /** The agent cancelled one of its pending permission requests. */
   onPermissionCancelled?: (sessionId: string, requestId: string | number) => void;
   /** The agent cancelled one of its pending elicitation requests. */
@@ -268,13 +269,19 @@ export function useAcpSessions(handlers: AcpHandlers) {
   // When each busy session's current turn started.
   const [busySince, setBusySince] = useState<Record<string, number>>({});
   const handlersRef = useLatest(handlers);
-  // Commands an agent announces once its session exists but before the start
-  // call has returned; they are announced once, so they must not be lost.
-  const knownRef = useRef(new Set<string>());
-  const earlyCommandsRef = useRef(new Map<string, SlashCommand[]>());
   const protocolRef = useRef(new Map<string, 'v1' | 'v2'>());
+  // Commands and the v2 snapshot can precede the open response. Only the
+  // matching open can publish them, even when another launch uses the same id.
+  const opening = useRef(new Map<string, { token: symbol; snapshot: AcpSessionInfo; commands?: SlashCommand[] }>());
+  const foreground = useRef(new Set<string>());
+  const submissions = useRef(new Map<string, string>());
 
   const patch = useCallback((sessionId: string, change: (current: AcpSessionInfo) => AcpSessionInfo) => {
+    const pending = opening.current.get(sessionId);
+    if (pending) {
+      opening.current.set(sessionId, { ...pending, snapshot: change(pending.snapshot) });
+      return;
+    }
     setInfo((prev) => (prev[sessionId] ? { ...prev, [sessionId]: change(prev[sessionId]) } : prev));
   }, []);
 
@@ -282,7 +289,7 @@ export function useAcpSessions(handlers: AcpHandlers) {
     (sessionId: string, isBusy: boolean) => {
       patch(sessionId, (current) => ({ ...current, isBusy }));
       setBusySince((prev) => {
-        if (isBusy) return { ...prev, [sessionId]: Date.now() };
+        if (isBusy) return sessionId in prev ? prev : { ...prev, [sessionId]: Date.now() };
         const { [sessionId]: _ended, ...rest } = prev;
         return sessionId in prev ? rest : prev;
       });
@@ -306,14 +313,26 @@ export function useAcpSessions(handlers: AcpHandlers) {
           const protocol = eventProtocol ?? protocolRef.current.get(sessionId) ?? 'v1';
           // Child session updates belong to their own transcript state, never the parent session's info.
           if (!childSessionId) {
+            if (protocol === 'v2' && isObject(update) && update.sessionUpdate === 'state_update' && isString(update.state)) {
+              // A repeated idle can arrive between the prompt write and insertion.
+              // Only a real active-to-idle transition ends work (turn-end from Rust).
+              if (update.state === 'idle' || update.state === 'unknown') {
+                foreground.current.delete(sessionId);
+                if (update.state === 'unknown' || !submissions.current.has(sessionId)) setBusy(sessionId, false);
+              } else {
+                foreground.current.add(sessionId);
+                setBusy(sessionId, true);
+              }
+            }
             if (isObject(update) && update.sessionUpdate === 'current_mode_update' && isString(update.currentModeId)) {
               const modeId = update.currentModeId;
               patch(sessionId, (c) => (c.modes ? { ...c, modes: { ...c.modes, currentModeId: modeId } } : c));
             }
             if (isObject(update) && update.sessionUpdate === 'available_commands_update') {
               const commands = toCommands(update.availableCommands);
-              if (knownRef.current.has(sessionId)) patch(sessionId, (c) => ({ ...c, commands }));
-              else earlyCommandsRef.current.set(sessionId, commands);
+              const pending = opening.current.get(sessionId);
+              if (pending) opening.current.set(sessionId, { ...pending, commands });
+              else patch(sessionId, (c) => ({ ...c, commands }));
             }
             if (isObject(update) && update.sessionUpdate === 'usage_update') {
               if (protocol === 'v2') {
@@ -349,14 +368,23 @@ export function useAcpSessions(handlers: AcpHandlers) {
           h.onChildUpdate?.(sessionId, payload.childUpdate);
           break;
         case 'permission':
+          if (!isString(payload.requestId) && !Number.isSafeInteger(payload.requestId)) break;
           h.onPermission(sessionId, {
             requestId: payload.requestId as string | number,
             toolCall: payload.toolCall,
             options: payload.options,
+            ...(payload.protocol === 'v2' || protocolRef.current.get(sessionId) === 'v2' ? {
+              protocol: 'v2' as const,
+              title: isString(payload.title) ? payload.title : undefined,
+              description: isString(payload.description) ? payload.description : undefined,
+              subject: payload.subject,
+              ...(isString(payload.childSessionId) ? { childSessionId: payload.childSessionId } : {}),
+            } : {}),
           });
           break;
         case 'elicitation': {
-          const card = toElicitationCard(sessionId, payload.key, payload.request, Date.now());
+          const card = toElicitationCard(sessionId, payload.key, payload.request, Date.now(),
+            isString(payload.childSessionId) ? payload.childSessionId : undefined);
           if (card) h.onElicitation(sessionId, card);
           break;
         }
@@ -364,8 +392,21 @@ export function useAcpSessions(handlers: AcpHandlers) {
           if (isString(payload.key)) h.onElicitationComplete(sessionId, payload.key);
           break;
         case 'prompt-accepted':
-          if (isString(payload.messageId) && payload.messageId) h.onPromptAccepted?.(sessionId, payload.messageId);
+          if (isString(payload.messageId) && payload.messageId) {
+            if (isString(payload.localMessageId)) h.onPromptAccepted?.(sessionId, payload.messageId, payload.localMessageId);
+            else h.onPromptAccepted?.(sessionId, payload.messageId);
+          }
           break;
+        case 'prompt-rejected': {
+          const { localMessageId, error, cancelled } = payload;
+          if (!isString(localMessageId) || !isString(error)) break;
+          const current = submissions.current.get(sessionId) === localMessageId;
+          if (current) submissions.current.delete(sessionId);
+          const standalone = current && !foreground.current.has(sessionId);
+          if (standalone) setBusy(sessionId, false);
+          h.onPromptRejected?.(sessionId, localMessageId, cancelled === true ? { stopReason: 'cancelled' } : { error }, standalone);
+          break;
+        }
         case 'permission-cancelled':
           if (isString(payload.requestId) || typeof payload.requestId === 'number') {
             h.onPermissionCancelled?.(sessionId, payload.requestId);
@@ -375,6 +416,8 @@ export function useAcpSessions(handlers: AcpHandlers) {
           if (isString(payload.key) && payload.key) h.onElicitationCancelled?.(sessionId, payload.key);
           break;
         case 'turn-end':
+          foreground.current.delete(sessionId);
+          submissions.current.delete(sessionId);
           setBusy(sessionId, false);
           patch(sessionId, (c) => ({
             ...c,
@@ -389,8 +432,8 @@ export function useAcpSessions(handlers: AcpHandlers) {
           );
           break;
         case 'exit':
-          // A later resume opens it afresh; its first commands must be kept again.
-          knownRef.current.delete(sessionId);
+          foreground.current.delete(sessionId);
+          submissions.current.delete(sessionId);
           setBusy(sessionId, false);
           h.onExit(sessionId, typeof payload.code === 'number' ? payload.code : null);
           break;
@@ -409,16 +452,38 @@ export function useAcpSessions(handlers: AcpHandlers) {
     };
   }, [handlersRef, patch, setBusy]);
 
-  const remember = useCallback((sessionId: string, raw: unknown) => {
-    const early = earlyCommandsRef.current.get(sessionId);
-    earlyCommandsRef.current.delete(sessionId);
-    knownRef.current.add(sessionId);
-    const info = toInfo(raw);
+  const open = useCallback(async (sessionId: string, request: () => Promise<unknown>) => {
+    const token = Symbol();
+    opening.current.set(sessionId, { token, snapshot: toInfo({}) });
+    foreground.current.delete(sessionId);
+    submissions.current.delete(sessionId);
+    protocolRef.current.delete(sessionId);
+    setBusy(sessionId, false);
+    let info: AcpSessionInfo;
+    try {
+      info = toInfo(await request());
+    } catch (error) {
+      if (opening.current.get(sessionId)?.token === token) {
+        opening.current.delete(sessionId);
+        foreground.current.delete(sessionId);
+        protocolRef.current.delete(sessionId);
+        setBusy(sessionId, false);
+      }
+      throw error;
+    }
+    const pending = opening.current.get(sessionId);
+    if (pending?.token !== token) return info;
+    opening.current.delete(sessionId);
     protocolRef.current.set(sessionId, info.protocol ?? 'v1');
-    const started = { ...info, commands: early ?? info.commands };
+    const { usage, usageMeta, meta, isBusy, turnsEnded, turnUsage } = pending.snapshot;
+    const started = {
+      ...info,
+      commands: pending.commands ?? info.commands,
+      ...(info.protocol === 'v2' ? { isBusy, usage, usageMeta, meta, turnsEnded, turnUsage } : {}),
+    };
     setInfo((prev) => ({ ...prev, [sessionId]: started }));
     return started;
-  }, []);
+  }, [setBusy]);
 
   /** A `privateModelId` makes it a Zorvo Private session; an ordinary start sends no such key at all. */
   const start = useCallback(
@@ -431,9 +496,9 @@ export function useAcpSessions(handlers: AcpHandlers) {
       privateOwnKey = false,
       privateSessionCap?: number,
     ) =>
-      remember(
+      open(
         sessionId,
-        await invoke('acp_start_session', {
+        () => invoke('acp_start_session', {
           sessionId,
           cwd,
           profileId,
@@ -445,7 +510,7 @@ export function useAcpSessions(handlers: AcpHandlers) {
           ...(privateModelId !== undefined && privateSessionCap !== undefined ? { privateSessionCap } : {}),
         }),
       ),
-    [remember],
+    [open],
   );
 
   /** A private session is reopened on its model again; the backend refuses a plain reopen of one. */
@@ -460,9 +525,9 @@ export function useAcpSessions(handlers: AcpHandlers) {
       privateOwnKey = false,
       privateSessionCap?: number,
     ) =>
-      remember(
+      open(
         sessionId,
-        await invoke('acp_reopen_session', {
+        () => invoke('acp_reopen_session', {
           sessionId,
           cwd,
           profileId,
@@ -475,7 +540,7 @@ export function useAcpSessions(handlers: AcpHandlers) {
           ...(privateModelId !== undefined && privateSessionCap !== undefined ? { privateSessionCap } : {}),
         }),
       ),
-    [remember],
+    [open],
   );
 
   const takeSessionCapReset = useCallback(
@@ -486,8 +551,8 @@ export function useAcpSessions(handlers: AcpHandlers) {
 
   const importSession = useCallback(
     async (sessionId: string, cwd: string, profileId: string, acpSessionId: string, agentTools: boolean) =>
-      remember(sessionId, await invoke('acp_import_session', { sessionId, cwd, profileId, acpSessionId, agentTools })),
-    [remember],
+      open(sessionId, () => invoke('acp_import_session', { sessionId, cwd, profileId, acpSessionId, agentTools })),
+    [open],
   );
 
   /** The agent's sessions in `cwd`, as the backend validated them. */
@@ -499,17 +564,21 @@ export function useAcpSessions(handlers: AcpHandlers) {
 
   const fork = useCallback(
     async (sourceSessionId: string, sessionId: string, cwd: string, agentTools: boolean) =>
-      remember(sessionId, await invoke('acp_fork_session', { sourceSessionId, sessionId, cwd, agentTools })),
-    [remember],
+      open(sessionId, () => invoke('acp_fork_session', { sourceSessionId, sessionId, cwd, agentTools })),
+    [open],
   );
 
   const prompt = useCallback(
-    async (sessionId: string, text: string, attachments: readonly string[] = []) => {
+    async (sessionId: string, text: string, attachments: readonly string[] = [], localMessageId?: string) => {
+      if (localMessageId) submissions.current.set(sessionId, localMessageId);
       setBusy(sessionId, true);
       try {
-        await invoke('acp_prompt', { sessionId, text, attachments });
+        await invoke('acp_prompt', { sessionId, text, attachments, ...(localMessageId ? { localMessageId } : {}) });
       } catch (error) {
-        setBusy(sessionId, false);
+        if (!localMessageId || submissions.current.get(sessionId) === localMessageId) {
+          submissions.current.delete(sessionId);
+          if (!foreground.current.has(sessionId)) setBusy(sessionId, false);
+        }
         throw error;
       }
     },
@@ -584,15 +653,17 @@ export function useAcpSessions(handlers: AcpHandlers) {
   );
 
   const stop = useCallback((sessionId: string) => {
-    knownRef.current.delete(sessionId);
-    earlyCommandsRef.current.delete(sessionId);
+    opening.current.delete(sessionId);
+    foreground.current.delete(sessionId);
+    submissions.current.delete(sessionId);
+    setBusy(sessionId, false);
     protocolRef.current.delete(sessionId);
     setInfo((prev) => {
       const { [sessionId]: _removed, ...rest } = prev;
       return rest;
     });
     return invoke<void>('acp_stop_session', { sessionId });
-  }, []);
+  }, [setBusy]);
 
   const isBusy = useCallback((sessionId: string) => info[sessionId]?.isBusy ?? false, [info]);
   const busySinceOf = useCallback((sessionId: string): number | undefined => busySince[sessionId], [busySince]);

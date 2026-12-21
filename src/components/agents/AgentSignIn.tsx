@@ -50,6 +50,8 @@ export function shortSessionWarning(agentName: string, reportsStatus: boolean | 
 export function signInStatus(agentName: string, signIn: SettingsSignIn, agentId: string): { text: string; isError: boolean } {
   const check = signIn.checkOf(agentId);
   const request = signIn.requestOf(agentId);
+  if (check.phase === "signing-out") return { text: `Signing out of ${agentName}…`, isError: false };
+  if (check.phase === "sign-out-failed") return { text: check.message ?? "", isError: true };
   if (check.phase === "checking") return { text: `Checking ${agentName}…`, isError: false };
   if (signIn.againOf(agentId) === "reading") return { text: readingMethodsLine(agentName), isError: false };
   switch (request?.status) {
@@ -70,7 +72,8 @@ export function signInStatus(agentName: string, signIn: SettingsSignIn, agentId:
 export function isSignInBusy(signIn: SettingsSignIn, agentId: string): boolean {
   const request = signIn.requestOf(agentId);
   const isSigningIn = request?.status === "signing-in" || request?.status === "checking";
-  return signIn.checkOf(agentId).phase === "checking" || signIn.againOf(agentId) === "reading" || isSigningIn || signIn.busyAgentId !== null;
+  const phase = signIn.checkOf(agentId).phase;
+  return phase === "checking" || phase === "signing-out" || signIn.againOf(agentId) === "reading" || isSigningIn || signIn.busyAgentId !== null;
 }
 
 /** The verb on a method's button: the one its name starts with ("Log in with Google" reads Log in), else Sign in. */

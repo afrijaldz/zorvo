@@ -484,6 +484,29 @@ describe("permission requests", () => {
     expect(closeTurn(withCard)[0].actionCard?.status).toBe("rejected");
   });
 
+  it("never confuses numeric and string JSON-RPC ids when cancelling an approval", () => {
+    const c = ctx();
+    const one = applyPermissionRequest([], { ...request, requestId: 7 }, c);
+    const both = applyPermissionRequest(one, { ...request, requestId: "7" }, c);
+    const remaining = cancelPermissionRequest(both, 7);
+    expect(remaining.map((m) => m.actionCard?.status)).toEqual(["rejected", "pending"]);
+    expect(cancelPermissionRequest(remaining, 7)).toBe(remaining);
+    expect(cancelPermissionRequest(remaining, "7")[1].actionCard?.status).toBe("rejected");
+  });
+
+  it("keeps a v2 permission actionable across foreground idle and later prompts until cancelled", () => {
+    const c = ctx();
+    const v2 = { ...request, protocol: "v2" as const };
+    const withCard = applyPermissionRequest([], v2, c);
+    const idle = closeTurn(withCard, 1001, "end_turn", true);
+    expect(idle[0].actionCard?.status).toBe("pending");
+    const next: ChatMessage[] = [...idle, { id: "next", role: "user", content: "continue", timestamp: 1002 }];
+    expect(isAwaitingPermission(next)).toBe(true);
+    expect(applyPermissionRequest(next, v2, c)).toBe(next);
+    expect(isAwaitingPermission(cancelPermissionRequest(next, v2.requestId))).toBe(false);
+    expect(isAwaitingPermission(settlePermissionCards(next))).toBe(false);
+  });
+
   it("settling the permission cards leaves a request that was never answered unanswered, wherever it sits", () => {
     const user: ChatMessage = { id: "u", role: "user", content: "hi", timestamp: 1 };
     const withCard = applyPermissionRequest([user], request, ctx());

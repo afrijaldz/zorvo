@@ -8,8 +8,11 @@ use crate::acp::protocol::AcpVersion;
 fn a_permission_request_can_only_be_answered_by_its_own_session() {
     let manager = AcpManager::new(Box::new(|_| {}));
     manager.routes.lock().unwrap().permissions.insert(
-        json!("req-7").to_string(),
-        vec![("s-owner".to_string(), Instant::now())],
+        (1, json!("req-7")),
+        PendingPermission {
+            app_session_id: "s-owner".to_string(),
+            connection: Weak::new(),
+        },
     );
 
     let wrong = manager.respond_permission("s-other", &json!("req-7"), Some("allow_once"), None);
@@ -28,13 +31,15 @@ fn a_permission_request_can_only_be_answered_by_its_own_session() {
 #[test]
 fn two_sessions_may_share_a_request_id() {
     let manager = AcpManager::new(Box::new(|_| {}));
-    manager.routes.lock().unwrap().permissions.insert(
-        json!("0").to_string(),
-        vec![
-            ("s-a".to_string(), Instant::now()),
-            ("s-b".to_string(), Instant::now()),
-        ],
-    );
+    for (key, session) in [(1, "s-a"), (2, "s-b")] {
+        manager.routes.lock().unwrap().permissions.insert(
+            (key, json!("0")),
+            PendingPermission {
+                app_session_id: session.to_string(),
+                connection: Weak::new(),
+            },
+        );
+    }
 
     for session in ["s-a", "s-b"] {
         let answer = manager.respond_permission(session, &json!("0"), Some("allow_once"), None);
@@ -42,8 +47,7 @@ fn two_sessions_may_share_a_request_id() {
         assert!(!answer.unwrap_err().contains("another session"));
     }
     // Neither answer left the process (no connection), so both owners stay for a retry.
-    let left = manager.routes.lock().unwrap().permissions.clone();
-    assert_eq!(left.get(&json!("0").to_string()).map(Vec::len), Some(2));
+    assert_eq!(manager.routes.lock().unwrap().permissions.len(), 2);
 }
 
 fn credits_error() -> Value {

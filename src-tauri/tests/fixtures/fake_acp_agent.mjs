@@ -94,6 +94,7 @@ if (process.env.FAKE_ACP_ENV_LOG) {
 
 let nextSession = 1;
 let nextMessage = 1;
+let delayedPrompt = null;
 // The mcpServers each session was opened with, by session id.
 const sessionMcpServers = new Map();
 // The folder each session was opened in, by session id.
@@ -251,6 +252,58 @@ function handlePrompt(id, params) {
     const text = params.prompt.map((block) => block.text ?? "").join("");
     const messageId = `msg-${nextMessage++}`;
     const agentId = `msg-${nextMessage++}`;
+    if (text === "v2-delayed" || text === "v2-follow-up") {
+      // Finish A before its reply, then acknowledge B and A in reverse order.
+      if ("localMessageId" in params) throw new Error("client-only id leaked to agent");
+      if (text === "v2-delayed") delayedPrompt = { id, result: { messageId } };
+      else {
+        reply(id, { messageId });
+        send(delayedPrompt);
+        delayedPrompt = null;
+      }
+      update(params.sessionId, { sessionUpdate: "user_message", messageId, content: params.prompt });
+      update(params.sessionId, { sessionUpdate: "state_update", state: "running" });
+      update(params.sessionId, { sessionUpdate: "state_update", state: "idle", stopReason: "end_turn" });
+      return;
+    }
+    if (text === "v2-disconnect") process.exit(3);
+    if (text === "v2-missing-message-id" || text === "v2-invalid-message-id") {
+      reply(id, text === "v2-missing-message-id" ? {} : { messageId: "" });
+      update(params.sessionId, { sessionUpdate: "notice", severity: "info", title: "missing id" });
+      return;
+    }
+    if (text === "v2-invalid") {
+      send({ id, error: { code: -32602, message: "Invalid prompt" } });
+      return;
+    }
+    if (text === "v2-rejected") {
+      send({ id, error: { code: -32800, message: "Prompt cancelled" } });
+      update(params.sessionId, { sessionUpdate: "state_update", state: "idle", stopReason: "cancelled" });
+      update(params.sessionId, { sessionUpdate: "notice", severity: "info", title: "rejection sent" });
+      return;
+    }
+    if (text === "v2-snapshots") {
+      const state = (state, fields = {}) => update(params.sessionId, { sessionUpdate: "state_update", state, background: [], ...fields });
+      // A background refresh still in flight when the client sent this prompt.
+      state("idle", { stopReason: "cancelled" });
+      reply(id, { messageId });
+      update(params.sessionId, { sessionUpdate: "user_message", messageId, content: params.prompt });
+      state("running");
+      state("running");
+      state("idle", { stopReason: "end_turn" });
+      state("idle", { stopReason: "end_turn" });
+      // This interval started at the agent, independently of any client prompt.
+      state("requires_action");
+      state("unknown");
+      state("running");
+      state("idle");
+      // Restoring a known state after a gap is not a new observed completion.
+      state("running");
+      state("unknown");
+      state("idle", { stopReason: "cancelled" });
+      update(params.sessionId, { sessionUpdate: "notice", severity: "info", title: "snapshots sent" });
+      return;
+    }
     // v2 accepts the message first; the turn ends on the idle state update.
     reply(id, { messageId });
     update(params.sessionId, { sessionUpdate: "user_message", messageId, content: params.prompt });
@@ -361,6 +414,37 @@ function handlePrompt(id, params) {
           { type: "_custom" },
         ],
       });
+      return;
+    }
+    if (text === "background-requests") {
+      const child = "bg-child";
+      const worker = "nested-worker";
+      update(params.sessionId, { sessionUpdate: "subagent_update", sessionId: child });
+      update(child, { sessionUpdate: "subagent_update", sessionId: worker });
+      update(params.sessionId, {
+        sessionUpdate: "state_update",
+        state: "running",
+        background: [{ type: "subagent", sessionId: child }],
+      });
+      for (const requestId of [7, "7"]) {
+        send({
+          id: requestId,
+          method: "session/request_permission",
+          params: {
+            sessionId: worker,
+            title: "Allow changes?",
+            description: "Update the index.",
+            subject: {
+              type: "tool_call",
+              toolCall: { toolCallId: "index", title: "Build index", status: "paused", capabilities: { cancel: {} } },
+            },
+            options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+          },
+        });
+      }
+      send({ method: "$/cancel_request", params: { requestId: 7 } });
+      elicit(id, worker, [nameForm({ sessionId: worker }), nameForm({ sessionId: worker })], null, true);
+      send({ method: "$/cancel_request", params: { requestId: "elic-1" } });
       return;
     }
     if (text === "cancel-permission") {
@@ -660,18 +744,19 @@ const handlers = {
         protocolVersion: 2,
         info: { name: "fake-acp-agent", version: "0.0.0" },
         capabilities: {
-          session: {
+          session: process.env.FAKE_ACP_NO_SESSION ? undefined : {
             prompt: { image: {}, embeddedContext: {} },
+            ...(process.env.FAKE_ACP_SESSION_OPTIONS ? { options: {} } : {}),
             ...(process.env.FAKE_ACP_NO_MCP_STDIO ? {} : { mcp: { stdio: {}, http: {} } }),
             ...(process.env.FAKE_ACP_NO_DELETE ? {} : { delete: {} }),
             ...(process.env.FAKE_ACP_NO_FORK ? {} : { fork: {} }),
             ...(process.env.FAKE_ACP_NO_TITLE ? {} : { title: {} }),
             additionalDirectories: {},
           },
-          auth: { status: {} },
+          auth: process.env.FAKE_ACP_NO_STATUS || authStatus ? {} : { status: {} },
           ...(authStatus ? { _meta: { authStatus: {} } } : {}),
         },
-        authMethods: [{ methodId: "browser", type: "agent", name: "Sign in with a browser" }],
+        authMethods: process.env.FAKE_ACP_NO_AUTH_METHODS ? [] : [{ methodId: "browser", type: "agent", name: "Sign in with a browser" }],
       });
       if (authStatus && authStatus !== "silent") {
         send({ method: "auth/status_update", params: { authStatus: { kind: authStatus } } });
@@ -741,6 +826,31 @@ const handlers = {
     params.methodId === "browser"
       ? reply(id, {})
       : send({ id, error: { code: -32602, message: `Unknown auth method ${params.methodId}` } }),
+  "auth/status": (id, params) => {
+    if (!isV2Protocol() || process.env.FAKE_ACP_NO_STATUS || Object.keys(params).length !== 0) {
+      return send({ id, error: { code: -32601, message: "Unsupported auth/status" } });
+    }
+    if (process.env.FAKE_ACP_V2_STATUS_ERROR) {
+      const state = process.env.FAKE_ACP_V2_STATUS_ERROR;
+      send({ method: "auth/status_update", params: { state } });
+      return send({ id, error: { code: -32603, message: "Status query failed" } });
+    }
+    reply(id, { state: process.env.FAKE_ACP_V2_STATUS ?? "authenticated" });
+    const state = process.env.FAKE_ACP_V2_STATUS_UPDATE;
+    if (state) setTimeout(() => send({ method: "auth/status_update", params: { state } }), 20);
+  },
+  "session/options": (id, params) => {
+    if (!isV2Protocol() || !process.env.FAKE_ACP_SESSION_OPTIONS || !params.cwd || "mcpServers" in params) {
+      return send({ id, error: { code: -32602, message: "Invalid session/options request" } });
+    }
+    if (process.env.FAKE_ACP_AUTH_REQUIRED) {
+      return send({ id, error: { code: -32000, message: "Not available" } });
+    }
+    reply(id, {
+      configOptions: [{ configId: "speed", name: "Fast", type: "boolean", currentValue: true }],
+      availableCommands: [{ type: "command", name: "preview", description: "Preview" }],
+    });
+  },
   // Like real agents, replays the old conversation before answering.
   "session/load": (id, params) => {
     if (process.env.FAKE_ACP_EARLY_REQUESTS && !params.earlyDone) {
@@ -766,9 +876,15 @@ const handlers = {
   },
   // FAKE_ACP_RESUME: reopens the session and answers without replaying anything.
   "session/resume": (id, params) => {
+    const warmFailure = sessionMcpServers.size > 0 && process.env.FAKE_ACP_RESUME_FAIL_WARM;
     sessionMcpServers.set(params.sessionId, params.mcpServers ?? []);
     if (isV2Protocol()) {
-      if (params?.replayFrom?.type === "start") {
+      // An ordered mix of replay and current updates, including child streams.
+      if (process.env.FAKE_ACP_RESUME_EVENTS) {
+        for (const [outer, event] of JSON.parse(process.env.FAKE_ACP_RESUME_EVENTS)) {
+          update(outer ?? params.sessionId, event);
+        }
+      } else if (params?.replayFrom?.type === "start") {
         update(params.sessionId, {
           sessionUpdate: "user_message",
           messageId: "replay-user-1",
@@ -781,7 +897,42 @@ const handlers = {
         });
         update(params.sessionId, { sessionUpdate: "replay_complete" });
       }
-      update(params.sessionId, { sessionUpdate: "state_update", state: "idle" });
+      if (process.env.FAKE_ACP_RESUME_PERMISSION) {
+        send({
+          id: "resume-permission",
+          method: "session/request_permission",
+          params: {
+            sessionId: params.sessionId,
+            title: "Resume operation?",
+            options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+          },
+        });
+      }
+      if (process.env.FAKE_ACP_RESUME_ELICIT) {
+        send({
+          id: "resume-form",
+          method: "elicitation/create",
+          params: nameForm({ sessionId: params.sessionId }),
+        });
+      }
+      // A fresh process would accept the retry, including reusing any request IDs.
+      if (warmFailure === "exit") {
+        process.stdout.write("", () => process.exit(1));
+        return;
+      }
+      if (warmFailure) {
+        send({ id, error: { code: -32603, message: "Warm resume failed" } });
+        return;
+      }
+      if (process.env.FAKE_ACP_RESUME_FAIL) {
+        send({ id, error: { code: -32000, message: "Authentication required" } });
+        return;
+      }
+      update(params.sessionId, {
+        sessionUpdate: "state_update",
+        state: process.env.FAKE_ACP_RESUME_STATE ?? "idle",
+        background: JSON.parse(process.env.FAKE_ACP_RESUME_BACKGROUND ?? "[]"),
+      });
       reply(id, {});
       return;
     }

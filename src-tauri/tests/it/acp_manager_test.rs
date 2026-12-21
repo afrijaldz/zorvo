@@ -102,52 +102,6 @@ fn a_v2_session_reads_config_ids_and_types_the_servers() {
 }
 
 #[test]
-#[ignore = "uses the locally installed Claude adapter"]
-fn claude_117_1_opens_a_v2_session() {
-    let Some(home) = std::env::var_os("HOME") else {
-        return;
-    };
-    let adapter = std::path::Path::new(&home).join(
-        "Library/Application Support/xyz.zorvo.desktop/tools/agents/claude-acp/0.117.1/lib/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js",
-    );
-    if !adapter.is_file() {
-        return;
-    }
-    let (manager, _rx) = manager();
-    let launch = AcpLaunch {
-        program: "node".to_string(),
-        args: vec![adapter.to_string_lossy().to_string()],
-        env: Vec::new(),
-        private: false,
-        mcp_servers: Vec::new(),
-        workflows: None,
-        protocol: AcpVersion::V2,
-        protocol_cache_key: None,
-    };
-    let folder = std::env::temp_dir();
-    let started = manager
-        .start(
-            "claude-v2-smoke",
-            &folder.to_string_lossy(),
-            &launch,
-            json!([]),
-        )
-        .expect("open a v2 session");
-    let options = started
-        .config_options
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    assert!(
-        options
-            .iter()
-            .any(|option| option["id"] == "ultracode" && option["type"] == "boolean"),
-        "{options:?}"
-    );
-    manager.stop("claude-v2-smoke");
-}
-
-#[test]
 fn stopping_during_a_slow_fallback_keeps_the_session_stopped() {
     let (manager, _rx) = manager();
     let log = std::env::temp_dir().join(format!(
@@ -211,6 +165,156 @@ fn a_v2_probe_checks_the_pushed_sign_in() {
     assert!(probe.sign_in_checked);
 }
 
+fn v2_probe_agent(case: &str) -> (AcpLaunch, std::path::PathBuf) {
+    let log =
+        std::env::temp_dir().join(format!("zorvo-v2-probe-{case}-{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&log);
+    let mut launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    launch.protocol = AcpVersion::V2;
+    (
+        with_env(launch, "FAKE_ACP_CALL_LOG", log.to_str().unwrap()),
+        log,
+    )
+}
+
+#[test]
+fn v2_probe_reads_status_and_options_without_creating_a_session() {
+    let (manager, _rx) = manager();
+    let (launch, log) = v2_probe_agent("options");
+    let launch = with_env(launch, "FAKE_ACP_SESSION_OPTIONS", "1");
+    let probe = manager.probe(&cwd(), &launch, true).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(log).unwrap(),
+        "initialize\nauth/status\nsession/options\n"
+    );
+    assert!(probe.sign_in_checked && probe.can_list_sessions);
+    assert_eq!(probe.config_options[0]["id"], "speed");
+    assert_eq!(probe.config_options[0]["currentValue"], true);
+    assert_eq!(probe.commands[0]["name"], "preview");
+    assert_eq!(serde_json::to_value(probe).unwrap()["canLogout"], true);
+}
+
+#[test]
+fn v2_probe_uses_standard_auth_state_for_both_probe_kinds() {
+    for state in ["authenticated", "not_required", "unauthenticated"] {
+        let (manager, _rx) = manager();
+        let (launch, log) = v2_probe_agent(state);
+        let launch = with_env(launch, "FAKE_ACP_V2_STATUS", state);
+        let check = manager.probe_sign_in(&cwd(), &launch);
+        let probe = manager.probe(&cwd(), &launch, false);
+        if state == "unauthenticated" {
+            assert_eq!(auth_methods_in(&check.unwrap_err())[0]["id"], "browser");
+            assert_eq!(auth_methods_in(&probe.unwrap_err())[0]["id"], "browser");
+        } else {
+            let check = check.unwrap();
+            assert!(check.reports_status && check.sign_in_checked);
+            assert_eq!(serde_json::to_value(check).unwrap()["canLogout"], true);
+            assert!(probe.unwrap().sign_in_checked);
+        }
+        assert_eq!(
+            std::fs::read_to_string(log).unwrap(),
+            "initialize\nauth/status\ninitialize\nauth/status\n"
+        );
+    }
+}
+
+#[test]
+fn v2_probe_keeps_a_definitive_status_push_when_the_query_fails() {
+    for state in ["authenticated", "unauthenticated", "unknown"] {
+        let (manager, _rx) = manager();
+        let (launch, _) = v2_probe_agent(&format!("error-{state}"));
+        let launch = with_env(launch, "FAKE_ACP_V2_STATUS_ERROR", state);
+        let result = manager.probe_sign_in(&cwd(), &launch);
+        match state {
+            "authenticated" => assert!(result.unwrap().sign_in_checked),
+            "unauthenticated" => {
+                assert_eq!(auth_methods_in(&result.unwrap_err())[0]["id"], "browser")
+            }
+            _ => assert!(result.unwrap_err().contains("Status query failed")),
+        }
+    }
+}
+
+#[test]
+fn v2_probe_waits_for_a_status_update_after_unknown_or_future_states() {
+    for state in ["unknown", "_future"] {
+        let (manager, _rx) = manager();
+        let (launch, _) = v2_probe_agent(state);
+        let launch = with_env(launch, "FAKE_ACP_V2_STATUS", state);
+        let launch = with_env(launch, "FAKE_ACP_V2_STATUS_UPDATE", "unauthenticated");
+        let error = manager.probe_sign_in(&cwd(), &launch).unwrap_err();
+        assert_eq!(auth_methods_in(&error)[0]["id"], "browser");
+        let error = manager.probe(&cwd(), &launch, false).unwrap_err();
+        assert_eq!(auth_methods_in(&error)[0]["id"], "browser");
+    }
+}
+
+#[test]
+fn v2_probe_never_calls_unsupported_methods_or_infers_a_sign_in_from_options() {
+    let (manager, _rx) = manager();
+    let (launch, log) = v2_probe_agent("no-status");
+    let launch = with_env(launch, "FAKE_ACP_NO_STATUS", "1");
+    let launch = with_env(launch, "FAKE_ACP_NO_AUTH_METHODS", "1");
+    let launch = with_env(launch, "FAKE_ACP_SESSION_OPTIONS", "1");
+    let probe = manager.probe(&cwd(), &launch, true).unwrap();
+    assert!(!probe.sign_in_checked);
+    assert!(serde_json::to_value(probe)
+        .unwrap()
+        .get("canLogout")
+        .is_none());
+    assert_eq!(
+        std::fs::read_to_string(log).unwrap(),
+        "initialize\nsession/options\n"
+    );
+
+    let (launch, log) = v2_probe_agent("no-session");
+    let launch = with_env(launch, "FAKE_ACP_NO_SESSION", "1");
+    let probe = manager.probe(&cwd(), &launch, true).unwrap();
+    assert!(probe.sign_in_checked && !probe.can_list_sessions);
+    assert_eq!(
+        std::fs::read_to_string(log).unwrap(),
+        "initialize\nauth/status\n"
+    );
+}
+
+#[test]
+fn v2_probe_surfaces_options_auth_refusal_without_falling_back_to_session_new() {
+    let (manager, _rx) = manager();
+    let (launch, log) = v2_probe_agent("refusal");
+    let launch = with_env(launch, "FAKE_ACP_SESSION_OPTIONS", "1");
+    let launch = with_env(launch, "FAKE_ACP_AUTH_REQUIRED", "1");
+    let error = manager.probe(&cwd(), &launch, true).unwrap_err();
+    assert_eq!(auth_methods_in(&error)[0]["id"], "browser");
+    assert_eq!(
+        std::fs::read_to_string(log).unwrap(),
+        "initialize\nauth/status\nsession/options\n"
+    );
+}
+
+#[test]
+fn v1_probe_keeps_legacy_notifications_and_sends_no_v2_queries() {
+    let (manager, _rx) = manager();
+    let (_, log) = v2_probe_agent("legacy");
+    let launch = with_env(fake_agent(), "FAKE_ACP_CALL_LOG", log.to_str().unwrap());
+    let launch = with_env(launch, "FAKE_ACP_AUTH_STATUS", "account");
+    let check = manager.probe_sign_in(&cwd(), &launch).unwrap();
+    assert!(check.reports_status && check.sign_in_checked);
+    assert!(serde_json::to_value(check)
+        .unwrap()
+        .get("canLogout")
+        .is_none());
+    assert!(
+        manager
+            .probe(&cwd(), &launch, false)
+            .unwrap()
+            .sign_in_checked
+    );
+    assert_eq!(
+        std::fs::read_to_string(log).unwrap(),
+        "initialize\ninitialize\n"
+    );
+}
+
 #[test]
 fn a_v2_launch_reconnects_for_a_v1_terminal_login() {
     let (manager, _rx) = manager();
@@ -222,100 +326,6 @@ fn a_v2_launch_reconnects_for_a_v1_terminal_login() {
         .expect("terminal login");
 
     assert!(login.args.iter().any(|arg| arg == "--login"));
-}
-
-#[test]
-#[ignore = "uses the locally installed Claude adapter"]
-fn claude_117_1_probes_a_v2_session() {
-    let Some(home) = std::env::var_os("HOME") else {
-        return;
-    };
-    let adapter = std::path::Path::new(&home).join(
-        "Library/Application Support/xyz.zorvo.desktop/tools/agents/claude-acp/0.117.1/lib/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js",
-    );
-    if !adapter.is_file() {
-        return;
-    }
-    let (manager, _rx) = manager();
-    let launch = AcpLaunch {
-        program: "node".to_string(),
-        args: vec![adapter.to_string_lossy().to_string()],
-        env: Vec::new(),
-        private: false,
-        mcp_servers: Vec::new(),
-        workflows: None,
-        protocol: AcpVersion::V2,
-        protocol_cache_key: None,
-    };
-    let folder = std::env::temp_dir();
-    let probed = manager
-        .probe(&folder.to_string_lossy(), &launch, true)
-        .expect("probe a v2 session");
-    let options = probed
-        .config_options
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    assert!(
-        options
-            .iter()
-            .any(|option| option["id"] == "ultracode" && option["type"] == "boolean"),
-        "{options:?}"
-    );
-}
-
-#[test]
-#[ignore = "uses the locally installed Claude adapter"]
-fn claude_117_1_completes_a_v2_turn() {
-    let Some(home) = std::env::var_os("HOME") else {
-        return;
-    };
-    let adapter = std::path::Path::new(&home).join(
-        "Library/Application Support/xyz.zorvo.desktop/tools/agents/claude-acp/0.117.1/lib/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js",
-    );
-    if !adapter.is_file() {
-        return;
-    }
-    let (manager, rx) = manager();
-    let launch = AcpLaunch {
-        program: "node".to_string(),
-        args: vec![adapter.to_string_lossy().to_string()],
-        env: Vec::new(),
-        private: false,
-        mcp_servers: Vec::new(),
-        workflows: None,
-        protocol: AcpVersion::V2,
-        protocol_cache_key: None,
-    };
-    let folder = std::env::temp_dir();
-    manager
-        .start(
-            "claude-v2-turn",
-            &folder.to_string_lossy(),
-            &launch,
-            json!([]),
-        )
-        .expect("open a v2 session");
-    manager
-        .prompt(
-            "claude-v2-turn",
-            "Reply with the single word OK. Do not use any tools.",
-            &[],
-        )
-        .expect("prompt");
-
-    let deadline = Instant::now() + Duration::from_secs(90);
-    let ended = loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        assert!(!left.is_zero(), "the v2 turn never ended");
-        match rx.recv_timeout(left) {
-            Ok(AcpEvent::TurnEnded { stop_reason, .. }) => break stop_reason,
-            Ok(_) => {}
-            Err(_) => panic!("the v2 turn never ended"),
-        }
-    };
-    assert!(ended.is_ok(), "{ended:?}");
-    manager.stop("claude-v2-turn");
 }
 
 #[test]
@@ -408,6 +418,7 @@ fn a_v2_session_reports_its_protocol_and_prompt_acceptance() {
             AcpEvent::PromptAccepted {
                 message_id,
                 session_id,
+                ..
             } if session_id == "s-v2-ack" => accepted = Some(message_id),
             AcpEvent::Update { protocol, .. } => {
                 if protocol == AcpVersion::V2 {
@@ -685,6 +696,90 @@ fn prewarming_a_v1_only_agent_falls_back_and_caches_its_version() {
     assert_eq!(started.protocol, AcpVersion::V1);
     manager.stop("s-prewarm-cache");
     assert_eq!(initialize_count(&calls), 3);
+}
+
+#[test]
+fn v2_background_requests_keep_the_requesting_child_and_permission_context() {
+    use zorvo_lib::acp::commands::event_payload;
+    let (manager, rx) = manager();
+    let mut launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    launch.protocol = AcpVersion::V2;
+    manager.start("parent", &cwd(), &launch, json!([])).unwrap();
+    manager
+        .prompt("parent", "background-requests", &[])
+        .unwrap();
+
+    let permission = event_payload(&permission_for(&rx, "parent"));
+    assert_eq!(permission["sessionId"], "parent");
+    assert_eq!(permission["childSessionId"], "nested-worker");
+    assert_eq!(permission["protocol"], "v2");
+    assert_eq!(permission["title"], "Allow changes?");
+    assert_eq!(permission["description"], "Update the index.");
+    assert_eq!(permission["toolCall"]["title"], "Build index");
+    assert_eq!(permission["subject"]["toolCall"]["status"], "paused");
+    let elicitation = event_payload(&wait_for(&rx, is_elicitation));
+    assert_eq!(elicitation["sessionId"], "parent");
+    assert_eq!(elicitation["childSessionId"], "nested-worker");
+    assert!(manager
+        .cancel_work("parent", "tool_call", "index", None)
+        .is_err());
+    manager
+        .cancel_work("parent", "tool_call", "index", Some("nested-worker"))
+        .expect("only the requesting child advertised the tool's cancel capability");
+    manager.stop("parent");
+}
+
+#[test]
+fn v2_background_requests_survive_stop_until_individually_cancelled_or_answered() {
+    let (manager, rx) = manager();
+    let mut launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    launch.protocol = AcpVersion::V2;
+    let log = method_log("v2-background-requests");
+    let launch = with_env(launch, "FAKE_ACP_ELICIT_LOG", log.to_str().unwrap());
+    manager.start("parent", &cwd(), &launch, json!([])).unwrap();
+    manager
+        .prompt("parent", "background-requests", &[])
+        .unwrap();
+
+    let cancelled = wait_for(&rx, |e| matches!(e, AcpEvent::PermissionCancelled { .. }));
+    assert!(
+        matches!(cancelled, AcpEvent::PermissionCancelled { request_id, .. } if request_id == json!(7))
+    );
+    let first = next_key(&rx, "parent");
+    let second = next_key(&rx, "parent");
+    let cancelled = wait_for(&rx, |e| matches!(e, AcpEvent::ElicitationCancelled { .. }));
+    assert!(matches!(cancelled, AcpEvent::ElicitationCancelled { key, .. } if key == first));
+    assert!(manager.cancel("parent").unwrap().is_empty());
+    manager
+        .respond_elicitation("parent", &second, "decline", None)
+        .expect("the background form is still open");
+    let replies = replies_logged(&log, 2);
+    assert_eq!(replies.len(), 2);
+    assert!(replies
+        .iter()
+        .any(|r| r["id"] == "elic-1" && r["result"]["action"] == "cancel"));
+    assert!(replies
+        .iter()
+        .any(|r| r["id"] == "elic-2" && r["result"]["action"] == "decline"));
+    manager.stop("parent");
+}
+
+#[test]
+fn v2_background_requests_can_only_be_answered_once_for_the_exact_id() {
+    let (manager, rx) = manager();
+    let mut launch = with_env(fake_agent(), "FAKE_ACP_PROTOCOL", "2");
+    launch.protocol = AcpVersion::V2;
+    manager.start("parent", &cwd(), &launch, json!([])).unwrap();
+    manager
+        .prompt("parent", "background-requests", &[])
+        .unwrap();
+    wait_for(&rx, |e| matches!(e, AcpEvent::PermissionCancelled { .. }));
+    let answer = |id: Value| manager.respond_permission("parent", &id, Some("allow"), None);
+    assert!(answer(json!(7)).is_err(), "already cancelled by the agent");
+    assert!(answer(json!("unknown")).is_err(), "no matching request");
+    answer(json!("7")).expect("the string id is still pending");
+    assert!(answer(json!("7")).is_err(), "already answered");
+    manager.stop("parent");
 }
 
 #[test]
@@ -1113,6 +1208,8 @@ fn round_trips_a_permission_request() {
         session_id,
         request_id,
         params,
+        child_session_id: None,
+        protocol: AcpVersion::V1,
     } = request
     else {
         unreachable!()
@@ -2877,6 +2974,7 @@ fn routes_a_form_request_to_its_session() {
         session_id,
         key,
         view,
+        child_session_id: None,
     } = wait_for(&rx, is_elicitation)
     else {
         unreachable!()

@@ -677,6 +677,157 @@ describe("signing in to an ACP agent from the app", () => {
     await waitFor(() => expect(promptedTexts(spy)).toEqual(["hello"]));
   });
 
+  it("v2 waits for explicit browser approval and retries after login on the authenticated connection", async () => {
+    const authenticate = deferred();
+    const url = "https://login.example.org/authorize?code=temporary";
+    const request = { mode: "url", url, host: "login.example.org", message: "Continue in the browser" };
+    const { spy, panel } = await sendRefused({
+      methods: [{ id: "login", name: "Browser", type: "agent" }],
+      overrides: {
+        acp_authenticate: (args) => {
+          listeners.get("acp-auth-event")?.({ payload: { sessionId: args?.authId, kind: "elicitation", key: "k", request } });
+          return authenticate.promise;
+        },
+        acp_probe_agent: () => Promise.reject("ACP_AUTH_REQUIRED:[]"),
+      },
+    });
+    await act(async () => { fireEvent.click(panel.getByRole("button", { name: "Sign in with Browser" })); });
+    const authId = callsTo(spy, "acp_authenticate")[0][1]?.authId;
+    expect(authId).toMatch(/^auth:/);
+    const dialog = within(screen.getByRole("dialog", { name: "Sign in to Qwen Code" }));
+    expect(dialog.getByText(request.host)).toBeDefined();
+    expect(dialog.getByText(url)).toBeDefined();
+    expect(callsTo(spy, "acp_respond_elicitation")).toHaveLength(0);
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Open in browser" })); });
+    expect(callsTo(spy, "acp_respond_elicitation").map(([, args]) => args)).toEqual([
+      { sessionId: authId, key: "k", action: "accept", content: null },
+    ]);
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Open again" })); });
+    expect(callsTo(spy, "acp_reopen_elicitation_url")[0][1]).toEqual({ sessionId: authId, key: "k" });
+    await act(async () => {
+      listeners.get("acp-auth-event")?.({ payload: { sessionId: authId, kind: "elicitation-complete", key: "k" } });
+    });
+    expect(promptedTexts(spy)).toHaveLength(0);
+    const probes = callsTo(spy, "acp_probe_agent").length;
+    await act(async () => { authenticate.resolve({ protocol: "v2" }); });
+    await waitFor(() => expect(promptedTexts(spy)).toEqual(["hello"]));
+    expect(callsTo(spy, "acp_probe_agent")).toHaveLength(probes);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(JSON.stringify(fakeStore())).not.toContain("temporary");
+    expect(JSON.stringify(callsTo(spy, "save_transcript"))).not.toContain("temporary");
+  });
+
+  it("v2 keeps the browser action available on failure and hides agent error details", async () => {
+    const authenticate = deferred();
+    const respond = vi.fn().mockRejectedValueOnce("Unable to open ?code=private").mockResolvedValueOnce(null);
+    const { spy, panel } = await sendRefused({
+      methods: [{ id: "login", name: "Browser", type: "agent" }],
+      overrides: { acp_authenticate: () => authenticate.promise, acp_respond_elicitation: respond },
+    });
+    await act(async () => { fireEvent.click(panel.getByRole("button", { name: "Sign in with Browser" })); });
+    const sessionId = callsTo(spy, "acp_authenticate")[0][1]?.authId;
+    const request = { mode: "url", host: "example.org", url: "https://example.org/", message: "Continue" };
+    await act(async () => {
+      listeners.get("acp-auth-event")?.({ payload: { sessionId, kind: "elicitation", key: "k", request } });
+    });
+    const dialog = within(screen.getByRole("dialog", { name: "Sign in to Qwen Code" }));
+    const cancel = dialog.getByRole("button", { name: "Cancel sign-in" });
+    cancel.focus();
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Open in browser" })); });
+    expect(dialog.getByRole("alert").textContent).toContain("Try again");
+    expect(dialog.queryByText(/code=private/)).toBeNull();
+    expect(document.activeElement === cancel).toBe(true);
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Open in browser" })); });
+    expect(respond).toHaveBeenCalledTimes(2);
+    expect(dialog.queryByRole("alert")).toBeNull();
+    expect(dialog.getByRole("button", { name: "Open again" })).toBeDefined();
+    await act(async () => { fireEvent.click(cancel); authenticate.resolve({ protocol: "v2" }); });
+    expect(promptedTexts(spy)).toHaveLength(0);
+  });
+
+  it("v2 isolates login URLs by attempt, refuses forms and cancels a dismissed login", async () => {
+    const authenticate = deferred();
+    const { spy, panel } = await sendRefused({
+      methods: [{ id: "login", name: "Browser", type: "agent" }],
+      overrides: { acp_authenticate: () => authenticate.promise },
+    });
+    await act(async () => { fireEvent.click(panel.getByRole("button", { name: "Sign in with Browser" })); });
+    const authId = callsTo(spy, "acp_authenticate")[0][1]?.authId;
+    const emit = (payload: Record<string, unknown>) =>
+      act(async () => { listeners.get("acp-auth-event")?.({ payload: { sessionId: authId, kind: "elicitation", ...payload } }); });
+    const request = { mode: "url", host: "example.org", url: "https://example.org/", message: "Continue" };
+    await emit({ sessionId: "auth:old", key: "old", request });
+    await emit({ key: "form", request: { mode: "form", fields: [], message: "Enter your password" } });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText("Enter your password")).toBeNull();
+    expect(callsTo(spy, "acp_respond_elicitation").map(([, args]) => args)).toEqual([
+      { sessionId: authId, key: "form", action: "cancel", content: null },
+    ]);
+    await emit({ key: "first", request });
+    await emit({ key: "second", request: { ...request, message: "Another page" } });
+    await emit({ kind: "elicitation-cancelled", key: "first" });
+    const dialog = within(screen.getByRole("dialog", { name: "Sign in to Qwen Code" }));
+    expect(dialog.queryByText("Continue")).toBeNull();
+    expect(dialog.getByText("Another page")).toBeDefined();
+    await act(async () => { fireEvent.keyDown(document, { key: "Escape" }); });
+    expect(callsTo(spy, "acp_cancel_authentication").map(([, args]) => args)).toEqual([{ authId }]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(async () => { authenticate.resolve({ protocol: "v2" }); });
+    expect(promptedTexts(spy)).toHaveLength(0);
+    expect(prompt().value).toBe("hello");
+  });
+
+  it("v2 refreshes stale login choices without displaying the raw error", async () => {
+    const { panel } = await sendRefused({
+      methods: [{ id: "old", name: "Browser", type: "agent" }],
+      overrides: { acp_authenticate: () => Promise.reject('ACP_AUTH_REQUIRED:[{"id":"new","name":"Account","type":"agent"}]') },
+    });
+    await act(async () => { fireEvent.click(panel.getByRole("button", { name: "Sign in with Browser" })); });
+    expect(panel.queryByRole("button", { name: "Sign in with Browser" })).toBeNull();
+    expect(panel.getByRole("button", { name: "Sign in with Account" })).toBeDefined();
+    expect(panel.queryByText(/ACP_AUTH_REQUIRED/)).toBeNull();
+  });
+
+  it.each([
+    ["v2", { protocol: "v2" }, 0],
+    ["v1", null, 1],
+  ] as const)("%s scopes the retry of a held prompt after a Settings login in another workspace", async (version, response, retries) => {
+    const real = tauriInternals().invoke;
+    vi.spyOn(tauriInternals(), "invoke").mockImplementation((cmd, args) =>
+      cmd === "acp_authenticate" ? Promise.resolve(response) : real(cmd, args),
+    );
+    const retryAfterSignIn = vi.fn().mockResolvedValue(true);
+    const clear = vi.fn();
+    const giveBack = vi.fn();
+    const { result } = renderHook(() => useAgentSignIn({
+      agents: [],
+      composerRef: { current: { clear, giveBack, holdsRestored: () => true } as never },
+      activeSessionIdRef: { current: "session-a" },
+      retryAfterSignIn,
+      onRestore: vi.fn(),
+      isHeldFor: () => false,
+    }));
+    const methods = [{ id: "browser", name: "Browser", kind: "agent" as const }];
+    act(() => {
+      result.current.auth.requestSignIn("agent", "/a", methods, { sessionId: "session-a", text: "private draft" });
+    });
+    await act(async () => {
+      result.current.startSignIn({ profileId: "agent", cwd: "/b", methods }, "browser");
+    });
+    expect(retryAfterSignIn).toHaveBeenCalledTimes(retries);
+    expect(clear).toHaveBeenCalledTimes(retries);
+    if (version === "v2") {
+      expect(result.current.auth.authRequest?.status).toBe("signed-in");
+      act(() => {
+        result.current.handBackKept({ id: "session-a", profileId: "agent", cwd: "/a" }, methods, { text: "held elsewhere" });
+      });
+      expect(result.current.auth.authRequest).toMatchObject({ status: "idle", cwd: "/a" });
+      expect(giveBack).toHaveBeenCalledWith("held elsewhere", undefined);
+      expect(retryAfterSignIn).not.toHaveBeenCalled();
+      expect(clear).not.toHaveBeenCalled();
+    }
+  });
+
   it("a sign-in dismissed while it runs sends nothing", async () => {
     const authenticate = deferred();
     const { spy, panel } = await sendRefused({

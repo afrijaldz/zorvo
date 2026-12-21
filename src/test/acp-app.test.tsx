@@ -1066,6 +1066,7 @@ describe("ACP sessions in the app", () => {
       profileId: "qwen-code",
       cwd: "/Users/test/developer/ai-perpetual-trading",
       methodId: "chat-gpt",
+      authId: expect.stringMatching(/^auth:/),
     });
     // Signed in, the refused message goes out by itself.
     await waitFor(() => expect(callsTo(spy, "acp_start_session")).toHaveLength(2));

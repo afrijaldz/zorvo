@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { AgentTile } from "./ui/AgentTile";
+import { RequestingChild } from "./chat/RequestingChild";
 import { UserQuestionsForm, type QuestionAnswers } from "./UserQuestionsForm";
 import { orderedChoices, questionsOutcome, questionsTitle } from "../lib/permission-copy";
 import { EMPTY_DRAFT, type QuestionDraft } from "../lib/user-questions";
@@ -24,9 +25,8 @@ function settledLine(card: ActionCardType, agentName: string, count: number): st
 
 /**
  * Qwen Code's `ask_user_question` as a form card: neutral like the agent's other forms, not the
- * attention colour of a permission request, since it asks for an answer rather than for leave.
- * The agent's own title for the request ("Ask user 2 questions") only repeats the card's, so it is
- * not shown.
+ * attention colour of a permission request. V1's tool title ("Ask user 2 questions") repeats the
+ * card's heading. A v2 request can give an independent reason for asking.
  */
 export function QuestionsCard({ card, questions, agentName, agentProfileId, onChoose, disabled }: QuestionsCardProps) {
   // What is picked or typed lives here, in memory, so an answer that did not go through keeps it. It is never stored.
@@ -49,6 +49,10 @@ export function QuestionsCard({ card, questions, agentName, agentProfileId, onCh
         {isPending && <span className="shrink-0 text-caption text-fg-muted">Waiting for you</span>}
       </div>
 
+      <RequestingChild id={card.childSessionId} />
+      {card.permissionProtocol === "v2" && (
+        <p className="whitespace-pre-wrap break-words text-ui-sm leading-relaxed text-fg-secondary">{card.prompt}</p>
+      )}
       {isPending && card.modeChanged && (
         <p className="text-caption text-fg-subtle">
           The permission mode changed after the agent asked. This request was made before the switch, so it still needs an answer.

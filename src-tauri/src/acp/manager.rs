@@ -27,6 +27,7 @@ use crate::private_mode::PrivateError;
 use crate::pty_session::validate_cwd;
 use private_errors::{is_model_command, is_model_option, model_option_ids, private_credits_error};
 
+mod authentication;
 mod elicitation_routes;
 mod handshake;
 mod private_errors;
@@ -59,6 +60,8 @@ const AGENT_TASKS_TIMEOUT: Duration = Duration::from_secs(5);
 const METHOD_NOT_FOUND: i64 = -32601;
 /// JSON-RPC "resource not found", returned by a session-scoped request for a gone session.
 const UNKNOWN_SESSION: i64 = -32002;
+/// An ACP v2 request cancelled before insertion.
+const REQUEST_CANCELLED: i64 = -32800;
 /// What a session-scoped request for a gone session reports to the UI.
 pub const SESSION_ENDED: &str = "The session has ended.";
 /// What cancelling work that no longer advertises `capabilities.cancel` reports.
@@ -296,6 +299,8 @@ pub enum AcpEvent {
     },
     PermissionRequest {
         session_id: String,
+        child_session_id: Option<String>,
+        protocol: AcpVersion,
         request_id: Value,
         params: Value,
     },
@@ -306,7 +311,7 @@ pub enum AcpEvent {
     },
     /// The agent cancelled its pending elicitation request.
     ElicitationCancelled { session_id: String, key: String },
-    /// The prompt turn finished: `Ok(stopReason)` or `Err(message)`.
+    /// A v1 prompt or a v2 foreground interval ended.
     TurnEnded {
         session_id: String,
         stop_reason: Result<String, String>,
@@ -315,6 +320,15 @@ pub enum AcpEvent {
     PromptAccepted {
         session_id: String,
         message_id: String,
+        local_message_id: Option<String>,
+    },
+    /// A v2 prompt was refused or its reply lacked a usable message ID.
+    /// Other foreground work may still be running.
+    PromptRejected {
+        session_id: String,
+        local_message_id: Option<String>,
+        error: String,
+        cancelled: bool,
     },
     Exited {
         session_id: String,
@@ -323,6 +337,7 @@ pub enum AcpEvent {
     /// The agent asks the user for input; `key` names the request in answers.
     Elicitation {
         session_id: String,
+        child_session_id: Option<String>,
         key: String,
         view: Value,
     },
@@ -357,9 +372,6 @@ struct SessionEntry {
     protocol: AcpVersion,
     /// Config options the agent reports as booleans (v2 `type: "boolean"`).
     boolean_options: Vec<String>,
-    /// A v2 prompt is in flight; an idle `state_update` ends it. Idle updates
-    /// that arrive before any prompt must not end a turn that never started.
-    prompt_in_flight: bool,
 }
 
 /// What opening a session learned that its entry keeps: the sign-in methods
@@ -381,19 +393,42 @@ struct ChildRoute {
     cancel: bool,
 }
 
+/// A temporary route until registration. A v2 resume needs this before the
+/// answer, a new session or fork just after it. Only imports request history,
+/// with an independent replay_complete marker for every stream in v2.
+struct ResumeRoute {
+    app_session_id: String,
+    protocol: AcpVersion,
+    completed_streams: Option<HashSet<String>>,
+    /// Shared with the caller, since a transport failure may remove this
+    /// route before the open returns.
+    delivered: Option<Arc<AtomicBool>>,
+}
+
+/// A request can arrive while a session is being resumed, before its entry
+/// exists. Reply only on that connection, even if the app session reopens.
+struct PendingPermission {
+    app_session_id: String,
+    connection: Weak<AcpConnection>,
+}
+
 #[derive(Default)]
 struct Routes {
+    /// In-flight sign-ins and authenticated processes, scoped to this run.
+    logins: HashMap<String, authentication::Login>,
+    cancelled_logins: std::collections::VecDeque<String>,
+    authenticated: HashMap<u64, authentication::Authenticated>,
+    /// Foreground intervals started by a v2 snapshot, including during resume
+    /// before the session entry exists. A prompt response never closes one.
+    foreground: HashSet<(u64, String)>,
     /// app session id -> entry
     sessions: HashMap<String, SessionEntry>,
     /// (connection key, acp session id) -> app session id. Keyed by connection
     /// too: two agent processes may give their sessions the same id.
     by_acp_id: HashMap<(u64, String), String>,
-    /// (connection key, acp session id) -> app session id and protocol, for
-    /// an import whose history is replaying: only its `session/update`s are
-    /// routed. Requests keep to `by_acp_id`, so one sent mid-replay is
-    /// answered as during any open instead of waiting on a session that is not
-    /// registered.
-    replaying: HashMap<(u64, String), (String, AcpVersion)>,
+    /// A v1 import routes updates only. Every v2 resume also routes current
+    /// state and reestablished requests before the response.
+    replaying: HashMap<(u64, String), ResumeRoute>,
     /// connection key -> app sessions currently being opened on it, for
     /// requests sent before the answer that routes each session.
     opening: HashMap<u64, HashSet<String>>,
@@ -403,9 +438,8 @@ struct Routes {
     pool: IdlePool,
     /// Keys with a draft pre-warm currently in flight so duplicate prewarms are skipped.
     prewarming: HashSet<PoolKey>,
-    /// Permission request id (as JSON text) -> the app session it was asked for, and when.
-    /// A session may only answer its own request, even when it shares a connection.
-    permissions: HashMap<String, Vec<(String, Instant)>>,
+    /// Request IDs are unique per connection. JSON numbers and strings are distinct.
+    permissions: HashMap<(u64, Value), PendingPermission>,
     /// (connection key, child acp session id) -> parent route, for ACP v2 subagents.
     children: HashMap<(u64, String), ChildRoute>,
     /// (connection key, acp session id, kind, item id) -> app session, for items
@@ -584,7 +618,7 @@ impl AcpManager {
             cwd,
             launch,
             pool_tools_scope,
-            |connection, init, key| {
+            |connection, init, key, _| {
                 let version = AcpVersion::selected(init).map_err(OpenError::Agent)?;
                 let capabilities = capabilities_of(init, version);
                 let mut session = open_request(
@@ -604,7 +638,7 @@ impl AcpManager {
                         launch,
                     ),
                     launch,
-                    self.route_on_answer(key, app_session_id, None, true, false),
+                    self.route_on_answer(key, app_session_id, None, version),
                 )?;
                 session["configOptions"] =
                     config_options_for_webview(&session["configOptions"], version);
@@ -807,26 +841,50 @@ impl AcpManager {
 
     /// Spawns (or reuses a warm) agent, initializes ACP, opens a session with `open_session`
     /// (which gets the connection's key) and registers it. If a reused connection fails with
-    /// a transport or non-auth agent error, falls back once to spawning a fresh process.
+    /// a transport or non-auth agent error, falls back once to spawning a fresh process
+    /// unless a v2 resume has already shown the user part of the session.
     fn open(
         &self,
         app_session_id: &str,
         cwd: &str,
         launch: &AcpLaunch,
         pool_tools_scope: Option<u8>,
-        open_session: impl Fn(&AcpConnection, &Value, u64) -> Result<StartedSession, OpenError>,
+        open_session: impl Fn(
+            &AcpConnection,
+            &Value,
+            u64,
+            Option<Arc<AtomicBool>>,
+        ) -> Result<StartedSession, OpenError>,
     ) -> Result<StartedSession, String> {
         validate_cwd(cwd)?;
         let pool_key = pool_tools_scope
             .filter(|_| !launch.private)
             .map(|scope| PoolKey::from_launch(cwd, launch, scope));
 
-        if let Some(key) = &pool_key {
+        // The baseline session methods require capabilities.session in v2.
+        // Check every connection, including live, parked and just signed in.
+        let open_session = |connection: &AcpConnection, init: &Value, key, delivered| {
+            let version = AcpVersion::selected(init).map_err(OpenError::Agent)?;
+            if !capabilities_of(init, version).session {
+                return Err(OpenError::Agent(
+                    "This agent does not support ACP sessions.".into(),
+                ));
+            }
+            open_session(connection, init, key, delivered)
+        };
+        let login = self.take_login(cwd, launch);
+        if let Some(key) = pool_key.as_ref().filter(|_| login.is_none()) {
             if let Some((connection, connection_key, init, was_from_pool)) = self.take_reusable(key)
             {
                 self.set_opening(connection_key, app_session_id, true);
                 self.tell_process(app_session_id, connection.pid());
-                match open_session(&connection, &init, connection_key) {
+                let delivered = Arc::new(AtomicBool::new(false));
+                match open_session(
+                    &connection,
+                    &init,
+                    connection_key,
+                    Some(Arc::clone(&delivered)),
+                ) {
                     Ok(started) => {
                         let protocol = AcpVersion::selected(&init).unwrap_or(launch.protocol);
                         self.remember_protocol(launch, protocol);
@@ -855,14 +913,15 @@ impl AcpManager {
                     }
                     Err(error) => {
                         self.cleanup_failed_open(connection_key, app_session_id);
-                        if let OpenError::Agent(msg) = &error {
-                            if msg.starts_with(AUTH_REQUIRED_PREFIX) {
-                                // Never re-park a pre-sign-in pooled connection.
-                                if was_from_pool {
-                                    connection.kill();
-                                }
-                                return Err(msg.clone());
+                        // A retry could duplicate history or bind a visible
+                        // permission card to a different agent's request ID.
+                        let auth_required = matches!(&error, OpenError::Agent(msg) if msg.starts_with(AUTH_REQUIRED_PREFIX));
+                        if auth_required || delivered.load(Ordering::Relaxed) {
+                            if was_from_pool {
+                                connection.kill();
                             }
+                            let (OpenError::Agent(msg) | OpenError::Transport(msg)) = error;
+                            return Err(msg);
                         }
                         // Transport error or non-auth agent error on a reused connection:
                         // kill a broken pooled connection, re-park a healthy pooled one on
@@ -899,14 +958,31 @@ impl AcpManager {
             }
         }
 
-        let (connection, connection_key, init) =
-            self.spawn_negotiated(app_session_id, cwd, launch)?;
+        let signed_in = login.is_some();
+        let (connection, connection_key, init) = if let Some(login) = login {
+            self.set_opening(login.connection_key, app_session_id, true);
+            (login.connection, login.connection_key, login.init)
+        } else {
+            self.spawn_negotiated(app_session_id, cwd, launch)?
+        };
         self.tell_process(app_session_id, connection.pid());
 
-        let started = match open_session(&connection, &init, connection_key) {
+        let started = match open_session(&connection, &init, connection_key, None) {
             Ok(started) => started,
             Err(error) => {
                 self.cleanup_failed_open(connection_key, app_session_id);
+                // The webview retries a missing session with session/new.
+                // Keep the login on that same process for the retry.
+                if let OpenError::Agent(message) = &error {
+                    if signed_in
+                        && message.starts_with("session/resume failed:")
+                        && message.to_ascii_lowercase().contains("not found")
+                        && connection.is_alive()
+                    {
+                        self.park_authenticated(cwd, launch, connection, connection_key, init)?;
+                        return Err(message.clone());
+                    }
+                }
                 return Err(failure_message(&connection, error));
             }
         };
@@ -1063,6 +1139,12 @@ impl AcpManager {
                 self.set_opening(connection_key, app_session_id, true);
                 mark_set = true;
             }
+            if app_session_id.starts_with("auth:") && !self.bind_login(app_session_id, &connection)
+            {
+                self.set_opening(connection_key, app_session_id, false);
+                connection.kill();
+                return Err("Sign-in cancelled.".into());
+            }
             let init = match initialize(&connection, requested) {
                 Ok(init) => init,
                 Err(error) => {
@@ -1156,10 +1238,22 @@ impl AcpManager {
     fn cleanup_failed_open(&self, connection_key: u64, app_session_id: &str) {
         self.set_opening(connection_key, app_session_id, false);
         if let Ok(mut routes) = self.routes.lock() {
-            routes.elicitations.take_session(app_session_id);
             routes
-                .replaying
-                .retain(|_, (routed, _)| routed != app_session_id);
+                .foreground
+                .remove(&(connection_key, app_session_id.to_string()));
+            routes.elicitations.take_session(app_session_id);
+            routes.permissions.retain(|(key, _), request| {
+                *key != connection_key || request.app_session_id != app_session_id
+            });
+            routes.replaying.retain(|(key, _), route| {
+                *key != connection_key || route.app_session_id != app_session_id
+            });
+            routes.children.retain(|(key, _), child| {
+                *key != connection_key || child.app_session_id != app_session_id
+            });
+            routes
+                .cancellable
+                .retain(|(key, _, _, _), owner| *key != connection_key || owner != app_session_id);
         }
     }
 
@@ -1177,15 +1271,6 @@ impl AcpManager {
                 if set.is_empty() {
                     routes.opening.remove(&connection_key);
                 }
-            }
-        }
-    }
-
-    /// Whether a v2 prompt is in flight, which is what an idle `state_update` ends.
-    fn set_prompt_in_flight(&self, app_session_id: &str, in_flight: bool) {
-        if let Ok(mut routes) = self.routes.lock() {
-            if let Some(entry) = routes.sessions.get_mut(app_session_id) {
-                entry.prompt_in_flight = in_flight;
             }
         }
     }
@@ -1213,37 +1298,6 @@ impl AcpManager {
             .or_default()
             .insert(app_session_id.to_string());
         true
-    }
-
-    /// Signs in to the agent with one of the methods it reported, in a
-    /// short-lived process. Methods that need a secret (an API key in the
-    /// environment) are for the user to set up outside the app.
-    pub fn authenticate(
-        &self,
-        cwd: &str,
-        launch: &AcpLaunch,
-        method_id: &str,
-    ) -> Result<(), String> {
-        validate_cwd(cwd)?;
-        let (connection, init) = self.connect(cwd, launch)?;
-        let result = (|| {
-            if is_terminal_method(&init, method_id) {
-                return Err(TERMINAL_METHOD_MESSAGE.to_string());
-            }
-            let method = match AcpVersion::selected(&init) {
-                Ok(AcpVersion::V2) => "auth/login",
-                _ => "authenticate",
-            };
-            connection
-                .request(
-                    method,
-                    json!({ "methodId": method_id }),
-                    AUTHENTICATE_TIMEOUT,
-                )
-                .map(|_| ())
-        })();
-        connection.kill();
-        result
     }
 
     /// Forks `source` into a new app session hosted by the same agent process.
@@ -1297,7 +1351,7 @@ impl AcpManager {
                         ),
                     }),
                     SESSION_REQUEST_TIMEOUT,
-                    self.route_on_answer(connection_key, new_app_id, None, false, false),
+                    self.route_on_answer(connection_key, new_app_id, None, traits.protocol),
                 )?
                 // A private source's fork runs on NEAR AI too: its credit and key
                 // refusals read as `PRIVATE_CREDITS:` like an open's.
@@ -1343,12 +1397,24 @@ impl AcpManager {
         Ok(started)
     }
 
-    /// Sends a user prompt. Returns once sent; the turn ends with `TurnEnded`.
+    /// Sends a user prompt for callers without a local transcript.
     pub fn prompt(
         &self,
         app_session_id: &str,
         text: &str,
         attachments: &[String],
+    ) -> Result<(), String> {
+        self.prompt_with_id(app_session_id, text, attachments, None)
+    }
+
+    /// Keep the local id in this request's response callback. It never goes
+    /// to the agent, even when the response arrives after a later prompt.
+    pub fn prompt_with_id(
+        &self,
+        app_session_id: &str,
+        text: &str,
+        attachments: &[String],
+        local_message_id: Option<String>,
     ) -> Result<(), String> {
         let (connection, acp_id, capabilities, auth_methods, private, cwd, protocol) = self
             .with_entry(app_session_id, |e| {
@@ -1384,11 +1450,8 @@ impl AcpManager {
             params["idempotencyKey"] = json!(key);
         }
         let sink = Arc::clone(&self.sink);
-        let routes = Arc::clone(&self.routes);
-        let routes_after = Arc::clone(&self.routes);
         let session_id = app_session_id.to_string();
-        self.set_prompt_in_flight(app_session_id, true);
-        let sent = connection.send_request(
+        connection.send_request(
             "session/prompt",
             params,
             Box::new(move |result| {
@@ -1396,89 +1459,58 @@ impl AcpManager {
                 // prompt (Claude Code does): the UI then asks for a sign-in.
                 // A private session is never asked to sign in: used-up credits
                 // and a refused key come first, as `PRIVATE_CREDITS:` errors.
-                let message_id = result
-                    .as_ref()
-                    .ok()
-                    .and_then(|r| r["messageId"].as_str())
-                    .filter(|id| !id.is_empty())
-                    .map(str::to_string);
-                let stop_reason = result
-                    .map(|r| r["stopReason"].as_str().unwrap_or("end_turn").to_string())
-                    .map_err(|e| {
-                        if e["code"].as_i64() == Some(UNKNOWN_SESSION) {
-                            SESSION_ENDED.to_string()
-                        } else if let Some(credits) =
-                            private.then(|| private_credits_error(&e)).flatten()
-                        {
-                            credits
-                        } else if is_auth_required(&e, offers_sign_in(&auth_methods)) {
-                            auth_required_error(&auth_methods)
-                        } else {
-                            error_message(&e)
+                let describe_error = |e: Value| {
+                    if e["code"].as_i64() == Some(UNKNOWN_SESSION) {
+                        SESSION_ENDED.to_string()
+                    } else if let Some(credits) =
+                        private.then(|| private_credits_error(&e)).flatten()
+                    {
+                        credits
+                    } else if is_auth_required(&e, offers_sign_in(&auth_methods)) {
+                        auth_required_error(&auth_methods)
+                    } else {
+                        error_message(&e)
+                    }
+                };
+                let event = match (protocol, result) {
+                    (AcpVersion::V1, result) => AcpEvent::TurnEnded {
+                        session_id,
+                        stop_reason: result
+                            .map(|r| r["stopReason"].as_str().unwrap_or("end_turn").to_string())
+                            .map_err(describe_error),
+                    },
+                    (AcpVersion::V2, Err(error)) => {
+                        // On disconnect the reader fails pending requests without
+                        // a JSON-RPC code. Insertion is unknown until a replay.
+                        let Some(code) = error["code"].as_i64() else {
+                            return;
+                        };
+                        AcpEvent::PromptRejected {
+                            session_id,
+                            local_message_id,
+                            error: describe_error(error),
+                            cancelled: code == REQUEST_CANCELLED,
                         }
-                    });
-                let clear = |routes: &Arc<Mutex<Routes>>, session_id: &str| {
-                    if let Ok(mut routes) = routes.lock() {
-                        if let Some(entry) = routes.sessions.get_mut(session_id) {
-                            entry.prompt_in_flight = false;
+                    }
+                    (AcpVersion::V2, Ok(answer)) => {
+                        match answer["messageId"].as_str().filter(|id| !id.is_empty()) {
+                            Some(id) => AcpEvent::PromptAccepted {
+                                session_id,
+                                message_id: id.to_string(),
+                                local_message_id,
+                            },
+                            None => AcpEvent::PromptRejected {
+                                session_id,
+                                local_message_id,
+                                error: "The agent returned an invalid message ID. Check the conversation before retrying.".to_string(),
+                                cancelled: false,
+                            },
                         }
                     }
                 };
-                if protocol == AcpVersion::V2 {
-                    // Acceptance, not completion: the turn ends on the idle state_update.
-                    if let Err(message) = stop_reason {
-                        clear(&routes, &session_id);
-                        sink(AcpEvent::TurnEnded {
-                            session_id,
-                            stop_reason: Err(message),
-                        });
-                    } else if let Some(message_id) = message_id {
-                        sink(AcpEvent::PromptAccepted {
-                            session_id,
-                            message_id,
-                        });
-                    }
-                    return;
-                }
-                clear(&routes, &session_id);
-                sink(AcpEvent::TurnEnded {
-                    session_id,
-                    stop_reason,
-                });
+                sink(event);
             }),
-        );
-        if sent.is_err() {
-            if let Ok(mut routes) = routes_after.lock() {
-                if let Some(entry) = routes.sessions.get_mut(app_session_id) {
-                    entry.prompt_in_flight = false;
-                }
-            }
-        }
-        sent
-    }
-
-    /// Discards the child session state and capabilities held for a parent
-    /// session, as ACP v2 requires when the parent is resumed.
-    fn clear_children(&self, app_session_id: &str) {
-        if let Ok(mut routes) = self.routes.lock() {
-            let removed: Vec<(u64, String)> = routes
-                .children
-                .iter()
-                .filter(|(_, child)| child.app_session_id == app_session_id)
-                .map(|(key, _)| key.clone())
-                .collect();
-            for key in &removed {
-                routes.children.remove(key);
-            }
-            // A resume discards the session's prior background capabilities and request ownership.
-            routes
-                .cancellable
-                .retain(|_, owner| owner != app_session_id);
-            routes.permissions.retain(|_, owners| {
-                owners.retain(|(owner, _)| owner != app_session_id);
-                !owners.is_empty()
-            });
-        }
+        )
     }
 
     /// Cancels one item of background work that advertises `capabilities.cancel`:
@@ -1499,18 +1531,22 @@ impl AcpManager {
                     entry.connection_key,
                 )
             })?;
+        // A pooled connection can still have the previous entry for this app
+        // session. Its replacement's grants are provisional until registration.
+        let resuming = |routes: &Routes| {
+            routes
+                .replaying
+                .values()
+                .any(|route| route.app_session_id == app_session_id)
+        };
         if kind == "subagent" {
-            let allowed = self
-                .routes
-                .lock()
-                .ok()
-                .and_then(|routes| {
-                    routes
+            let allowed = self.routes.lock().ok().is_some_and(|routes| {
+                !resuming(&routes)
+                    && routes
                         .children
                         .get(&(connection_key, item_id.to_string()))
-                        .map(|child| child.app_session_id == app_session_id && child.cancel)
-                })
-                .unwrap_or(false);
+                        .is_some_and(|child| child.app_session_id == app_session_id && child.cancel)
+            });
             if !allowed {
                 return Err(WORK_NOT_CANCELLABLE.to_string());
             }
@@ -1523,6 +1559,9 @@ impl AcpManager {
         };
         let acp_session_id = child_session_id.unwrap_or(&root_acp_id).to_string();
         let allowed = self.routes.lock().ok().is_some_and(|routes| {
+            if resuming(&routes) {
+                return false;
+            }
             routes
                 .cancellable
                 .get(&(
@@ -1564,11 +1603,20 @@ impl AcpManager {
         }
     }
 
-    /// Cancels the turn, after answering the session's open elicitations
-    /// `cancel`; returns their keys, so the UI dismisses exactly those.
+    /// Only a v1 Stop dismisses all open forms. In v2 the agent cancels
+    /// individual requests with `$/cancel_request`, including on children.
     pub fn cancel(&self, app_session_id: &str) -> Result<Vec<String>, String> {
-        let cancelled = self.cancel_open_elicitations(app_session_id);
-        let (connection, acp_id) = self.connection_for(app_session_id)?;
+        let (connection, acp_id, protocol) = self.with_entry(app_session_id, |entry| {
+            (
+                Arc::clone(&entry.connection),
+                entry.acp_session_id.clone(),
+                entry.protocol,
+            )
+        })?;
+        let cancelled = match protocol {
+            AcpVersion::V1 => self.cancel_open_elicitations(app_session_id),
+            AcpVersion::V2 => Vec::new(),
+        };
         connection.notify("session/cancel", json!({ "sessionId": acp_id }))?;
         Ok(cancelled)
     }
@@ -1585,37 +1633,25 @@ impl AcpManager {
     ) -> Result<(), String> {
         // Checked before the connection is looked up, so bad input is refused on its own terms.
         let response = permission_response(option_id, answers)?;
-        // A session answers only the requests asked for it, even when the connection is shared.
-        // Request ids are per agent process, so two agents may both use "0": each id keeps every
-        // owner that asked with it, and two owners are therefore on different connections, so an
-        // answer never goes twice to one agent. The owner is dropped only once the answer is sent,
-        // so a failed write can be tried again.
-        let key = request_id.to_string();
-        let mut owned = false;
-        if let Ok(routes) = self.routes.lock() {
-            match routes.permissions.get(&key) {
-                Some(owners) if owners.iter().any(|(owner, _)| owner == app_session_id) => {
-                    owned = true;
+        // Claim the answer under the same lock as agent cancellation. Neither
+        // a racing click nor a late cancel may send a second response.
+        let connection = {
+            let mut routes = self.routes.lock().map_err(|_| "Session lock poisoned")?;
+            let request = routes.permissions.iter().find(|((_, id), owner)| {
+                id == request_id && owner.app_session_id == app_session_id
+            });
+            let Some((key, owner)) = request else {
+                if routes.permissions.keys().any(|(_, id)| id == request_id) {
+                    return Err("That request belongs to another session".to_string());
                 }
-                Some(_) => return Err("That request belongs to another session".to_string()),
-                None => {}
-            }
-        }
-        let (connection, _) = self.connection_for(app_session_id)?;
-        connection.respond(request_id, response)?;
-        if owned {
-            if let Ok(mut routes) = self.routes.lock() {
-                let mut remove_key = false;
-                if let Some(owners) = routes.permissions.get_mut(&key) {
-                    owners.retain(|(owner, _)| owner != app_session_id);
-                    remove_key = owners.is_empty();
-                }
-                if remove_key {
-                    routes.permissions.remove(&key);
-                }
-            }
-        }
-        Ok(())
+                return Err(ELICITATION_GONE.to_string());
+            };
+            let key = key.clone();
+            let connection = owner.connection.upgrade().ok_or(ELICITATION_GONE)?;
+            routes.permissions.remove(&key);
+            connection
+        };
+        connection.respond(request_id, response)
     }
 
     pub fn set_mode(&self, app_session_id: &str, mode_id: &str) -> Result<(), String> {
@@ -1745,16 +1781,14 @@ impl AcpManager {
             return Ok(());
         }
         let launch = launch()?;
-        let (connection, init) = self.connect(cwd, &launch)?;
+        let (connection, init) = self.session_agent(cwd, &launch)?;
         let version = AcpVersion::selected(&init)?;
         let supports = capabilities_of(&init, version).delete;
-        let result = if supports {
+        if supports {
             delete_agent_session(&connection, acp_session_id)
         } else {
             Ok(())
-        };
-        connection.kill();
-        result
+        }
     }
 
     /// Sets the agent's title for a session when it advertises
@@ -1791,9 +1825,9 @@ impl AcpManager {
             return Ok(());
         }
         let launch = launch()?;
-        let (connection, init) = self.connect(cwd, &launch)?;
+        let (connection, init) = self.session_agent(cwd, &launch)?;
         let version = AcpVersion::selected(&init)?;
-        let result = if capabilities_of(&init, version).title {
+        if capabilities_of(&init, version).title {
             session_request(
                 &connection,
                 "session/set_title",
@@ -1803,9 +1837,7 @@ impl AcpManager {
             .map(|_| ())
         } else {
             Ok(())
-        };
-        connection.kill();
-        result
+        }
     }
 
     /// The agent's own id for a running session, e.g. to find the agent's log of it.
@@ -1831,6 +1863,14 @@ impl AcpManager {
 
     /// Stops every live session and drains every parked/pre-warmed connection; returns live count.
     pub fn stop_all(&self) -> usize {
+        let attempts = self
+            .routes
+            .lock()
+            .map(|routes| routes.logins.keys().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for attempt in attempts {
+            self.cancel_authentication(&attempt);
+        }
         let ids = self.session_ids();
         ids.iter().for_each(|id| self.stop(id));
         let parked = self
@@ -1936,6 +1976,9 @@ impl AcpManager {
             !set.is_empty()
         });
         let entry = routes.sessions.remove(app_session_id);
+        routes
+            .foreground
+            .retain(|(_, owner)| owner != app_session_id);
         // Also the route an answer made for a session still opening, not registered yet.
         routes
             .by_acp_id
@@ -1946,15 +1989,14 @@ impl AcpManager {
         routes
             .cancellable
             .retain(|_, owner| owner != app_session_id);
-        // An import stopped while its replay streams: the rest goes nowhere.
+        // A resume stopped while updates stream: the rest goes nowhere.
         routes
             .replaying
-            .retain(|_, (routed, _)| routed != app_session_id);
+            .retain(|_, route| route.app_session_id != app_session_id);
         // Requests still unanswered never reach the agent: its session is going away.
-        routes.permissions.retain(|_, owners| {
-            owners.retain(|(owner, _)| owner != app_session_id);
-            !owners.is_empty()
-        });
+        routes
+            .permissions
+            .retain(|_, request| request.app_session_id != app_session_id);
         // A shared connection stays alive for its other sessions, and a parked one is reused:
         // in both, the turn this session was running is ended now.
         let halt = entry
@@ -2039,10 +2081,9 @@ impl AcpManager {
             {
                 return false;
             }
-            routes.by_acp_id.insert(
-                (key, started.acp_session_id.clone()),
-                app_session_id.to_string(),
-            );
+            let route = (key, started.acp_session_id.clone());
+            routes.replaying.remove(&route);
+            routes.by_acp_id.insert(route, app_session_id.to_string());
             routes.sessions.insert(
                 app_session_id.to_string(),
                 SessionEntry {
@@ -2061,7 +2102,6 @@ impl AcpManager {
                     boolean_options: crate::acp::protocol::boolean_options_of(
                         &started.config_options,
                     ),
-                    prompt_in_flight: false,
                 },
             );
             return true;
@@ -2111,17 +2151,14 @@ impl AcpManager {
     /// Routes the session an answer opens (`acp_session_id`, else the
     /// answer's `sessionId`) as the answer arrives, on the reader thread: an
     /// agent may ask about its new session in its very next message, before
-    /// [`register`](Self::register) runs. For a session being opened
-    /// (`while_opening`), nothing is routed once it was stopped meanwhile.
-    /// `clears_replay` ends the replay route an import's load started, in the
-    /// same lock, so no update is routed to the replay after the answer.
+    /// [`register`](Self::register) runs. Keep the negotiated protocol
+    /// available until registration, unless the session has been stopped.
     fn route_on_answer(
         &self,
         connection_key: u64,
         app_session_id: &str,
         acp_session_id: Option<&str>,
-        while_opening: bool,
-        clears_replay: bool,
+        protocol: AcpVersion,
     ) -> impl FnOnce(&Value) + Send + 'static {
         let routes = Arc::clone(&self.routes);
         let app_session_id = app_session_id.to_string();
@@ -2132,18 +2169,26 @@ impl AcpManager {
                 return;
             };
             if let Ok(mut routes) = routes.lock() {
-                let key = (connection_key, acp_id.clone());
-                if clears_replay {
-                    routes.replaying.remove(&key);
+                if !routes
+                    .opening
+                    .get(&connection_key)
+                    .is_some_and(|set| set.contains(&app_session_id))
+                {
+                    return;
                 }
-                let stopped = while_opening
-                    && !routes
-                        .opening
-                        .get(&connection_key)
-                        .is_some_and(|set| set.contains(&app_session_id));
-                if !stopped {
-                    routes.by_acp_id.insert(key, app_session_id);
+                let key = (connection_key, acp_id);
+                if protocol == AcpVersion::V2 {
+                    routes.replaying.insert(
+                        key.clone(),
+                        ResumeRoute {
+                            app_session_id: app_session_id.clone(),
+                            protocol,
+                            completed_streams: None,
+                            delivered: None,
+                        },
+                    );
                 }
+                routes.by_acp_id.insert(key, app_session_id);
             }
         }
     }

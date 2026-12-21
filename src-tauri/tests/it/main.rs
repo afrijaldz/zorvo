@@ -9,6 +9,7 @@
 mod common;
 
 mod acp_jsonrpc_test;
+mod acp_live_test;
 mod acp_manager_test;
 mod acp_pool_test;
 mod acp_private_errors_test;
@@ -16,6 +17,8 @@ mod acp_prompt_blocks_test;
 mod acp_session_list_test;
 mod acp_session_reopen_test;
 mod acp_subagent_test;
+mod acp_v2_auth_test;
+mod acp_v2_lifecycle_test;
 mod agent_tools_cli_test;
 mod agent_tools_e2e_test;
 mod agent_tools_service_test;

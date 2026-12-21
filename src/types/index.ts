@@ -291,6 +291,10 @@ export interface ActionCard {
   /** ACP permission requests: the agent's own choices and the request to answer. */
   options?: PermissionChoice[];
   requestId?: string | number;
+  /** A v2 permission stays answerable independently of foreground turns. */
+  permissionProtocol?: 'v2';
+  /** The requesting ACP child, distinct from the app session that routes the reply. */
+  childSessionId?: string;
   /** The tool call the request is for, when the agent names it. */
   toolCallId?: string;
   /** The option the user picked, once answered. */
@@ -749,6 +753,8 @@ export type ElicitationAnswer =
 export interface ElicitationCard {
   key: string;
   sessionId: string;
+  /** The requesting ACP child, when the question came from a subagent. */
+  childSessionId?: string;
   mode: 'form' | 'url';
   message: string;
   status: ElicitationStatus;

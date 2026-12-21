@@ -1,6 +1,7 @@
 import type { ChatMessage, PlanEntry, TerminalState, ToolExecution } from '../types';
 import { fileNameOf } from './attachments';
 import { patchMeta } from './acp-meta';
+import { deferPromptEcho } from './acp-v2-prompts';
 import { appendTerminalData, terminalSnapshot } from './terminal-output';
 import {
   appendText,
@@ -22,6 +23,8 @@ import {
   type AcpReducerContext,
   type Json,
 } from './acp-events';
+
+export { acceptPromptMessage, clearPendingPrompts } from './acp-v2-prompts';
 
 /**
  * Native ACP v2 updates: entities are keyed by their type and agent-owned id,
@@ -64,11 +67,6 @@ function userChunkText(content: unknown): string | undefined {
     ? str(content.uri) ?? (isObject(content.resource) ? str(content.resource.uri) : undefined)
     : undefined;
   return uri ? fileNameOf(uri) : undefined;
-}
-
-function bindPending(message: ChatMessage, messageId: string): ChatMessage {
-  const { acpPending: _pending, ...rest } = message;
-  return { ...rest, acpMessageId: messageId };
 }
 
 function setMessageMeta(message: ChatMessage, meta: Record<string, unknown> | undefined): ChatMessage {
@@ -132,26 +130,11 @@ function ensureThoughtMessage(messages: ChatMessage[], id: string, ctx: AcpReduc
   return { messages: [...messages, fresh], index: messages.length, created: true, bound: false };
 }
 
-function lastPendingUserIndex(messages: readonly ChatMessage[]): number {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index];
-    if (message.role === 'user' && message.acpPending === true && message.acpMessageId === undefined) return index;
-  }
-  return -1;
-}
-
-function ensureUserMessage(messages: ChatMessage[], id: string, ctx: AcpReducerContext): Found {
-  let index = messages.findIndex((m) => m.role === 'user' && m.acpMessageId === id);
+function ensureUserMessage(messages: ChatMessage[], id: string, ctx: AcpReducerContext): Found | undefined {
+  const index = messages.findIndex((m) => m.role === 'user' && m.acpMessageId === id);
   if (index >= 0) return { messages, index, created: false, bound: false };
-  index = lastPendingUserIndex(messages);
-  if (index >= 0) {
-    return {
-      messages: messages.map((m, i) => (i === index ? bindPending(m, id) : m)),
-      index,
-      created: false,
-      bound: true,
-    };
-  }
+  // Only the prompt response can identify which local submission an early echo belongs to.
+  if (ctx.hasKnownTime !== false && messages.some((m) => m.acpPending)) return undefined;
   const closed = messages.map((m, i) =>
     i === messages.length - 1 && m.role === 'agent' && !m.isComplete ? { ...m, isComplete: true } : m,
   );
@@ -169,6 +152,7 @@ function upsertUserMessage(messages: ChatMessage[], update: Json, ctx: AcpReduce
   const id = str(update.messageId);
   if (!id) return messages;
   const found = ensureUserMessage(messages, id, ctx);
+  if (!found) return deferPromptEcho(messages, id, update._meta);
   let message = found.messages[found.index];
   if (has(update, 'content')) {
     const text = userContentText(update.content);
@@ -186,6 +170,7 @@ function appendUserChunk(messages: ChatMessage[], update: Json, ctx: AcpReducerC
   const chunk = userChunkText(update.content);
   if (!id || !chunk) return messages;
   const found = ensureUserMessage(messages, id, ctx);
+  if (!found) return messages;
   const message = found.messages[found.index];
   if (message.acpOptimistic) return found.messages;
   return found.messages.map((m, i) => (i === found.index ? { ...m, content: m.content + chunk } : m));
@@ -722,16 +707,4 @@ export function applyReplayV2Update(
   ctx: AcpReducerContext,
 ): ChatMessage[] {
   return applyAcpV2Update(messages, update, { ...ctx, hasKnownTime: false });
-}
-
-/** Binds the optimistic user prompt to the `messageId` from the prompt response. */
-export function acceptPromptMessage(messages: ChatMessage[], messageId: string): ChatMessage[] {
-  const existing = messages.findIndex((m) => m.role === 'user' && m.acpMessageId === messageId);
-  if (existing >= 0) {
-    if (!messages[existing].acpPending) return messages;
-    return messages.map((m, i) => (i === existing ? bindPending(m, messageId) : m));
-  }
-  const pending = lastPendingUserIndex(messages);
-  if (pending < 0) return messages;
-  return messages.map((m, i) => (i === pending ? bindPending(m, messageId) : m));
 }

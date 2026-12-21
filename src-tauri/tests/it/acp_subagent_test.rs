@@ -179,10 +179,14 @@ fn a_v2_subagent_announces_a_child_and_attributes_its_updates_and_request() {
             }
             AcpEvent::PermissionRequest {
                 session_id,
+                child_session_id,
+                protocol,
                 request_id,
                 params,
             } => {
                 assert_eq!(session_id, "s-v2-sub");
+                assert_eq!(child_session_id.as_deref(), Some("sess-child-1"));
+                assert_eq!(protocol, AcpVersion::V2);
                 assert_eq!(params["toolCall"]["title"], "Run child tool?");
                 break request_id;
             }

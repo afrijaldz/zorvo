@@ -41,6 +41,8 @@ const SESSION: Session = {
 function renderEngine(session: Session = SESSION) {
   let transcript: ChatMessage[] = [];
   const reportError = vi.fn();
+  const onTurnFailed = vi.fn();
+  const onTurnSettled = vi.fn();
   const patchSession = vi.fn();
   const { result } = renderHook(() =>
     useAcpEngine({
@@ -54,7 +56,8 @@ function renderEngine(session: Session = SESSION) {
       reportError,
       rememberOptions: () => {},
       onAuthRequired: () => {},
-      onTurnFailed: () => {},
+      onTurnFailed,
+      onTurnSettled,
     }),
   );
   const emit = (payload: Record<string, unknown>) =>
@@ -67,6 +70,8 @@ function renderEngine(session: Session = SESSION) {
   return {
     result,
     reportError,
+    onTurnFailed,
+    onTurnSettled,
     patchSession,
     messages: () => transcript,
     emit,
@@ -173,6 +178,36 @@ describe("ACP v2 engine flows", () => {
   });
 
   const unconfirmed = "The agent did not confirm this message. Check the conversation before trying again.";
+  it.each([
+    ["", unconfirmed],
+    ["  \n ", unconfirmed],
+    ["Rejected", "Rejected"],
+  ])("keeps a standalone rejection retryable even when its reason is blank (case %#)", async (error, expected) => {
+    stubStart();
+    const engine = renderEngine();
+    await engine.start("first");
+    const localMessageId = engine.messages()[0].id;
+    await engine.emit({ sessionId: SESSION.id, kind: "prompt-rejected", localMessageId, error });
+    expect(engine.onTurnSettled.mock.calls).toEqual([[SESSION.id, { how: "failed", reason: expected }]]);
+    expect(engine.onTurnFailed).toHaveBeenLastCalledWith(SESSION.id, expected);
+    expect(engine.result.current.hasFailedPrompt(SESSION.id)).toBe(true);
+    expect(engine.result.current.isBusy(SESSION.id)).toBe(false);
+    expect(engine.messages()[0].acpPending).toBeUndefined();
+  });
+
+  it("keeps a standalone cancellation silent and out of retry", async () => {
+    stubStart();
+    const engine = renderEngine();
+    await engine.start("first");
+    const localMessageId = engine.messages()[0].id;
+    await engine.emit({ sessionId: SESSION.id, kind: "prompt-rejected", localMessageId, error: "", cancelled: true });
+    expect(engine.onTurnSettled.mock.calls).toEqual([[SESSION.id, { how: "cancelled" }]]);
+    expect(engine.onTurnFailed).not.toHaveBeenCalledWith(SESSION.id, expect.any(String));
+    expect(engine.reportError).not.toHaveBeenCalled();
+    expect(engine.result.current.hasFailedPrompt(SESSION.id)).toBe(false);
+    expect(engine.result.current.isBusy(SESSION.id)).toBe(false);
+  });
+
   const rejectionCases = [
     ["Agent error with private details", unconfirmed],
     ["", unconfirmed],

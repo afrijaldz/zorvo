@@ -499,8 +499,10 @@ export function useAcpEngine({
           ? withNote([m], note, { sessionId, now: m.timestamp, createId })
           : m);
       });
-      if (current && standalone) finishTurn(sessionId, result);
-      else if (current && notice) reportError(notice);
+      if (current && standalone) {
+        // A blank rejection is still a failure. Only cancellation omits the error.
+        finishTurn(sessionId, result.error?.trim() === '' ? { ...result, error: notice } : result);
+      } else if (current && notice) reportError(notice);
     }),
     onChildUpdate: unlessStopped((sessionId, childUpdate: unknown) => {
       const now = Date.now();

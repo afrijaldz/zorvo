@@ -50,7 +50,7 @@ import { useAgentFailures } from '../useAgentFailures';
 import { qwenErrorDetail } from '../../lib/qwen-api-error';
 import type { AgentProfile, ChatMessage, ElicitationCard, Session, WorkerTurnEnd } from '../../types';
 import { parseAuthRequired, type AuthMethod } from '../../lib/acp-auth';
-import { isSessionGoneError, isUnknownSessionError } from '../../lib/acp-load-error';
+import { isSessionGoneError, isUnknownSessionError, SESSION_ENDED } from '../../lib/acp-load-error';
 import { toolsRoleOf } from '../../lib/workers';
 import { isToolsContextTitle, withToolsContext, type ToolsNote } from '../../lib/agent-tools-context';
 import { isSlashCommand } from '../../lib/slash-commands';
@@ -79,11 +79,14 @@ function withPendingPrompt(message: ChatMessage): ChatMessage {
   return { ...rest, acpPending: true, acpOptimistic: true };
 }
 
-/** Only Zorvo's own wording can go into a saved note. Agent errors may contain sign-in details. */
-function promptRejectionNotice(error: string, isPrivate: boolean): string | undefined {
+/** Notices and saved notes use Zorvo's wording because agent errors can include sign-in details. */
+function promptRejectionNotice(error: string, isPrivate: boolean): string {
+  if (error === SESSION_ENDED) return SESSION_ENDED;
   const refusal = privateOpenOutcome(error, isPrivate, false);
   if (refusal && 'report' in refusal) return refusal.report;
   if (parseAuthRequired(error)) return 'Sign in to send the rejected message again.';
+  // A malformed success response can also leave insertion unconfirmed.
+  return 'The agent did not confirm this message. Check the conversation before trying again.';
 }
 
 /** How a turn that came back normally ended, with the agent's own words when it failed. */
@@ -481,23 +484,23 @@ export function useAcpEngine({
     onPromptRejected: unlessStopped((sessionId, localMessageId: string, result: TurnResult, standalone: boolean) => {
       const current = lastPromptRef.current.get(sessionId)?.message.id === localMessageId;
       const alreadyFailed = failedPromptRef.current.get(sessionId)?.message.id === localMessageId;
-      const notice = result.error && promptRejectionNotice(result.error, isPrivateSession(sessionId));
+      const notice = result.error === undefined ? undefined : promptRejectionNotice(result.error, isPrivateSession(sessionId));
       updateNow(sessionId, (prev) => {
         const cleared = clearPendingPrompts(prev, localMessageId);
         // A pre-insertion hook can reach idle before the prompt error arrives.
         // Explain it beside that message, leaving newer work and retry notices alone.
-        if (current || alreadyFailed || !result.error || cleared === prev) return cleared;
+        if (current || alreadyFailed || !notice || cleared === prev) return cleared;
         const note = {
           key: `prompt-rejected:${localMessageId}`,
           tone: 'warning' as const,
-          text: notice ?? 'The agent did not accept this message.',
+          text: notice,
         };
         return cleared.flatMap((m) => m.id === localMessageId
           ? withNote([m], note, { sessionId, now: m.timestamp, createId })
           : m);
       });
       if (current && standalone) finishTurn(sessionId, result);
-      else if (current && result.error) reportError(notice ?? result.error);
+      else if (current && notice) reportError(notice);
     }),
     onChildUpdate: unlessStopped((sessionId, childUpdate: unknown) => {
       const now = Date.now();

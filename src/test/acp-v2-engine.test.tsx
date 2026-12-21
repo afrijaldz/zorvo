@@ -172,11 +172,43 @@ describe("ACP v2 engine flows", () => {
     expect(engine.result.current.info[SESSION.id].turnsEnded).toBeUndefined();
   });
 
-  it.each([
-    ["Agent error with private details", "The agent did not accept this message."],
+  const unconfirmed = "The agent did not confirm this message. Check the conversation before trying again.";
+  const rejectionCases = [
+    ["Agent error with private details", unconfirmed],
+    ["", unconfirmed],
+    ["The agent returned an invalid message ID. Check the conversation before retrying.", unconfirmed],
+    ["The session has ended.", "The session has ended."],
     ['ACP_AUTH_REQUIRED:[{"id":"login","env":{"DETAIL":"private"}}]', "Sign in to send the rejected message again."],
     ['PRIVATE_CREDITS:{"reason":"empty"}', "Your credits ran out. Top up to continue."],
-  ])("shows a late rejection only beside the rejected message (case %#)", async (error, notice) => {
+  ] as const;
+
+  it.each(rejectionCases)("keeps agent details out of a rejection notice during foreground work (case %#)", async (error, notice) => {
+    stubStart();
+    const engine = renderEngine();
+    await engine.start("first");
+    const localMessageId = engine.messages()[0].id;
+    await engine.emitUpdate({ sessionUpdate: "state_update", state: "running" }, "v2");
+    await engine.emit({ sessionId: SESSION.id, kind: "prompt-rejected", localMessageId, error });
+    expect(engine.reportError.mock.calls).toEqual([[notice]]);
+    expect(engine.messages()).toHaveLength(1);
+    expect(engine.messages()[0].acpPending).toBeUndefined();
+    expect(engine.result.current.isBusy(SESSION.id)).toBe(true);
+  });
+
+  it("clears a cancelled submission without a rejection notice during foreground work", async () => {
+    stubStart();
+    const engine = renderEngine();
+    await engine.start("first");
+    const localMessageId = engine.messages()[0].id;
+    await engine.emitUpdate({ sessionUpdate: "state_update", state: "running" }, "v2");
+    await engine.emit({ sessionId: SESSION.id, kind: "prompt-rejected", localMessageId, error: "Cancelled", cancelled: true });
+    expect(engine.reportError).not.toHaveBeenCalled();
+    expect(engine.messages()).toHaveLength(1);
+    expect(engine.messages()[0].acpPending).toBeUndefined();
+    expect(engine.result.current.isBusy(SESSION.id)).toBe(true);
+  });
+
+  it.each(rejectionCases)("shows a late rejection only beside the rejected message (case %#)", async (error, notice) => {
     stubStart();
     const engine = renderEngine();
     await engine.start("first");

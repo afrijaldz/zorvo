@@ -4,6 +4,8 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ## [Unreleased]
 
+## [0.29.2] - 2026-12-22
+
 ### Fixed
 
 - **ACP v2 sign-in carries over to the next session.** Zorvo asks before opening sign-in links and offers Sign out in Settings when the agent supports it. Agents can also provide draft options without opening a session.
@@ -787,7 +789,8 @@ Tagged but never published; its fix shipped in 0.11.2.
 
 - Approval safety, terminal handling, the stream parser and working folders. ([#1])
 
-[Unreleased]: https://github.com/zakyirsyaad/zorvo/compare/v0.29.1...HEAD
+[Unreleased]: https://github.com/zakyirsyaad/zorvo/compare/v0.29.2...HEAD
+[0.29.2]: https://github.com/zakyirsyaad/zorvo/compare/v0.29.1...v0.29.2
 [0.29.1]: https://github.com/zakyirsyaad/zorvo/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/zakyirsyaad/zorvo/compare/v0.28.1...v0.29.0
 [0.28.1]: https://github.com/zakyirsyaad/zorvo/compare/v0.28.0...v0.28.1

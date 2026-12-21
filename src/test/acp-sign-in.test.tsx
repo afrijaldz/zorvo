@@ -34,6 +34,7 @@ vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
 
 import App from "../App";
+import { useAcpLogin } from "../hooks/useAcpLogin";
 import { useAgentSignIn } from "../hooks/useAgentSignIn";
 
 type TauriInternals = { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
@@ -715,6 +716,54 @@ describe("signing in to an ACP agent from the app", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(JSON.stringify(fakeStore())).not.toContain("temporary");
     expect(JSON.stringify(callsTo(spy, "save_transcript"))).not.toContain("temporary");
+  });
+
+  it("v2 answers each login page once and respects cancellation before the next render", async () => {
+    const authenticate = deferred();
+    const real = tauriInternals().invoke;
+    const spy = vi.spyOn(tauriInternals(), "invoke").mockImplementation((cmd, args) =>
+      cmd === "acp_authenticate" ? authenticate.promise : real(cmd, args),
+    );
+    const { result } = renderHook(useAcpLogin);
+    await act(async () => { void result.current.run("agent", "/workspace", "login", "Agent"); });
+    const sessionId = callsTo(spy, "acp_authenticate")[0][1]?.authId;
+    const request = { mode: "url", host: "example.org", url: "https://example.org/", message: "Continue" };
+    const emit = (key: string, kind = "elicitation") =>
+      listeners.get("acp-auth-event")?.({ payload: { sessionId, kind, key, request } });
+    act(() => {
+      emit("first");
+      emit("second");
+      emit("third");
+    });
+
+    const { actOnPage } = result.current;
+    await act(async () => {
+      const first = actOnPage("first", { action: "accept" });
+      void actOnPage("first", { action: "decline" });
+      emit("second", "elicitation-cancelled");
+      void actOnPage("second", { action: "accept" });
+      await actOnPage("third", { action: "decline" });
+      await first;
+    });
+    expect(callsTo(spy, "acp_respond_elicitation").map(([, args]) => args)).toEqual([
+      { sessionId, key: "first", action: "accept", content: null },
+      { sessionId, key: "third", action: "decline", content: null },
+    ]);
+    expect(result.current.pages).toMatchObject([{ key: "first", status: "opened" }]);
+    await act(async () => { authenticate.resolve({ protocol: "v2" }); });
+  });
+
+  it("cancelling before the login listener resolves removes it without starting authentication", async () => {
+    const spy = vi.spyOn(tauriInternals(), "invoke");
+    const { result } = renderHook(useAcpLogin);
+    await act(async () => {
+      const login = result.current.run("agent", "/workspace", "login", "Agent");
+      result.current.cancel();
+      expect(await login).toMatchObject({ ok: false, cancelled: true });
+    });
+    expect(listeners.has("acp-auth-event")).toBe(false);
+    expect(callsTo(spy, "acp_authenticate")).toHaveLength(0);
+    expect(callsTo(spy, "acp_cancel_authentication")).toHaveLength(0);
   });
 
   it("v2 keeps the browser action available on failure and hides agent error details", async () => {

@@ -426,7 +426,17 @@ fn child_update_session(
         .as_str()
         .or_else(|| params["sessionId"].as_str())?;
     let key = (connection_key, root_id.to_string());
-    routes.lock().ok()?.by_acp_id.get(&key).cloned()
+    let mut routes = routes.lock().ok()?;
+    if let Some(route) = routes
+        .replaying
+        .get(&key)
+        .filter(|route| route.protocol == AcpVersion::V2)
+    {
+        let owner = route.app_session_id.clone();
+        note_resume_event(&mut routes, connection_key, &owner, None);
+        return Some(owner);
+    }
+    routes.by_acp_id.get(&key).cloned()
 }
 
 /// A child uses the parent's chat but keeps its own ACP session identity.

@@ -85,6 +85,7 @@ export function AgentCatalogRow({
   const isConfirmingSignOut = confirmation === "sign-out" && Boolean(signOut);
   const isConfirming = isConfirmingRemove || isConfirmingSignOut;
   const { confirmRef, returnRef: moreRef } = useConfirmFocus(isConfirming);
+  const confirmationId = useId();
   const warningId = useId();
   const againNoticeId = useId();
   const shortWarningId = useId();
@@ -285,7 +286,7 @@ export function AgentCatalogRow({
           )}
           {isConfirming && (
             <div className="flex flex-col gap-2 rounded-lg border border-border bg-sheet px-3 py-2.5">
-              <p className="text-ui text-fg-secondary">
+              <p id={confirmationId} className="text-ui text-fg-secondary">
                 {isConfirmingRemove
                   ? removeQuestion(agent.name, runningSessionCount)
                   : `Sign out of ${agent.name}?${runningSessionCount > 0 ? " This may interrupt open sessions." : ""}`}
@@ -296,6 +297,7 @@ export function AgentCatalogRow({
                 </Button>
                 <Button
                   ref={confirmRef}
+                  aria-describedby={confirmationId}
                   variant="danger"
                   size="md"
                   disabled={isConfirmingSignOut && signIn !== undefined && isSignInBusy(signIn, agent.id)}

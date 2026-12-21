@@ -861,18 +861,23 @@ impl AcpManager {
             .filter(|_| !launch.private)
             .map(|scope| PoolKey::from_launch(cwd, launch, scope));
 
+        let login = self.take_login(cwd, launch);
+        let signed_in = login.is_some();
         // The baseline session methods require capabilities.session in v2.
         // Check every connection, including live, parked and just signed in.
         let open_session = |connection: &AcpConnection, init: &Value, key, delivered| {
             let version = AcpVersion::selected(init).map_err(OpenError::Agent)?;
-            if !capabilities_of(init, version).session {
+            let capabilities = capabilities_of(init, version);
+            if !capabilities.session {
                 return Err(OpenError::Agent(
                     "This agent does not support ACP sessions.".into(),
                 ));
             }
+            if version == AcpVersion::V2 && capabilities.auth_status {
+                self.check_login_for_open(connection, key, init, signed_in)?;
+            }
             open_session(connection, init, key, delivered)
         };
-        let login = self.take_login(cwd, launch);
         if let Some(key) = pool_key.as_ref().filter(|_| login.is_none()) {
             if let Some((connection, connection_key, init, was_from_pool)) = self.take_reusable(key)
             {
@@ -958,7 +963,6 @@ impl AcpManager {
             }
         }
 
-        let signed_in = login.is_some();
         let (connection, connection_key, init) = if let Some(login) = login {
             self.set_opening(login.connection_key, app_session_id, true);
             (login.connection, login.connection_key, login.init)
@@ -1372,7 +1376,7 @@ impl AcpManager {
         let started = match forked {
             Ok(started) => started,
             Err(error) => {
-                self.set_opening(connection_key, new_app_id, false);
+                self.cleanup_failed_open(connection_key, new_app_id);
                 return Err(error);
             }
         };
@@ -2178,17 +2182,21 @@ impl AcpManager {
                 }
                 let key = (connection_key, acp_id);
                 if protocol == AcpVersion::V2 {
+                    // The reader can win a race with a timeout. Keep only a
+                    // temporary route until register commits this open, so
+                    // failure leaves any previously registered route intact.
                     routes.replaying.insert(
-                        key.clone(),
+                        key,
                         ResumeRoute {
-                            app_session_id: app_session_id.clone(),
+                            app_session_id,
                             protocol,
                             completed_streams: None,
                             delivered: None,
                         },
                     );
+                } else {
+                    routes.by_acp_id.insert(key, app_session_id);
                 }
-                routes.by_acp_id.insert(key, app_session_id);
             }
         }
     }

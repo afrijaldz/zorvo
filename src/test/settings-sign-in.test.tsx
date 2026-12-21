@@ -58,14 +58,14 @@ function fakeSignIn(overrides: Partial<SettingsSignIn> = {}): SettingsSignIn {
 }
 
 /** An agent's row in use, installed by Zorvo, as Settings draws it. */
-function rowFor(signIn: SettingsSignIn, agentName = "Claude Agent") {
+function rowFor(signIn: SettingsSignIn, agentName = "Claude Agent", runningSessionCount = 0) {
   return (
     <ul>
       <AgentCatalogRow
         agent={makeCatalogAgent({ id: "claude-acp", name: agentName, version: "1.2.0", status: "by_zorvo" })}
         isInUse
         plan={null}
-        runningSessionCount={0}
+        runningSessionCount={runningSessionCount}
         removeError={null}
         signIn={signIn}
         onAdd={() => {}}
@@ -347,6 +347,18 @@ const authRequiredError = (methods: unknown[]) => `ACP_AUTH_REQUIRED:${JSON.stri
 const claudeMethods = [{ id: "claude-ai-login", name: "Claude Subscription", type: "terminal" }];
 
 describe("ACP v2 sign-out from Settings", () => {
+  it("announces the risk to open sessions before signing out", () => {
+    const logout = vi.fn();
+    render(rowFor(fakeSignIn({ stateOf: () => "ready", signOutFor: () => logout }), "Claude Agent", 1));
+    checkSignInItem();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" }));
+    const confirm = screen.getByRole("button", { name: "Sign out" });
+    expect(confirm).toHaveFocus();
+    expect(confirm).toHaveAccessibleDescription("Sign out of Claude Agent? This may interrupt open sessions.");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(logout).not.toHaveBeenCalled();
+  });
+
   it("asks before signing out, then updates the row and sidebar only when the agent confirms", async () => {
     let finish!: () => void;
     const spy = vi.spyOn(internals(), "invoke").mockImplementation((cmd) =>

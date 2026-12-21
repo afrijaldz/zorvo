@@ -197,7 +197,7 @@ fn v2_import_defers_child_cancel_until_the_resume_succeeds() {
 
 #[test]
 fn v2_failed_resume_discards_child_and_work_capabilities_on_a_shared_connection() {
-    let (manager, _rx) = manager();
+    let (manager, rx) = manager();
     let launch = v2_resume(
         json!([
             [null, child_announcement("child")],
@@ -225,6 +225,10 @@ fn v2_failed_resume_discards_child_and_work_capabilities_on_a_shared_connection(
     assert!(manager
         .cancel_work("app", "terminal", "tty", Some("child"))
         .is_err());
+    // The old session is still registered on the shared process.
+    manager.prompt("app", "still live", &[]).unwrap();
+    let echo = wait_for(&rx, |event| agent_text(event).is_some());
+    assert_eq!(agent_text(&echo).as_deref(), Some("echo: still live"));
     manager.stop("app");
 }
 

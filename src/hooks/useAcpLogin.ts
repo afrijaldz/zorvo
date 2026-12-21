@@ -27,6 +27,12 @@ const respond = (sessionId: string, key: string, action: ElicitationAnswer['acti
 export function useAcpLogin() {
   const active = useRef<LoginAttempt | null>(null);
   const [pages, setPages] = useState<LoginPage[]>([]);
+  // A second click or an agent cancellation can arrive before React renders.
+  const currentPages = useRef(pages);
+  const updatePages = useCallback((change: (prev: LoginPage[]) => LoginPage[]) => {
+    currentPages.current = change(currentPages.current);
+    setPages(currentPages.current);
+  }, []);
   const [signedIn, setSignedIn] = useState<{ profileId: string; cwd: string }>();
   const forgetSignIn = useCallback((profileId: string) => {
     setSignedIn((prev) => prev?.profileId === profileId ? undefined : prev);
@@ -36,13 +42,14 @@ export function useAcpLogin() {
     const attempt = active.current;
     if (!attempt) return;
     active.current = null;
-    setPages([]);
+    updatePages(() => []);
+    // Until the listener is ready, run hasn't dispatched acp_authenticate.
     if (attempt.unlisten) {
       attempt.unlisten();
       // A login that already settled has nothing left to cancel.
       void invoke('acp_cancel_authentication', { authId: attempt.authId }).catch(() => {});
     }
-  }, []);
+  }, [updatePages]);
   useEffect(() => cancel, [cancel]);
 
   const receive = useCallback((authId: string, payload: Record<string, unknown>) => {
@@ -50,7 +57,7 @@ export function useAcpLogin() {
     const { key, kind, request } = payload;
     if (typeof key !== 'string' || !key) return;
     if (kind === 'elicitation-cancelled' || kind === 'elicitation-complete') {
-      setPages((prev) => prev.filter((p) => p.key !== key));
+      updatePages((prev) => prev.filter((p) => p.key !== key));
       return;
     }
     if (kind !== 'elicitation') return;
@@ -62,8 +69,8 @@ export function useAcpLogin() {
       });
       return;
     }
-    setPages((prev) => prev.some((p) => p.key === key) ? prev : [...prev, page]);
-  }, [cancel]);
+    updatePages((prev) => prev.some((p) => p.key === key) ? prev : [...prev, page]);
+  }, [cancel, updatePages]);
 
   const run = useCallback(async (profileId: string, cwd: string, methodId: string, agentName: string): Promise<LoginResult> => {
     cancel();
@@ -94,17 +101,19 @@ export function useAcpLogin() {
       if (active.current?.authId === authId) {
         active.current.unlisten?.();
         active.current = null;
-        setPages([]);
+        updatePages(() => []);
       }
     }
-  }, [cancel, receive]);
+  }, [cancel, receive, updatePages]);
 
   const actOnPage = async (key: string, answer?: ElicitationAnswer) => {
     const page = pages.find((p) => p.key === key);
     if (!page || page.busy || page.sessionId !== active.current?.authId) return;
+    // Only the exact page shown to the user can still be answered.
+    if (!currentPages.current.includes(page)) return;
     const { sessionId } = page;
     const update = (change: (p: LoginPage) => LoginPage | null) => {
-      setPages((prev) => prev.flatMap((p) => p.key === key && p.sessionId === sessionId ? change(p) ?? [] : p));
+      updatePages((prev) => prev.flatMap((p) => p.key === key && p.sessionId === sessionId ? change(p) ?? [] : p));
     };
     update((p) => ({ ...p, busy: true, error: undefined }));
     try {

@@ -42,7 +42,7 @@ type ProbeOutcome = Result<
 
 /// How long to wait for the sign-in status the agent pushes on its own.
 /// Claude Code's comes from a CLI check that it caps at five seconds.
-const AUTH_STATUS_TIMEOUT: Duration = Duration::from_secs(6);
+pub(super) const AUTH_STATUS_TIMEOUT: Duration = Duration::from_secs(6);
 /// How long to wait, once the session opened, for its slash commands. Agents
 /// send them at once; one that has none must not hold the options back.
 const COMMANDS_TIMEOUT: Duration = Duration::from_secs(2);

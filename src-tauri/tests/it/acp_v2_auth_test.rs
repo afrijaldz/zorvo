@@ -252,6 +252,7 @@ fn discovery_after_login_reads_options_without_consuming_the_connection() {
             "auth/login",
             "auth/status",
             "session/options",
+            "auth/status",
             "session/new"
         ]
     );
@@ -395,6 +396,68 @@ fn a_different_profile_using_the_same_program_keeps_its_own_login() {
     assert_ne!(first.acp_session_id, second.acp_session_id);
     manager.stop("first");
     manager.stop("second");
+}
+
+#[test]
+fn an_expired_login_is_detected_before_creating_or_resuming_a_session() {
+    for resume in [false, true] {
+        let (manager, _) = manager();
+        let (launch, log) = agent("expired-query");
+        manager.authenticate(&cwd(), &launch, "browser").unwrap();
+        let result = if resume {
+            manager.reopen(
+                "app",
+                &cwd(),
+                &launch,
+                "saved",
+                ReopenPurpose::Continue,
+                json!([]),
+            )
+        } else {
+            manager.start("app", &cwd(), &launch, json!([]))
+        };
+        let error = result.unwrap_err();
+        assert!(error.starts_with("ACP_AUTH_REQUIRED:") && error.contains("browser"));
+        assert_eq!(
+            called_methods(&log),
+            ["initialize", "auth/login", "auth/status"]
+        );
+        assert!(manager.session_ids().is_empty());
+    }
+}
+
+#[test]
+fn a_connection_shared_by_live_sessions_rechecks_its_login() {
+    let (manager, _) = manager();
+    let (launch, log) = agent("options");
+    manager.authenticate(&cwd(), &launch, "browser").unwrap();
+    manager
+        .start_with_pool("first", &cwd(), &launch, json!([]), Some(0))
+        .unwrap();
+    manager
+        .reopen_with_pool(
+            "second",
+            &cwd(),
+            &launch,
+            "saved",
+            ReopenPurpose::Continue,
+            json!([]),
+            Some(0),
+        )
+        .unwrap();
+    assert_eq!(
+        called_methods(&log),
+        [
+            "initialize",
+            "auth/login",
+            "auth/status",
+            "session/new",
+            "auth/status",
+            "session/resume",
+        ]
+    );
+    manager.stop("second");
+    manager.stop("first");
 }
 
 #[test]

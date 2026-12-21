@@ -4,7 +4,7 @@
 
 use super::{
     auth_methods_of, auth_required_error, is_terminal_method, AcpConnection, AcpLaunch, AcpManager,
-    AcpVersion, PoolKey, PooledConnection, PooledKind, Routes, AUTHENTICATE_TIMEOUT,
+    AcpVersion, OpenError, PoolKey, PooledConnection, PooledKind, Routes, AUTHENTICATE_TIMEOUT,
     SESSION_REQUEST_TIMEOUT, TERMINAL_METHOD_MESSAGE,
 };
 use crate::pty_session::validate_cwd;
@@ -304,6 +304,49 @@ impl AcpManager {
             old.kill();
         }
         claimed.filter(|entry| entry.connection.is_alive())
+    }
+
+    /// Check a connection that signed in here, including after it moved
+    /// from the login slot to the session pool. Never wait under the lock.
+    pub(super) fn check_login_for_open(
+        &self,
+        connection: &AcpConnection,
+        key: u64,
+        init: &Value,
+        claimed_login: bool,
+    ) -> Result<(), OpenError> {
+        let routes = || {
+            self.routes
+                .lock()
+                .map_err(|_| OpenError::Agent("Session lock poisoned".into()))
+        };
+        if !claimed_login && !routes()?.authenticated.contains_key(&key) {
+            return Ok(());
+        }
+        // A failed or inconclusive query leaves the session request to
+        // determine whether sign-in is required. A sign-out push wins too.
+        let status = connection.request(
+            "auth/status",
+            json!({}),
+            crate::acp::probe::AUTH_STATUS_TIMEOUT,
+        );
+        let mut routes = routes()?;
+        if status.is_ok_and(|reply| reply["state"] == "unauthenticated") {
+            routes.retire_connection(key);
+        }
+        if routes.authenticated.contains_key(&key) {
+            return Ok(());
+        }
+        drop(routes);
+        // Process exit also forgets the login. Keep the normal transport
+        // retry for a broken pooled connection instead of asking to sign in.
+        if !connection.is_alive() {
+            return Err(OpenError::Transport(
+                "The agent exited before opening the session.".into(),
+            ));
+        }
+        let methods = auth_methods_of(init);
+        Err(OpenError::Agent(auth_required_error(&methods)))
     }
 
     pub(in crate::acp) fn authenticated_agent(

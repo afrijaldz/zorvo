@@ -45,6 +45,7 @@ function renderEngine(session: Session = SESSION) {
   const { result } = renderHook(() =>
     useAcpEngine({
       sessions: [session],
+      transcripts: { [session.id]: transcript },
       agents: fakeProfiles,
       updateMessages: (_id, change) => {
         transcript = change(transcript);
@@ -169,6 +170,42 @@ describe("ACP v2 engine flows", () => {
     expect(engine.result.current.hasFailedPrompt(SESSION.id)).toBe(true);
     expect(engine.messages()[0].acpPending).toBeUndefined();
     expect(engine.result.current.info[SESSION.id].turnsEnded).toBeUndefined();
+  });
+
+  it.each([
+    ["First message rejected", "First message rejected"],
+    ['ACP_AUTH_REQUIRED:[{"id":"login","env":{"DETAIL":"private"}}]', "Sign in to send the rejected message again."],
+    ['PRIVATE_CREDITS:{"reason":"empty"}', "Your credits ran out. Top up to continue."],
+  ])("reports a late rejection without ending newer foreground work (case %#)", async (error, notice) => {
+    stubStart();
+    const engine = renderEngine();
+    await engine.start("first");
+    const localMessageId = engine.messages()[0].id;
+    await engine.emitUpdate({ sessionUpdate: "state_update", state: "running" }, "v2");
+    await engine.emit({ sessionId: SESSION.id, kind: "turn-end", stopReason: "end_turn" });
+    await engine.emitUpdate({ sessionUpdate: "state_update", state: "idle" }, "v2");
+    await engine.send("second");
+    await engine.emitUpdate({ sessionUpdate: "state_update", state: "running" }, "v2");
+    await engine.emit({ sessionId: SESSION.id, kind: "prompt-rejected", localMessageId, error });
+    expect(engine.messages()[0].acpPending).toBeUndefined();
+    expect(engine.messages()[1].acpPending).toBe(true);
+    expect(engine.result.current.isBusy(SESSION.id)).toBe(true);
+    expect(engine.result.current.info[SESSION.id].turnsEnded).toBe(1);
+    expect(engine.reportError.mock.calls).toEqual([[notice]]);
+  });
+
+  it("ignores a stale rejection after the original message was accepted", async () => {
+    stubStart();
+    const engine = renderEngine();
+    await engine.start("first");
+    const localMessageId = engine.messages()[0].id;
+    await engine.promptAccepted("remote-first", localMessageId);
+    await engine.emit({ sessionId: SESSION.id, kind: "turn-end", stopReason: "end_turn" });
+    await engine.send("second");
+    await engine.emit({ sessionId: SESSION.id, kind: "prompt-rejected", localMessageId, error: "Stale error" });
+    expect(engine.reportError).not.toHaveBeenCalled();
+    expect(engine.messages()[0].acpMessageId).toBe("remote-first");
+    expect(engine.result.current.isBusy(SESSION.id)).toBe(true);
   });
 
   it("applies pre-response resume state and never infers a foreground turn from background output", async () => {

@@ -3,13 +3,71 @@ use serde_json::json;
 use super::*;
 use crate::acp::protocol::AcpVersion;
 
+#[test]
+fn a_child_update_during_v2_resume_prevents_a_duplicate_retry() {
+    let manager = AcpManager::new(Box::new(|_| {}));
+    manager.set_opening(1, "app", true);
+    let delivered = Arc::new(AtomicBool::new(false));
+    routing::begin_resume(
+        &manager.routes,
+        1,
+        "saved",
+        "app",
+        AcpVersion::V2,
+        false,
+        Some(Arc::clone(&delivered)),
+    );
+    let sink = manager.connection_sink(1, Weak::new());
+    sink(crate::acp::connection::ConnectionEvent::Notification {
+        method: "opencode/session/child_update".into(),
+        params: json!({ "rootSessionId": "saved" }),
+    });
+    assert!(delivered.load(Ordering::Relaxed));
+}
+
+#[test]
+fn a_timed_out_resume_leaves_no_route_even_if_its_answer_races_cleanup() {
+    for answered_first in [true, false] {
+        let manager = AcpManager::new(Box::new(|_| {}));
+        manager.set_opening(1, "sibling", true);
+        manager.route_on_answer(1, "sibling", Some("other"), AcpVersion::V2)(&json!({}));
+        manager.set_opening(1, "app", true);
+        routing::begin_resume(
+            &manager.routes,
+            1,
+            "saved",
+            "app",
+            AcpVersion::V2,
+            true,
+            None,
+        );
+        let answer = manager.route_on_answer(1, "app", Some("saved"), AcpVersion::V2);
+        if answered_first {
+            answer(&json!({}));
+            manager.cleanup_failed_open(1, "app");
+        } else {
+            manager.cleanup_failed_open(1, "app");
+            answer(&json!({}));
+        }
+        let routes = manager.routes.lock().unwrap();
+        let failed = (1, "saved".to_string());
+        let other = (1, "other".to_string());
+        assert!(!routes.by_acp_id.contains_key(&failed));
+        assert!(!routes.replaying.contains_key(&failed));
+        assert_eq!(routes.replaying[&other].app_session_id, "sibling");
+    }
+}
+
 /// A session may answer only the permission requests asked for it, even when it shares a connection.
 #[test]
 fn a_permission_request_can_only_be_answered_by_its_own_session() {
     let manager = AcpManager::new(Box::new(|_| {}));
     manager.routes.lock().unwrap().permissions.insert(
-        json!("req-7").to_string(),
-        vec![("s-owner".to_string(), Instant::now())],
+        (1, json!("req-7")),
+        PendingPermission {
+            app_session_id: "s-owner".to_string(),
+            connection: Weak::new(),
+        },
     );
 
     let wrong = manager.respond_permission("s-other", &json!("req-7"), Some("allow_once"), None);
@@ -28,13 +86,15 @@ fn a_permission_request_can_only_be_answered_by_its_own_session() {
 #[test]
 fn two_sessions_may_share_a_request_id() {
     let manager = AcpManager::new(Box::new(|_| {}));
-    manager.routes.lock().unwrap().permissions.insert(
-        json!("0").to_string(),
-        vec![
-            ("s-a".to_string(), Instant::now()),
-            ("s-b".to_string(), Instant::now()),
-        ],
-    );
+    for (key, session) in [(1, "s-a"), (2, "s-b")] {
+        manager.routes.lock().unwrap().permissions.insert(
+            (key, json!("0")),
+            PendingPermission {
+                app_session_id: session.to_string(),
+                connection: Weak::new(),
+            },
+        );
+    }
 
     for session in ["s-a", "s-b"] {
         let answer = manager.respond_permission(session, &json!("0"), Some("allow_once"), None);
@@ -42,8 +102,7 @@ fn two_sessions_may_share_a_request_id() {
         assert!(!answer.unwrap_err().contains("another session"));
     }
     // Neither answer left the process (no connection), so both owners stay for a retry.
-    let left = manager.routes.lock().unwrap().permissions.clone();
-    assert_eq!(left.get(&json!("0").to_string()).map(Vec::len), Some(2));
+    assert_eq!(manager.routes.lock().unwrap().permissions.len(), 2);
 }
 
 fn credits_error() -> Value {

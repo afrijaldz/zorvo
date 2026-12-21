@@ -3,7 +3,7 @@
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::routing::begin_replay;
+use super::routing::begin_resume;
 use super::{open_request, with_launch_meta, AcpLaunch, AcpManager, OpenError, StartedSession};
 use crate::acp::protocol::{config_options_for_webview, AcpVersion};
 
@@ -43,9 +43,8 @@ impl AcpManager {
     /// `app_session_id`, with `session/resume` or `session/load`, whichever
     /// `purpose` prefers and the agent offers.
     ///
-    /// The session is registered only once the agent answers. A continue's
-    /// replay is dropped; an import's, from `session/load`, is routed to
-    /// `app_session_id` while it streams.
+    /// Only imports receive history. A v2 resume always receives current state
+    /// before the agent answers, even when no history was requested.
     pub fn reopen(
         &self,
         app_session_id: &str,
@@ -82,15 +81,13 @@ impl AcpManager {
             cwd,
             launch,
             pool_tools_scope,
-            |connection, init, key| {
+            |connection, init, key, delivered| {
                 let version = AcpVersion::selected(init).unwrap_or(AcpVersion::V1);
                 let capabilities = crate::acp::protocol::capabilities_value(init);
                 let supports_stdio = crate::acp::protocol::capabilities_of(init, version).mcp_stdio;
                 // v2 has one reopen method, `session/resume`, and asks for the
                 // history with `replayFrom`; v1 still chooses load or resume.
                 let (method, replay) = if version == AcpVersion::V2 {
-                    // A resumed parent discards the child state and capabilities it held.
-                    self.clear_children(app_session_id);
                     (ReopenMethod::Resume, purpose == ReopenPurpose::Import)
                 } else {
                     let Some(method) = reopen_method(&capabilities, purpose) else {
@@ -101,12 +98,16 @@ impl AcpManager {
                         purpose == ReopenPurpose::Import && method == ReopenMethod::Load,
                     )
                 };
-                // An import needs the history the agent replays, so it goes to the
-                // app session until the answer. Its requests stay unrouted: they
-                // are answered as during any open (see `Routes::replaying`).
-                let replay_routed = replay;
-                if replay_routed {
-                    begin_replay(&self.routes, key, acp_session_id, app_session_id, version);
+                if version == AcpVersion::V2 || replay {
+                    begin_resume(
+                        &self.routes,
+                        key,
+                        acp_session_id,
+                        app_session_id,
+                        version,
+                        replay,
+                        delivered,
+                    );
                 }
                 let mut params = json!({
                     "sessionId": acp_session_id,
@@ -127,13 +128,7 @@ impl AcpManager {
                     method.acp_method(),
                     with_launch_meta(params, launch),
                     launch,
-                    self.route_on_answer(
-                        key,
-                        app_session_id,
-                        Some(acp_session_id),
-                        true,
-                        replay_routed,
-                    ),
+                    self.route_on_answer(key, app_session_id, Some(acp_session_id), version),
                 )?;
                 let reopened_with = if version == AcpVersion::V2 && replay {
                     // The frontend routes a replay for `load`; v2 replays through resume.

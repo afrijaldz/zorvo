@@ -19,7 +19,7 @@ const SWEEP_INTERVAL_MS = 60_000;
 
 /** Where a check of one agent stands. `message` is the plain-words result of a check the user asked for. */
 export interface AgentCheck {
-  phase: 'idle' | 'checking' | 'done';
+  phase: 'idle' | 'checking' | 'done' | 'signing-out' | 'sign-out-failed';
   message?: string;
   /** The message is a failure of the check itself, not an answer. */
   isFailure?: boolean;
@@ -52,6 +52,8 @@ export interface SettingsSignIn {
   check: (profileId: string) => void;
   /** Runs one of the agent's methods. */
   signInWith: (profileId: string, methodId: string) => void;
+  /** Available only after this agent advertised v2 authentication in the current folder. */
+  signOutFor?: (profileId: string) => (() => void) | undefined;
   /** Asks agents that can say so, and were not asked lately, whether someone is signed in. Opens no session. */
   sweep: (profileIds: readonly string[]) => void;
   /** The agent whose sign-in is running now, if any: another row's sign-in waits for it. */
@@ -81,6 +83,7 @@ interface SignInProbeAnswer {
   reportsStatus?: unknown;
   signInChecked?: unknown;
   authMethods?: unknown;
+  canLogout?: unknown;
 }
 
 /**
@@ -93,6 +96,7 @@ export function useSettingsSignIn(deps: SettingsSignInDeps): SettingsSignIn {
   const { cwd, signIn, status } = deps;
   const [checks, setChecks] = useState<Readonly<Record<string, AgentCheck>>>({});
   const [reports, setReports] = useState<Readonly<Record<string, boolean>>>({});
+  const [logoutFolders, setLogoutFolders] = useState<Readonly<Record<string, string | undefined>>>({});
   const [methods, setMethods] = useState<Readonly<Record<string, readonly AuthMethod[]>>>({});
   const [again, setAgain] = useState<Readonly<Record<string, AgainPhase>>>({});
   const againRef = useRef<Readonly<Record<string, AgainPhase>>>({});
@@ -131,6 +135,26 @@ export function useSettingsSignIn(deps: SettingsSignInDeps): SettingsSignIn {
     [],
   );
 
+  const learnLogout = useCallback((profileId: string, folder: string, supported: boolean) => {
+    const next = supported ? folder : undefined;
+    setLogoutFolders((prev) => prev[profileId] === next ? prev : { ...prev, [profileId]: next });
+  }, []);
+  // A successful v2 login is itself proof that the agent advertises authentication.
+  const signedIn = signIn.agentLogin?.signedIn;
+  useEffect(() => {
+    if (signedIn) learnLogout(signedIn.profileId, signedIn.cwd, true);
+  }, [signedIn, learnLogout]);
+
+  // A successful v2 login can resend a held message and close its panel
+  // before an older probe returns. Keep that login authoritative.
+  const watchLogin = useCallback((profileId: string) => {
+    const before = depsRef.current.signIn.agentLogin?.signedIn;
+    return () => {
+      const current = depsRef.current.signIn.agentLogin?.signedIn;
+      return current?.profileId === profileId && current !== before;
+    };
+  }, [depsRef]);
+
   const check = useCallback(
     (profileId: string) => {
       const { cwd: folder, agents, agentOptions, rememberProbed, status: store } = depsRef.current;
@@ -145,15 +169,18 @@ export function useSettingsSignIn(deps: SettingsSignInDeps): SettingsSignIn {
       // The result of an earlier sign-in (done or failed) gives way to this check's own. A request that
       // still waits (idle) stays, with the refused message it will send again once signed in.
       const earlier = depsRef.current.signIn.auth.authRequest;
+      const hasNewLogin = watchLogin(profileId);
       const isFinished = earlier?.status === 'signed-in' || earlier?.status === 'failed';
-      if (earlier?.profileId === profileId && isFinished && earlier.pending === undefined) {
+      if (earlier?.profileId === profileId && earlier.cwd === folder && isFinished && earlier.pending === undefined) {
         depsRef.current.signIn.auth.dismiss();
       }
       // The login shell's environment is read afresh first: a key exported after Zorvo started is only seen then.
       refreshLoginEnv()
         .then(() => invoke('acp_probe_agent', { profileId, cwd: folder, needsOptions: !hasReportedOptions(agentOptions?.[profileId]) }))
         .then((raw) => {
+          if (hasNewLogin()) return setCheck(profileId, IDLE);
           const answer = parseProbeAnswer(raw);
+          learnLogout(profileId, folder, (raw as SignInProbeAnswer | null)?.canLogout === true);
           if (answer) rememberProbed(profileId, answer.options);
           if (answer?.facts.signInChecked) {
             store.markSignedIn(profileId);
@@ -175,6 +202,7 @@ export function useSettingsSignIn(deps: SettingsSignInDeps): SettingsSignIn {
           }
         })
         .catch((error: unknown) => {
+          if (hasNewLogin()) return setCheck(profileId, IDLE);
           const offered = parseAuthRequired(error);
           if (offered) {
             learnMethods(profileId, offered);
@@ -191,7 +219,7 @@ export function useSettingsSignIn(deps: SettingsSignInDeps): SettingsSignIn {
         })
         .finally(() => inFlightRef.current.delete(profileId));
     },
-    [depsRef, setCheck, learnMethods],
+    [depsRef, setCheck, learnMethods, learnLogout, watchLogin],
   );
 
   /** The agent's sign-in is running now (from a row or the draft). */
@@ -206,7 +234,7 @@ export function useSettingsSignIn(deps: SettingsSignInDeps): SettingsSignIn {
   const hasNewerSignIn = useCallback(
     (profileId: string) => {
       const request = depsRef.current.signIn.auth.authRequest;
-      return isSigningIn(profileId) || (request?.profileId === profileId && request.status === 'signed-in');
+      return isSigningIn(profileId) || (request?.profileId === profileId && request.cwd === depsRef.current.cwd && request.status === 'signed-in');
     },
     [depsRef, isSigningIn],
   );
@@ -216,15 +244,22 @@ export function useSettingsSignIn(deps: SettingsSignInDeps): SettingsSignIn {
       const { status: store } = depsRef.current;
       // The user's own check of this agent got here first: it owns the agent until it ends. So does a sign-in under way.
       if (inFlightRef.current.has(profileId) || isSigningIn(profileId)) return;
+      const hasNewLogin = watchLogin(profileId);
       inFlightRef.current.add(profileId);
       setCheck(profileId, { phase: 'checking' });
       try {
         const raw = (await invoke('acp_probe_sign_in', { profileId, cwd: folder })) as SignInProbeAnswer | null;
+        if (hasNewLogin()) return;
         learnReports(profileId, raw?.reportsStatus === true);
+        if (!hasNewerSignIn(profileId)) {
+          learnLogout(profileId, folder, raw?.canLogout === true);
+          if (raw?.canLogout === true) learnMethods(profileId, toAuthMethods(raw.authMethods));
+        }
         if (raw?.reportsStatus !== true) cannotReportRef.current.add(profileId);
         // A sign-in that began or ended while the agent was asked knows better than this answer.
         if (raw?.signInChecked === true && !hasNewerSignIn(profileId)) store.markSignedIn(profileId);
       } catch (error) {
+        if (hasNewLogin()) return;
         const offered = parseAuthRequired(error);
         if (offered) {
           learnReports(profileId, true);
@@ -237,14 +272,17 @@ export function useSettingsSignIn(deps: SettingsSignInDeps): SettingsSignIn {
         setCheck(profileId, IDLE);
       }
     },
-    [depsRef, setCheck, learnReports, learnMethods, isSigningIn, hasNewerSignIn],
+    [depsRef, setCheck, learnReports, learnMethods, learnLogout, isSigningIn, hasNewerSignIn, watchLogin],
   );
 
   const authRequest = signIn.auth.authRequest;
+  const requestOf = useCallback(
+    (profileId: string) => authRequest?.profileId === profileId && authRequest.cwd === cwd ? authRequest : null,
+    [authRequest, cwd],
+  );
   const methodsOf = useCallback(
-    (profileId: string): readonly AuthMethod[] =>
-      authRequest?.profileId === profileId ? authRequest.methods : (methods[profileId] ?? []),
-    [authRequest, methods],
+    (profileId: string): readonly AuthMethod[] => requestOf(profileId)?.methods ?? methods[profileId] ?? [],
+    [requestOf, methods],
   );
   const methodsRef = useLatest(methodsOf);
 
@@ -273,24 +311,26 @@ export function useSettingsSignIn(deps: SettingsSignInDeps): SettingsSignIn {
       }
       inFlightRef.current.add(profileId);
       setAgainPhase(profileId, 'reading');
+      const hasNewLogin = watchLogin(profileId);
       // A hide while the agent is asked leaves the list closed when the answer comes.
       const isStillWanted = () => againRef.current[profileId] === 'reading';
       void (async () => {
         try {
           const raw = (await invoke('acp_probe_sign_in', { profileId, cwd: folder })) as SignInProbeAnswer | null;
+          if (hasNewLogin()) return setAgainPhase(profileId, 'closed');
           learnReports(profileId, raw?.reportsStatus === true);
+          learnLogout(profileId, folder, raw?.canLogout === true);
           if (raw?.reportsStatus !== true) cannotReportRef.current.add(profileId);
           learnMethods(profileId, toAuthMethods(raw?.authMethods));
           if (isStillWanted()) setAgainPhase(profileId, 'open');
         } catch (error) {
+          if (hasNewLogin()) return setAgainPhase(profileId, 'closed');
           const offered = parseAuthRequired(error);
           if (offered) {
             // Signed out after all: the row's own list takes over.
             learnReports(profileId, true);
             learnMethods(profileId, offered);
-            const request = depsRef.current.signIn.auth.authRequest;
-            const hasNewer = request?.profileId === profileId && (request.status === 'signing-in' || request.status === 'checking' || request.status === 'signed-in');
-            if (!hasNewer) store.markNeeded(profileId);
+            if (!hasNewerSignIn(profileId)) store.markNeeded(profileId);
             setAgainPhase(profileId, 'closed');
           } else if (isStillWanted()) {
             setAgainPhase(profileId, 'closed');
@@ -305,7 +345,7 @@ export function useSettingsSignIn(deps: SettingsSignInDeps): SettingsSignIn {
         }
       })();
     },
-    [depsRef, methodsRef, inFlightRef, setAgainPhase, setCheck, learnReports, learnMethods],
+    [depsRef, methodsRef, inFlightRef, setAgainPhase, setCheck, learnReports, learnMethods, learnLogout, watchLogin, hasNewerSignIn],
   );
 
   const sweep = useCallback(
@@ -350,7 +390,7 @@ export function useSettingsSignIn(deps: SettingsSignInDeps): SettingsSignIn {
     (profileId: string, methodId: string) => {
       const { cwd: folder, signIn: login } = depsRef.current;
       const offered = methodsOf(profileId);
-      if (!folder || offered.length === 0) return;
+      if (!folder || offered.length === 0 || inFlightRef.current.has(profileId)) return;
       if (login.startSignIn({ profileId, cwd: folder, methods: [...offered] }, methodId)) {
         if (againRef.current[profileId] === 'open') startedFromListRef.current.add(profileId);
       }
@@ -358,8 +398,39 @@ export function useSettingsSignIn(deps: SettingsSignInDeps): SettingsSignIn {
     [depsRef, methodsOf],
   );
 
-  // A sign-in that began from the Sign in again list and ended with the agent Ready ends the list too.
   const { stateOf } = status;
+  const signOutFor = useCallback((profileId: string) => {
+    if (!cwd || logoutFolders[profileId] !== cwd || stateOf(profileId) !== 'ready') return undefined;
+    return () => {
+      const { signIn: login, agents, cwd: folder, status: store } = depsRef.current;
+      const request = login.auth.authRequest;
+      if (folder !== cwd || inFlightRef.current.has(profileId) || store.stateOf(profileId) !== 'ready') return;
+      if (request?.status === 'signing-in' || request?.status === 'checking') return;
+      const hasNewLogin = watchLogin(profileId);
+      const name = agents.find((a) => a.id === profileId)?.name ?? profileId;
+      inFlightRef.current.add(profileId);
+      setCheck(profileId, { phase: 'signing-out' });
+      void invoke<{ authMethods?: unknown } | null>('acp_logout', { profileId, cwd }).then(
+        (answer) => {
+          const current = depsRef.current.signIn;
+          if (hasNewLogin()) return setCheck(profileId, IDLE);
+          if (answer?.authMethods) learnMethods(profileId, toAuthMethods(answer.authMethods));
+          if (request?.profileId === profileId && request.cwd === cwd && request.status === 'signed-in' && current.auth.authRequest === request) {
+            current.auth.dismiss();
+          }
+          if (current.agentLogin?.signedIn?.cwd === cwd) current.agentLogin.forgetSignIn(profileId);
+          learnLogout(profileId, cwd, false);
+          store.markNeeded(profileId);
+          setCheck(profileId, { phase: 'done', message: `Signed out of ${name}.` });
+        },
+        () => setCheck(profileId, hasNewLogin() ? IDLE : {
+          phase: 'sign-out-failed', message: `Could not sign out of ${name}. Try again.`, isFailure: true,
+        }),
+      ).finally(() => inFlightRef.current.delete(profileId));
+    };
+  }, [cwd, logoutFolders, stateOf, depsRef, setCheck, learnMethods, learnLogout, watchLogin]);
+
+  // A sign-in that began from the Sign in again list and ended with the agent Ready ends the list too.
   useEffect(() => {
     if (authRequest?.status !== 'signed-in') return;
     const id = authRequest.profileId;
@@ -437,9 +508,10 @@ export function useSettingsSignIn(deps: SettingsSignInDeps): SettingsSignIn {
       againOf: (profileId) => again[profileId] ?? 'closed',
       openAgain,
       closeAgain,
-      requestOf: (profileId) => (authRequest?.profileId === profileId ? authRequest : null),
+      requestOf,
       check,
       signInWith,
+      signOutFor,
       sweep,
       busyAgentId: busyId,
       busyAgentName: busyId === null ? null : (agents.find((a) => a.id === busyId)?.name ?? busyId),
@@ -448,6 +520,6 @@ export function useSettingsSignIn(deps: SettingsSignInDeps): SettingsSignIn {
       finishSignIn,
       retrySignIn: signIn.retryStart,
     }),
-    [cwd, status.stateOf, checks, reports, methodsOf, again, openAgain, closeAgain, authRequest, busyId, agents, check, signInWith, sweep, signIn.terminal, cancelSignIn, finishSignIn, signIn.retryStart],
+    [cwd, status.stateOf, checks, reports, methodsOf, again, openAgain, closeAgain, requestOf, busyId, agents, check, signInWith, signOutFor, sweep, signIn.terminal, cancelSignIn, finishSignIn, signIn.retryStart],
   );
 }

@@ -4,6 +4,11 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ## [Unreleased]
 
+### Fixed
+
+- **ACP v2 sign-in carries over to the next session.** Zorvo asks before opening sign-in links and offers Sign out in Settings when the agent supports it. Agents can also provide draft options without opening a session.
+- **ACP v2 sessions show current work after reopening.** Zorvo keeps live tools and child agents separate from replayed history. Stopping a turn leaves background questions available until the agent cancels them. Delayed replies now match the right prompt, including after a retry.
+
 ## [0.29.1] - 2026-12-18
 
 ### Fixed

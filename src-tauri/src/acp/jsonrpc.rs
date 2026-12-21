@@ -40,7 +40,7 @@ pub fn notification(method: &str, params: Value) -> String {
     to_line(json!({ "jsonrpc": JSONRPC_VERSION, "method": method, "params": params }))
 }
 
-/// A successful response to a request the agent sent us (its id may be any JSON value).
+/// A successful response preserves the agent's original string or integer ID.
 pub fn response(id: &Value, result: Value) -> String {
     to_line(json!({ "jsonrpc": JSONRPC_VERSION, "id": id, "result": result }))
 }
@@ -53,43 +53,102 @@ pub fn error_response(id: &Value, code: i64, message: &str) -> String {
     }))
 }
 
-/// Classifies one line from the agent. Anything that is not a JSON-RPC message
-/// we can route is an error, and callers skip it rather than trusting it.
-pub fn parse_incoming(line: &str) -> Result<Incoming, String> {
-    let value: Value =
-        serde_json::from_str(line).map_err(|e| format!("Agent sent invalid JSON: {}", e))?;
-    let object = value
-        .as_object()
-        .ok_or_else(|| "Agent message is not a JSON object".to_string())?;
+/// The wire response is optional. Replying to a broken response could trigger
+/// an error loop, and notifications never have a request ID to answer.
+pub(super) struct InvalidFrame {
+    pub reply: Option<(Value, i64)>,
+    pub message: &'static str,
+}
 
-    let params = object.get("params").cloned().unwrap_or(Value::Null);
-    match (
-        object.get("method").and_then(Value::as_str),
-        object.get("id"),
-    ) {
-        (Some(_), Some(id)) if id.is_null() => Err("Agent request id cannot be null".to_string()),
-        (Some(method), Some(id)) => Ok(Incoming::Request {
-            id: id.clone(),
-            method: method.to_string(),
-            params,
-        }),
-        (Some(method), None) => Ok(Incoming::Notification {
-            method: method.to_string(),
-            params,
-        }),
-        (None, Some(id)) => {
-            let id = id
-                .as_u64()
-                .ok_or_else(|| format!("Response id {} does not match any request we sent", id))?;
-            let result = match (object.get("result"), object.get("error")) {
-                (_, Some(error)) => Err(error.clone()),
-                (Some(result), None) => Ok(result.clone()),
-                (None, None) => Ok(Value::Null),
-            };
-            Ok(Incoming::Response { id, result })
+impl InvalidFrame {
+    fn invalid_request(id: Option<Value>) -> Self {
+        Self {
+            reply: Some((id.unwrap_or(Value::Null), -32600)),
+            message: "Invalid request",
         }
-        (None, None) => Err("Agent message has neither a method nor an id".to_string()),
     }
+
+    const INVALID_RESPONSE: Self = Self {
+        reply: None,
+        message: "Invalid response",
+    };
+}
+
+/// Classify one JSON-RPC line. The stdio reader also needs the error reply.
+pub fn parse_incoming(line: &str) -> Result<Incoming, String> {
+    parse_frame(line.as_bytes()).map_err(|error| error.message.to_owned())
+}
+
+pub(super) fn parse_frame(line: &[u8]) -> Result<Incoming, InvalidFrame> {
+    let Value::Object(mut fields) = serde_json::from_slice(line).map_err(|_| InvalidFrame {
+        reply: Some((Value::Null, -32700)),
+        message: "Parse error",
+    })?
+    else {
+        // ACP rejects a whole batch once, including an empty array.
+        return Err(InvalidFrame::invalid_request(None));
+    };
+
+    let id = fields.remove("id");
+    let version_ok = fields.get("jsonrpc").and_then(Value::as_str) == Some(JSONRPC_VERSION);
+    let has_result = fields.contains_key("result") || fields.contains_key("error");
+    if !fields.contains_key("method") && (has_result || id.is_some()) {
+        if !version_ok {
+            return Err(InvalidFrame::INVALID_RESPONSE);
+        }
+        return parse_response(id, fields);
+    }
+
+    if id
+        .as_ref()
+        .is_some_and(|id| !id.is_string() && !id.is_i64() && !id.is_u64())
+    {
+        return Err(InvalidFrame::invalid_request(None));
+    }
+    let Some(Value::String(method)) = fields.remove("method") else {
+        return Err(InvalidFrame::invalid_request(id));
+    };
+    if !version_ok || has_result {
+        return Err(InvalidFrame::invalid_request(id));
+    }
+
+    let params = match fields.remove("params") {
+        None => Value::Null,
+        Some(value @ (Value::Array(_) | Value::Object(_))) => value,
+        Some(_) => {
+            return Err(InvalidFrame {
+                reply: id.map(|id| (id, -32602)),
+                message: "Invalid params",
+            })
+        }
+    };
+    Ok(match id {
+        Some(id) => Incoming::Request { id, method, params },
+        None => Incoming::Notification { method, params },
+    })
+}
+
+/// Zorvo sends unsigned numeric IDs. A malformed response cannot consume a
+/// pending request, even if its ID happens to match.
+fn parse_response(
+    id: Option<Value>,
+    mut fields: serde_json::Map<String, Value>,
+) -> Result<Incoming, InvalidFrame> {
+    let id = id
+        .as_ref()
+        .and_then(Value::as_u64)
+        .ok_or(InvalidFrame::INVALID_RESPONSE)?;
+    let result = match (fields.remove("result"), fields.remove("error")) {
+        (Some(result), None) => Ok(result),
+        (None, Some(error))
+            if error["message"].is_string()
+                && (error["code"].is_i64() || error["code"].is_u64()) =>
+        {
+            Err(error)
+        }
+        _ => return Err(InvalidFrame::INVALID_RESPONSE),
+    };
+    Ok(Incoming::Response { id, result })
 }
 
 #[cfg(test)]

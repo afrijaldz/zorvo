@@ -141,8 +141,7 @@ export function importedSessionSpec(
 }
 
 /**
- * Whether a session's agent waits for the user's answer: it stays busy while
- * it asks for permission, and an elicitation waits even between turns.
+ * A v2 background permission or elicitation can wait between turns.
  * `isBusy` is asked only for a running session.
  */
 export function isWaitingForAnswer(
@@ -151,5 +150,5 @@ export function isWaitingForAnswer(
   isBusy: () => boolean,
 ): boolean {
   if (session?.status !== 'running') return false;
-  return hasPendingElicitation(messages) || (isBusy() && isAwaitingPermission(messages));
+  return hasPendingElicitation(messages) || isAwaitingPermission(messages, isBusy());
 }

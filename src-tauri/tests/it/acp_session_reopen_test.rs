@@ -4,7 +4,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,7 +14,296 @@ use serde_json::{json, Value};
 use crate::common::{
     agent_text, called_methods, cwd, fake_agent, fake_agent_with, manager, wait_for,
 };
-use zorvo_lib::acp::manager::{AcpEvent, ReopenMethod, ReopenPurpose};
+use zorvo_lib::acp::manager::{AcpEvent, AcpLaunch, AcpManager, ReopenMethod, ReopenPurpose};
+use zorvo_lib::acp::protocol::AcpVersion;
+
+fn v2_resume(events: Value, env: &[(&str, &str)]) -> AcpLaunch {
+    let mut launch = fake_agent_with(env);
+    launch.protocol = AcpVersion::V2;
+    launch.env.push(("FAKE_ACP_PROTOCOL".into(), "2".into()));
+    launch
+        .env
+        .push(("FAKE_ACP_RESUME_EVENTS".into(), events.to_string()));
+    launch
+}
+
+#[test]
+fn v2_continue_routes_current_state_and_permissions_before_the_response() {
+    let (manager, rx) = manager();
+    let launch = v2_resume(
+        json!([[null, {
+            "sessionUpdate": "tool_call_update", "toolCallId": "background",
+            "status": "in_progress", "capabilities": { "cancel": {} }
+        }]]),
+        &[
+            ("FAKE_ACP_RESUME_STATE", "requires_action"),
+            ("FAKE_ACP_RESUME_PERMISSION", "1"),
+            (
+                "FAKE_ACP_RESUME_BACKGROUND",
+                r#"[{"type":"tool_call","toolCallId":"background"}]"#,
+            ),
+        ],
+    );
+    manager
+        .reopen(
+            "app",
+            &cwd(),
+            &launch,
+            "root",
+            ReopenPurpose::Continue,
+            json!([]),
+        )
+        .unwrap();
+    let events: Vec<_> = rx.try_iter().collect();
+    let [AcpEvent::Update {
+        session_id,
+        update: tool,
+        protocol: AcpVersion::V2,
+        ..
+    }, AcpEvent::PermissionRequest {
+        session_id: owner,
+        request_id,
+        ..
+    }, AcpEvent::Update {
+        update: state,
+        protocol: AcpVersion::V2,
+        ..
+    }] = events.as_slice()
+    else {
+        panic!("unexpected synchronization events: {events:?}");
+    };
+    assert_eq!(session_id, "app");
+    assert_eq!(owner, "app");
+    assert_eq!(request_id, "resume-permission");
+    assert_eq!(tool["toolCallId"], "background");
+    assert_eq!(state["state"], "requires_action");
+    assert_eq!(state["background"][0]["toolCallId"], "background");
+    manager
+        .respond_permission("app", &json!("resume-permission"), Some("allow"), None)
+        .unwrap();
+    manager
+        .cancel_work("app", "tool_call", "background", None)
+        .unwrap();
+    manager.stop("app");
+}
+
+fn child_announcement(id: &str) -> Value {
+    json!({
+        "sessionUpdate": "subagent_update", "sessionId": id, "title": id,
+        "state": { "state": "running" }, "capabilities": { "cancel": {} }
+    })
+}
+
+#[test]
+fn v2_import_trusts_only_current_capabilities_after_each_parents_marker() {
+    let (manager, rx) = manager();
+    let marker = json!({"sessionUpdate": "replay_complete"});
+    let launch = v2_resume(
+        json!([
+            [null, child_announcement("child")],
+            [null, marker],
+            ["child", child_announcement("historical")],
+            ["historical", marker],
+            ["child", marker],
+            ["child", child_announcement("current")],
+            ["current", marker],
+        ]),
+        &[],
+    );
+    manager
+        .reopen(
+            "app",
+            &cwd(),
+            &launch,
+            "root",
+            ReopenPurpose::Import,
+            json!([]),
+        )
+        .unwrap();
+    let announcements: Vec<_> = rx
+        .try_iter()
+        .filter_map(|event| match event {
+            AcpEvent::Update { update, .. } if update["sessionUpdate"] == "subagent_update" => {
+                Some(update)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(announcements.len(), 3);
+    for historical in &announcements[..2] {
+        let child = historical["sessionId"].as_str().unwrap();
+        assert_eq!(historical["title"], child);
+        assert!(historical.get("state").is_none() && historical.get("capabilities").is_none());
+        assert!(manager.cancel_work("app", "subagent", child, None).is_err());
+    }
+    assert_eq!(announcements[2], child_announcement("current"));
+    manager
+        .cancel_work("app", "subagent", "current", None)
+        .unwrap();
+    manager.stop("app");
+}
+
+#[test]
+fn v2_import_defers_child_cancel_until_the_resume_succeeds() {
+    // The event sink runs on the reader thread, so its cancellation attempt
+    // deterministically precedes the agent's resume response.
+    let (tx, rx) = mpsc::channel();
+    let manager = Arc::new_cyclic(|weak: &Weak<AcpManager>| {
+        let weak = weak.clone();
+        AcpManager::new(Box::new(move |event| {
+            if matches!(event, AcpEvent::Update { ref update, .. } if update["sessionUpdate"] == "subagent_update")
+            {
+                let result = weak
+                    .upgrade()
+                    .unwrap()
+                    .cancel_work("app", "subagent", "child", None);
+                tx.send(result).unwrap();
+            }
+        }))
+    });
+    let marker = json!({"sessionUpdate": "replay_complete"});
+    let launch = v2_resume(
+        json!([
+            [null, marker],
+            [null, child_announcement("child")],
+            ["child", marker],
+            ["child", {"sessionUpdate": "terminal_update", "terminalId": "tty", "capabilities": {"cancel": {}}}],
+        ]),
+        &[],
+    );
+    manager
+        .start_with_pool("app", &cwd(), &launch, json!([]), Some(0))
+        .unwrap();
+    manager
+        .reopen_with_pool(
+            "app",
+            &cwd(),
+            &launch,
+            "imported",
+            ReopenPurpose::Import,
+            json!([]),
+            Some(0),
+        )
+        .unwrap();
+    assert!(rx.try_recv().unwrap().is_err());
+    manager
+        .cancel_work("app", "subagent", "child", None)
+        .unwrap();
+    manager
+        .cancel_work("app", "terminal", "tty", Some("child"))
+        .unwrap();
+    manager.stop("app");
+}
+
+#[test]
+fn v2_failed_resume_discards_child_and_work_capabilities_on_a_shared_connection() {
+    let (manager, rx) = manager();
+    let launch = v2_resume(
+        json!([
+            [null, child_announcement("child")],
+            ["child", {"sessionUpdate": "terminal_update", "terminalId": "tty", "capabilities": {"cancel": {}}}],
+        ]),
+        &[("FAKE_ACP_RESUME_FAIL", "1")],
+    );
+    let started = manager
+        .start_with_pool("app", &cwd(), &launch, json!([]), Some(0))
+        .unwrap();
+    manager
+        .reopen_with_pool(
+            "app",
+            &cwd(),
+            &launch,
+            &started.acp_session_id,
+            ReopenPurpose::Continue,
+            json!([]),
+            Some(0),
+        )
+        .unwrap_err();
+    assert!(manager
+        .cancel_work("app", "subagent", "child", None)
+        .is_err());
+    assert!(manager
+        .cancel_work("app", "terminal", "tty", Some("child"))
+        .is_err());
+    // The old session is still registered on the shared process.
+    manager.prompt("app", "still live", &[]).unwrap();
+    let echo = wait_for(&rx, |event| agent_text(event).is_some());
+    assert_eq!(agent_text(&echo).as_deref(), Some("echo: still live"));
+    manager.stop("app");
+}
+
+#[test]
+fn v2_pool_retries_only_before_a_resume_surfaces_events() {
+    let history = json!([[null, {
+        "sessionUpdate": "agent_message", "messageId": "past", "content": []
+    }]]);
+    for (name, events, failure, permission, retry) in [
+        ("history", history, "error", "", false),
+        ("request", json!([]), "error", "1", false),
+        ("form", json!([]), "error", "", false),
+        ("disconnect", json!([]), "exit", "1", false),
+        ("silent", json!([]), "error", "", true),
+    ] {
+        let (manager, rx) = manager();
+        let log = call_log(name);
+        let launch = v2_resume(
+            events,
+            &[
+                ("FAKE_ACP_CALL_LOG", log.to_str().unwrap()),
+                ("FAKE_ACP_RESUME_PERMISSION", permission),
+                (
+                    "FAKE_ACP_RESUME_ELICIT",
+                    if name == "form" { "1" } else { "" },
+                ),
+                ("FAKE_ACP_RESUME_FAIL_WARM", failure),
+            ],
+        );
+        manager
+            .start_with_pool("host", &cwd(), &launch, json!([]), Some(0))
+            .unwrap();
+        let resumed = manager.reopen_with_pool(
+            "app",
+            &cwd(),
+            &launch,
+            "imported",
+            if name == "history" {
+                ReopenPurpose::Import
+            } else {
+                ReopenPurpose::Continue
+            },
+            json!([]),
+            Some(0),
+        );
+        assert_eq!(resumed.is_ok(), retry, "{name}: {resumed:?}");
+        let calls = called_methods(&log);
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|method| *method == "session/resume")
+                .count(),
+            if retry { 2 } else { 1 },
+            "{name}"
+        );
+        if !permission.is_empty() {
+            assert_eq!(
+                rx.try_iter()
+                    .filter(|event| matches!(event, AcpEvent::PermissionRequest { .. }))
+                    .count(),
+                1
+            );
+            assert!(manager
+                .respond_permission("app", &json!("resume-permission"), Some("allow"), None)
+                .is_err());
+        } else if name == "form" {
+            assert!(rx
+                .try_iter()
+                .any(|event| matches!(event, AcpEvent::Elicitation { .. })));
+        }
+        manager.stop("app");
+        manager.stop("host");
+        std::fs::remove_file(log).unwrap();
+    }
+}
 
 /// A fresh file the fake agent records the methods it was called with in.
 /// Named per test, since the tests of this file run in parallel.

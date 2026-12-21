@@ -14,14 +14,17 @@ import {
   reopenPermissionCard,
   resolvePermissionCard,
   settlePermissionCards,
+  withNote,
   type PermissionRequestPayload,
 } from '../../lib/acp-events';
 import {
   acceptPromptMessage,
   applyAcpV2Update,
   applyReplayV2Update,
+  clearPendingPrompts,
   clearWorkCancel,
 } from '../../lib/acp-v2-events';
+import { applyV2PermissionRequest, permissionToolUpdate } from '../../lib/acp-v2-permission';
 import { changesToApply, NO_CHOICES, type AcpChange, type AcpChoices, type AgentOptions } from '../../lib/acp-draft';
 import { findCard, titleFromPrompt, titleSourceFor, userMessage, withoutMessage } from '../../lib/session-helpers';
 import {
@@ -47,12 +50,12 @@ import { useAgentFailures } from '../useAgentFailures';
 import { qwenErrorDetail } from '../../lib/qwen-api-error';
 import type { AgentProfile, ChatMessage, ElicitationCard, Session, WorkerTurnEnd } from '../../types';
 import { parseAuthRequired, type AuthMethod } from '../../lib/acp-auth';
-import { isSessionGoneError, isUnknownSessionError } from '../../lib/acp-load-error';
+import { isSessionGoneError, isUnknownSessionError, SESSION_ENDED } from '../../lib/acp-load-error';
 import { toolsRoleOf } from '../../lib/workers';
 import { isToolsContextTitle, withToolsContext, type ToolsNote } from '../../lib/agent-tools-context';
 import { isSlashCommand } from '../../lib/slash-commands';
 import { writeConversationHandoff } from '../../lib/session-handoff';
-import { applyElicitation, completeElicitation, dismissPendingElicitations, isAwaitingUser } from '../../lib/acp-elicitation';
+import { applyElicitation, completeElicitation, dismissPendingElicitations, ELICITATION_GONE, isAwaitingUser } from '../../lib/acp-elicitation';
 import { elicitationActions, type InFlightAnswer } from './elicitation-actions';
 import { privateModelIdOf, privateOpenError, privateSessionCapOf, withoutModelChanges, type CreditsOutReason } from '../../lib/private-session';
 import { privateOpenOutcome, privateTurnRefusal } from './private-engine';
@@ -74,6 +77,16 @@ export type AttentionReason = 'needs-answer' | 'finished' | 'failed';
 function withPendingPrompt(message: ChatMessage): ChatMessage {
   const { acpMessageId: _id, ...rest } = message;
   return { ...rest, acpPending: true, acpOptimistic: true };
+}
+
+/** Notices and saved notes use Zorvo's wording because agent errors can include sign-in details. */
+function promptRejectionNotice(error: string, isPrivate: boolean): string {
+  if (error === SESSION_ENDED) return SESSION_ENDED;
+  const refusal = privateOpenOutcome(error, isPrivate, false);
+  if (refusal && 'report' in refusal) return refusal.report;
+  if (parseAuthRequired(error)) return 'Sign in to send the rejected message again.';
+  // A malformed success response can also leave insertion unconfirmed.
+  return 'The agent did not confirm this message. Check the conversation before trying again.';
 }
 
 /** How a turn that came back normally ended, with the agent's own words when it failed. */
@@ -314,7 +327,9 @@ export function useAcpEngine({
   // Sessions whose `session/load` replay is still streaming: their user chunks
   // open a turn instead of landing in the agent's current reply.
   const replayingRef = useRef(new Set<string>());
-  const replayCompleteRef = useRef(new Set<string>());
+  // Each session in a replayed tree has its own marker. A child's current
+  // grants come from its immediate parent's feed, after that parent's marker.
+  const childMarkers = useRef(new Map<string, Set<string>>());
   const protocolRef = useRef(new Map<string, 'v1' | 'v2'>());
   // Each session's launch token: a newer launch (or a stop) replaces it, so a
   // continuation that settles later can tell it was superseded and must not
@@ -357,29 +372,44 @@ export function useAcpEngine({
     markBackgroundTurn(sessionId, false);
   };
 
+  const updateRuntime = (sessionId: string, update: unknown, childSessionId?: string) => {
+    const now = Date.now();
+    setV2Runtime((prev) => {
+      const current = prev[sessionId] ?? emptyV2Runtime();
+      const next = applyV2RuntimeUpdate(current, update, { now, childSessionId });
+      return next === current ? prev : { ...prev, [sessionId]: next };
+    });
+  };
+
   const acp = useAcpSessions({
     onUpdate: unlessStopped((sessionId, update: unknown, protocol?: 'v1' | 'v2', childSessionId?: string) => {
       if (protocol) protocolRef.current.set(sessionId, protocol);
       const version = protocol ?? protocolRef.current.get(sessionId) ?? 'v1';
       if (version === 'v2' || childSessionId) {
-        setV2Runtime((prev) => {
-          const current = prev[sessionId] ?? emptyV2Runtime();
-          const next = applyV2RuntimeUpdate(current, update, { now: Date.now(), childSessionId });
-          return next === current ? prev : { ...prev, [sessionId]: next };
-        });
-      }
-      // A child session's updates belong to its own state, never the parent's transcript.
-      if (childSessionId) return;
-      if (
-        replayingRef.current.has(sessionId) &&
-        version === 'v2' &&
-        typeof update === 'object' &&
-        update !== null &&
-        (update as Record<string, unknown>).sessionUpdate === 'replay_complete'
-      ) {
-        replayingRef.current.delete(sessionId);
-        replayCompleteRef.current.add(sessionId);
-        return;
+        const record = typeof update === 'object' && update !== null ? update as Record<string, unknown> : {};
+        const markers = childMarkers.current.get(sessionId);
+        if (record.sessionUpdate === 'replay_complete') {
+          if (childSessionId) markers?.add(childSessionId);
+          else replayingRef.current.delete(sessionId);
+          return;
+        }
+        const historical = childSessionId ? markers && !markers.has(childSessionId) : replayingRef.current.has(sessionId);
+        if (historical && record.sessionUpdate === 'subagent_update') {
+          const { capabilities: _grants, state: _state, ...history } = record;
+          updateRuntime(sessionId, history, childSessionId);
+        } else {
+          updateRuntime(sessionId, update, childSessionId);
+        }
+        if (childSessionId) return;
+        if (record.sessionUpdate === 'state_update' && typeof record.state === 'string') {
+          if (record.state === 'unknown') {
+            // Lost observability is not a completion. Retain pending prompts and questions.
+            unsettledTurn.current.delete(sessionId);
+          } else if (record.state !== 'idle') {
+            unsettledTurn.current.add(sessionId);
+            settledByExit.current.delete(sessionId);
+          }
+        }
       }
       const title = sessionTitleOf(update);
       if (title) {
@@ -408,6 +438,7 @@ export function useAcpEngine({
       }
       const isReplaying = replayingRef.current.has(sessionId);
       const isIdleForBackground =
+        version === 'v1' &&
         !isReplaying &&
         !startingRef.current.has(sessionId) &&
         !preparingRef.current.has(sessionId) &&
@@ -446,9 +477,32 @@ export function useAcpEngine({
           : applyAcpUpdate(prev, update, updateCtx);
       });
     }),
-    onPromptAccepted: unlessStopped((sessionId, messageId: string) => {
+    onPromptAccepted: unlessStopped((sessionId, messageId: string, localMessageId?: string) => {
       if ((protocolRef.current.get(sessionId) ?? 'v1') !== 'v2') return;
-      updateNow(sessionId, (prev) => acceptPromptMessage(prev, messageId));
+      updateNow(sessionId, (prev) => acceptPromptMessage(prev, messageId, localMessageId));
+    }),
+    onPromptRejected: unlessStopped((sessionId, localMessageId: string, result: TurnResult, standalone: boolean) => {
+      const current = lastPromptRef.current.get(sessionId)?.message.id === localMessageId;
+      const alreadyFailed = failedPromptRef.current.get(sessionId)?.message.id === localMessageId;
+      const notice = result.error === undefined ? undefined : promptRejectionNotice(result.error, isPrivateSession(sessionId));
+      updateNow(sessionId, (prev) => {
+        const cleared = clearPendingPrompts(prev, localMessageId);
+        // A pre-insertion hook can reach idle before the prompt error arrives.
+        // Explain it beside that message, leaving newer work and retry notices alone.
+        if (current || alreadyFailed || !notice || cleared === prev) return cleared;
+        const note = {
+          key: `prompt-rejected:${localMessageId}`,
+          tone: 'warning' as const,
+          text: notice,
+        };
+        return cleared.flatMap((m) => m.id === localMessageId
+          ? withNote([m], note, { sessionId, now: m.timestamp, createId })
+          : m);
+      });
+      if (current && standalone) {
+        // A blank rejection is still a failure. Only cancellation omits the error.
+        finishTurn(sessionId, result.error?.trim() === '' ? { ...result, error: notice } : result);
+      } else if (current && notice) reportError(notice);
     }),
     onChildUpdate: unlessStopped((sessionId, childUpdate: unknown) => {
       const now = Date.now();
@@ -461,7 +515,15 @@ export function useAcpEngine({
     }),
     onPermission: unlessStopped((sessionId, request: PermissionRequestPayload) => {
       if (backgroundTurnsRef.current.has(sessionId)) clearBackgroundTimer(sessionId);
-      updateNow(sessionId, (prev) => applyPermissionRequest(prev, request, ctx(sessionId)));
+      // A permission can be the first event, even on a resume that ultimately fails.
+      if (request.protocol === 'v2') protocolRef.current.set(sessionId, 'v2');
+      const v2 = protocolRef.current.get(sessionId) === 'v2';
+      if (v2 && request.childSessionId) {
+        const patch = permissionToolUpdate(request);
+        if (patch) updateRuntime(sessionId, patch, request.childSessionId);
+      }
+      const apply = v2 ? applyV2PermissionRequest : applyPermissionRequest;
+      updateNow(sessionId, (prev) => apply(prev, request, ctx(sessionId)));
       saveSoon?.(sessionId);
       onAttention?.(sessionId, 'needs-answer');
     }),
@@ -480,70 +542,8 @@ export function useAcpEngine({
     onElicitationCancelled: unlessStopped((sessionId, key: string) => {
       updateNow(sessionId, (prev) => dismissPendingElicitations(prev, new Set([key])));
     }),
-    onTurnEnd: unlessStopped((sessionId, { stopReason, error }: TurnResult) => {
-      // End agent is the user's own stop: its turn end reads cancelled, not failed or exited.
-      const wasEnded = endAgentAsked.current.delete(sessionId);
-      if (wasEnded) onAgentEnded?.(sessionId);
-      const alreadySettled = settledByExit.current.delete(sessionId);
-      dropBackgroundTurn(sessionId);
-      unsettledTurn.current.delete(sessionId);
-      agentFailures.clear(sessionId);
-      forgetStopAsked(sessionId);
-      const pendingPrompt = lastPromptRef.current.get(sessionId);
-      const emptyCommandId =
-        !wasEnded &&
-        !error &&
-        stopReason === 'end_turn' &&
-        pendingPrompt &&
-        goesAsTyped(sessionId, pendingPrompt.message)
-          ? pendingPrompt.message.id
-          : undefined;
-      updateNow(sessionId, (prev) => {
-        const closed = closeTurn(prev, Date.now(), error ? undefined : stopReason);
-        return emptyCommandId ? markEmptyCommandReply(closed, emptyCommandId) : closed;
-      });
-      saveSoon?.(sessionId);
-      if (isPrivateSession(sessionId)) onPrivateTurnEnd?.(sessionId);
-      // Only a private session's agent is launched to report credits; an ordinary one's text is its own.
-      const refusal = isPrivateSession(sessionId)
-        ? privateTurnRefusal(
-            error,
-            privateSessionCapOf(sessions.find((candidate) => candidate.id === sessionId) ?? {}),
-          )
-        : null;
-      if (refusal) {
-        onTurnSettled?.(sessionId, { how: 'failed' });
-        // The panel above the composer says credits ran out; a failure notice would only repeat it.
-        handBackRefused(sessionId);
-        if ('creditsOut' in refusal) onPrivateCreditsOut?.(sessionId, refusal.creditsOut);
-        else reportError(refusal.report);
-        onAttention?.(sessionId, 'failed');
-        return;
-      }
-      const authMethods = parseAuthRequired(error);
-      if (authMethods) {
-        onTurnSettled?.(sessionId, { how: 'failed' });
-        handBackForSignIn(sessionId, authMethods);
-        return;
-      }
-      const sent = lastPromptRef.current.get(sessionId);
-      lastPromptRef.current.delete(sessionId);
-      if (error && sent) {
-        failedPromptRef.current.set(sessionId, sent);
-        // `acp.prompt` returns on write, so the turn may have failed before the agent read
-        // anything: the tools context is due again, for the retry or the next message.
-        if (sent.toolsContext) toolsContextDueRef.current.set(sessionId, sent.toolsContext);
-      } else failedPromptRef.current.delete(sessionId);
-      const notice = turnEndNotice(stopReason, error);
-      // Written before anything else reacts, so the end is recorded even if a reaction throws.
-      if (!alreadySettled) onTurnSettled?.(sessionId, wasEnded ? { how: 'cancelled' } : settledEnd(stopReason, notice, error));
-      if (error && onTurnFailed) onTurnFailed(sessionId, error);
-      else if (notice) reportError(notice);
-      // A turn the user cancelled needs no notification: they were there.
-      if (stopReason !== 'cancelled') onAttention?.(sessionId, notice ? 'failed' : 'finished');
-    }),
+    onTurnEnd: unlessStopped((sessionId, result: TurnResult) => finishTurn(sessionId, result)),
     onExit: unlessStopped((sessionId, code: number | null) => {
-      // An exit ends a turn only when one is still unsettled; read from the ref, not the last render.
       const endedATurn = unsettledTurn.current.delete(sessionId);
       const wasEnded = endAgentAsked.current.delete(sessionId);
       if (wasEnded) onAgentEnded?.(sessionId);
@@ -553,9 +553,8 @@ export function useAcpEngine({
       markPreparing(sessionId, false);
       agentFailures.clear(sessionId);
       forgetStopAsked(sessionId);
-      updateNow(sessionId, closeTurn);
+      updateNow(sessionId, (prev) => closeTurn(clearPendingPrompts(prev)));
       saveSoon?.(sessionId);
-      // The agent leaves no more updates: the cards it showed are the ones marked unanswered.
       elicitations.abandon(sessionId);
       patchSession(sessionId, { status: 'terminated', endedAt: Date.now(), exitCode: code });
       if (endedATurn) {
@@ -565,6 +564,70 @@ export function useAcpEngine({
     }),
     onError: reportError,
   });
+
+  function finishTurn(sessionId: string, { stopReason, error }: TurnResult) {
+    // End agent is the user's own stop: its turn end reads cancelled, not failed or exited.
+    const wasEnded = endAgentAsked.current.delete(sessionId);
+    if (wasEnded) onAgentEnded?.(sessionId);
+    const alreadySettled = settledByExit.current.delete(sessionId);
+    dropBackgroundTurn(sessionId);
+    unsettledTurn.current.delete(sessionId);
+    agentFailures.clear(sessionId);
+    forgetStopAsked(sessionId);
+    const pendingPrompt = lastPromptRef.current.get(sessionId);
+    const emptyCommandId =
+      !wasEnded &&
+      !error &&
+      stopReason === 'end_turn' &&
+      pendingPrompt &&
+      goesAsTyped(sessionId, pendingPrompt.message)
+        ? pendingPrompt.message.id
+        : undefined;
+    const isV2 = protocolRef.current.get(sessionId) === 'v2';
+    updateNow(sessionId, (prev) => {
+      const closed = closeTurn(prev, Date.now(), error ? undefined : stopReason, isV2);
+      return emptyCommandId ? markEmptyCommandReply(closed, emptyCommandId) : closed;
+    });
+    saveSoon?.(sessionId);
+    if (isPrivateSession(sessionId)) onPrivateTurnEnd?.(sessionId);
+    // Only a private session's agent is launched to report credits; an ordinary one's text is its own.
+    const refusal = isPrivateSession(sessionId)
+      ? privateTurnRefusal(
+          error,
+          privateSessionCapOf(sessions.find((candidate) => candidate.id === sessionId) ?? {}),
+        )
+      : null;
+    if (refusal) {
+      onTurnSettled?.(sessionId, { how: 'failed' });
+      // The panel above the composer says credits ran out; a failure notice would only repeat it.
+      handBackRefused(sessionId);
+      if ('creditsOut' in refusal) onPrivateCreditsOut?.(sessionId, refusal.creditsOut);
+      else reportError(refusal.report);
+      onAttention?.(sessionId, 'failed');
+      return;
+    }
+    const authMethods = parseAuthRequired(error);
+    if (authMethods) {
+      onTurnSettled?.(sessionId, { how: 'failed' });
+      handBackForSignIn(sessionId, authMethods);
+      return;
+    }
+    const sent = lastPromptRef.current.get(sessionId);
+    lastPromptRef.current.delete(sessionId);
+    if (error && sent) {
+      failedPromptRef.current.set(sessionId, sent);
+      // `acp.prompt` returns on write, so the turn may have failed before the agent read
+      // anything: the tools context is due again, for the retry or the next message.
+      if (sent.toolsContext) toolsContextDueRef.current.set(sessionId, sent.toolsContext);
+    } else failedPromptRef.current.delete(sessionId);
+    const notice = turnEndNotice(stopReason, error);
+    // Written before anything else reacts, so the end is recorded even if a reaction throws.
+    if (!alreadySettled) onTurnSettled?.(sessionId, wasEnded ? { how: 'cancelled' } : settledEnd(stopReason, notice, error));
+    if (error && onTurnFailed) onTurnFailed(sessionId, error);
+    else if (notice) reportError(notice);
+    // A turn the user cancelled needs no notification: they were there.
+    if (stopReason !== 'cancelled') onAttention?.(sessionId, notice ? 'failed' : 'finished');
+  }
 
   settleBackgroundTurnRef.current = (sessionId, how) => {
     if (!backgroundTurnsRef.current.has(sessionId) || isStopped(sessionId)) return;
@@ -735,20 +798,12 @@ export function useAcpEngine({
       }
     }
     const hidden = toolsDue ? withToolsContext(carried, toolsDue) : carried;
-    if ((protocolRef.current.get(sessionId) ?? 'v1') === 'v2') {
-      updateNow(sessionId, (prev) =>
-        prev.map((m) => {
-          if (m.id === promptMessage.id) return withPendingPrompt(m);
-          if (m.role === 'user' && m.acpPending) {
-            const { acpPending: _pending, ...rest } = m;
-            return rest;
-          }
-          return m;
-        }),
-      );
+    const localMessageId = protocolRef.current.get(sessionId) === 'v2' ? promptMessage.id : undefined;
+    if (localMessageId) {
+      updateNow(sessionId, (prev) => prev.map((m) => m.id === localMessageId ? withPendingPrompt(m) : m));
     }
     try {
-      await acp.prompt(sessionId, hidden ? `${hidden}\n\n${promptMessage.content}` : promptMessage.content, promptMessage.attachments);
+      await acp.prompt(sessionId, hidden ? `${hidden}\n\n${promptMessage.content}` : promptMessage.content, promptMessage.attachments, localMessageId);
       markPreparing(sessionId, false);
       // Only now: a refused prompt leaves it due for the next message. A turn that fails
       // later puts it back (see `onTurnEnd`).
@@ -862,6 +917,10 @@ export function useAcpEngine({
     refusedChoicesRef.current.delete(session.id);
     // A resumed parent discards the child sessions and background snapshot it held.
     clearV2Runtime(session.id);
+    if (protocolRef.current.get(session.id) === 'v2' && transcriptOf(session.id)) {
+      updateNow(session.id, (prev) => settlePermissionCards(clearPendingPrompts(prev)));
+    }
+    protocolRef.current.delete(session.id);
     // Taken before the open starts: a later launch or stop supersedes this one.
     const gen = bumpLaunchGen(session.id);
     const isPrivate = privateModelIdOf(session) !== undefined;
@@ -884,6 +943,9 @@ export function useAcpEngine({
           return true;
         }
         if (isStopped(session.id)) return true;
+        clearV2Runtime(session.id);
+        unsettledTurn.current.delete(session.id);
+        if (protocolRef.current.get(session.id) === 'v2') updateNow(session.id, settlePermissionCards);
         if (message) updateNow(session.id, (prev) => withoutMessage(prev, message.id));
         elicitations.abandon(session.id);
         if (options.onOpenError) {
@@ -1014,7 +1076,7 @@ export function useAcpEngine({
     }
     // The replay's user chunks open turns only while the import is opening.
     replayingRef.current.add(id);
-    replayCompleteRef.current.delete(id);
+    childMarkers.current.set(id, new Set());
     let reopenedWith: AcpSessionInfo['reopenedWith'];
     let gen = 0;
     try {
@@ -1023,6 +1085,13 @@ export function useAcpEngine({
         async () => {
           const info = await acp.importSession(id, session.cwd, session.profileId, acpSessionId, toolsRoleOf(session, sessions) === 'coordinator');
           reopenedWith = info.reopenedWith;
+          if (info.protocol === 'v2' && isCurrentLaunch(id, gen) && !isStopped(id)) {
+            // Success confirms replay ended for every stream, even if a marker
+            // was missing. The last reply can still be streaming across the cut.
+            replayingRef.current.delete(id);
+            childMarkers.current.delete(id);
+            if (!info.isBusy) updateNow(id, (prev) => closeTurn(prev, Date.now(), undefined, true));
+          }
           return info;
         },
         { choices, applySafeMode: true, action: 'import', onOpenError },
@@ -1036,15 +1105,9 @@ export function useAcpEngine({
       // A deleted session has no transcript to close, and none may be written back;
       // a stopped one that is still listed still needs its last replay reply closed.
       if (isOpened) {
-        if (sessionsRef.current.some((s) => s.id === id)) updateNow(id, closeImportedTurn);
+        if (protocolRef.current.get(id) === 'v2') queued.flush();
+        else if (sessionsRef.current.some((s) => s.id === id)) updateNow(id, closeImportedTurn);
         if (reopenedWith === 'resume') patchSession(id, { historyElsewhere: true });
-        if (
-          reopenedWith === 'load' &&
-          protocolRef.current.get(id) === 'v2' &&
-          !replayCompleteRef.current.has(id)
-        ) {
-          reportError("The agent's history replay was cut off before it finished.");
-        }
       }
       return isOpened;
     } finally {
@@ -1052,7 +1115,7 @@ export function useAcpEngine({
       // import of the same id has its own.
       if (isCurrentLaunch(id, gen)) {
         replayingRef.current.delete(id);
-        replayCompleteRef.current.delete(id);
+        childMarkers.current.delete(id);
       }
     }
   };
@@ -1152,6 +1215,10 @@ export function useAcpEngine({
     updateNow(sessionId, (prev) => resolvePermissionCard(prev, cardId, optionId));
     // Typed answers only go with a card that asked questions; the card keeps none of them.
     acp.respondPermission(sessionId, card.requestId, optionId, card.questions ? answers : undefined).catch((error) => {
+      if ((error instanceof Error ? error.message : String(error)) === ELICITATION_GONE) {
+        updateNow(sessionId, (prev) => settlePermissionCards(reopenPermissionCard(prev, cardId), cardId));
+        return;
+      }
       if (isSessionGoneError(error)) {
         // The agent that asked is gone, so nobody waits: the card reads unanswered rather than offering buttons that cannot work.
         updateNow(sessionId, (prev) => settlePermissionCards(reopenPermissionCard(prev, cardId)));
@@ -1184,6 +1251,9 @@ export function useAcpEngine({
     settledByExit.current.delete(sessionId);
     // The backend cancels the open requests, and the agent's later events (its exit) are ignored.
     elicitations.abandon(sessionId);
+    if (protocolRef.current.get(sessionId) === 'v2' && transcriptOf(sessionId)) {
+      updateNow(sessionId, (prev) => settlePermissionCards(clearPendingPrompts(prev)));
+    }
     stoppedRef.current.add(sessionId);
     // Its agent process is ending: a later reopen notes the path again.
     toolsContextDueRef.current.delete(sessionId);
@@ -1194,7 +1264,7 @@ export function useAcpEngine({
     if (!replayingRef.current.has(sessionId)) bumpLaunchGen(sessionId);
     // A stopped import no longer replays: if the session is resumed, its updates fold normally.
     replayingRef.current.delete(sessionId);
-    replayCompleteRef.current.delete(sessionId);
+    childMarkers.current.delete(sessionId);
     protocolRef.current.delete(sessionId);
     // Stopped while opening: it is no longer starting, so its row can be deleted before the open settles.
     markStarting(sessionId, false);
@@ -1213,10 +1283,8 @@ export function useAcpEngine({
   };
 
   /**
-   * Stops the agent's current turn. ACP asks the client to answer the
-   * permission requests it is still waiting on as cancelled; an agent blocked
-   * on one would otherwise never end the turn. While the agent is still
-   * starting, stopping ends the session instead.
+   * Stop only foreground work in v2. The agent cancels each affected request.
+   * A v1 agent can block until the client answers its outstanding questions.
    */
   const interrupt = (sessionId: string, messages: ChatMessage[] | undefined) => {
     // The prompt has not gone out yet (its checkpoint is still being taken): it never will.
@@ -1241,6 +1309,10 @@ export function useAcpEngine({
       backgroundTurnCancelRef.current.add(sessionId);
       armBackgroundSettle(sessionId, CANCEL_SETTLE_MS, 'cancelled');
     }
+    if (protocolRef.current.get(sessionId) === 'v2') {
+      void acp.cancel(sessionId).catch(reportFailure('Failed to stop the agent'));
+      return;
+    }
     for (const card of pendingCardsInTurn(messages ?? [])) {
       if (card.requestId === undefined) continue;
       acp.respondPermission(sessionId, card.requestId, null).then(
@@ -1264,7 +1336,7 @@ export function useAcpEngine({
   /** Cancels ACP v2 work that advertises its own cancel capability. */
   const cancelWork = (sessionId: string, kind: string, itemId: string, childSessionId?: string) =>
     acp.cancelWork(sessionId, kind, itemId, childSessionId).then(() => {
-      if (kind === 'tool_call' || kind === 'terminal') {
+      if (!childSessionId && (kind === 'tool_call' || kind === 'terminal')) {
         updateNow(sessionId, (prev) => clearWorkCancel(prev, kind, itemId));
       }
     });
@@ -1355,7 +1427,13 @@ export function useAcpEngine({
     const unsent = { text: message.content, attachments: message.attachments, context };
     let isTaken: boolean;
     if (session.status !== 'terminated') {
-      isTaken = await prompt(sessionId, message, context);
+      // The previous request may still receive a late v2 response. Give the
+      // retry its own correlation ID while keeping one row and its checkpoint.
+      const retry = protocolRef.current.get(sessionId) === 'v2' ? { ...message, id: createId('msg') } : message;
+      if (retry !== message) {
+        updateNow(sessionId, (prev) => prev.map((m) => m.id === message.id ? retry : m));
+      }
+      isTaken = await prompt(sessionId, retry, context);
     } else {
       // Prompting an exited agent would only fail: the session is reopened with the message, which the
       // reopening shows again, so the old one goes first.

@@ -1,6 +1,6 @@
 import type { ActionCard, ChatMessage, Session } from '../types';
 import { lastAgentText, openFormPrompt } from './compare-column';
-import { pendingCardsInTurn } from './acp-events';
+import { pendingPermission } from './acp-events';
 import { hasPendingElicitation } from './acp-elicitation';
 import { isListed } from './session-helpers';
 import type { Status } from '../components/ui/StatusLine';
@@ -176,10 +176,7 @@ export function othersToStop(run: CompareRun, winnerId: string, isBusy: (id: str
   );
 }
 
-/** The newest permission request of the current turn still waiting for an answer. */
-export function pendingPermission(messages: readonly ChatMessage[]): ActionCard | null {
-  return pendingCardsInTurn(messages).at(-1) ?? null;
-}
+export { pendingPermission };
 
 /** Toggles `agentId` in the selection. Adding stops at MAX_COMPARE_AGENTS; removing always works. */
 export function pickableAgentIds(selected: readonly string[], agentId: string): string[] {
@@ -213,7 +210,7 @@ export function rowFactsOf(run: CompareRun, { isBusy, transcripts, failedTurns, 
       session,
       isBusy: isBusyNow,
       hasStarted: Boolean(session.acpSessionId) || messages.some((message) => message.role === 'agent'),
-      pendingCard: isLive && isBusyNow ? pendingPermission(messages) : null,
+      pendingCard: isLive ? pendingPermission(messages, isBusyNow) : null,
       hasOpenForm: isLive && hasPendingElicitation(messages),
       needsSignIn: signInNeeded.has(session.id),
       failed: session.id in failedTurns || exitedBadly,

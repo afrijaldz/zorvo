@@ -1,7 +1,7 @@
 //! Lists an agent's sessions for a folder, so the draft can offer to continue
 //! one that Zorvo does not know.
 //!
-//! One short-lived agent process reads every `session/list` page: a cursor
+//! One agent process reads every `session/list` page: a cursor
 //! never leaves the backend and is never reused across processes. Each
 //! `SessionInfo` is validated here, since every field comes from the agent.
 
@@ -52,16 +52,13 @@ pub struct ListedSessions {
 }
 
 impl AcpManager {
-    /// Lists the agent's sessions in `cwd`, in one short-lived process that is
-    /// ended whatever the outcome. The agent's entries are validated here:
-    /// anything the UI must not see is dropped.
+    /// Borrow the signed-in agent if available. Otherwise read all pages in
+    /// one short-lived process and end it regardless of the result.
     pub fn list_sessions(&self, cwd: &str, launch: &AcpLaunch) -> Result<ListedSessions, String> {
         validate_cwd(cwd)?;
-        let (connection, init) = self.connect(cwd, launch)?;
+        let (connection, init) = self.session_agent(cwd, launch)?;
         let version = AcpVersion::selected(&init)?;
-        let result = read_pages(&connection, cwd, version, &init);
-        connection.kill();
-        result
+        read_pages(&connection, cwd, version, &init)
     }
 }
 

@@ -58,14 +58,14 @@ function fakeSignIn(overrides: Partial<SettingsSignIn> = {}): SettingsSignIn {
 }
 
 /** An agent's row in use, installed by Zorvo, as Settings draws it. */
-function rowFor(signIn: SettingsSignIn, agentName = "Claude Agent") {
+function rowFor(signIn: SettingsSignIn, agentName = "Claude Agent", runningSessionCount = 0) {
   return (
     <ul>
       <AgentCatalogRow
         agent={makeCatalogAgent({ id: "claude-acp", name: agentName, version: "1.2.0", status: "by_zorvo" })}
         isInUse
         plan={null}
-        runningSessionCount={0}
+        runningSessionCount={runningSessionCount}
         removeError={null}
         signIn={signIn}
         onAdd={() => {}}
@@ -345,6 +345,139 @@ function setupHook(
 const PROBED = { modes: null, models: null, configOptions: [], commands: [], signInChecked: true, canListSessions: false };
 const authRequiredError = (methods: unknown[]) => `ACP_AUTH_REQUIRED:${JSON.stringify(methods)}`;
 const claudeMethods = [{ id: "claude-ai-login", name: "Claude Subscription", type: "terminal" }];
+
+describe("ACP v2 sign-out from Settings", () => {
+  it("announces the risk to open sessions before signing out", () => {
+    const logout = vi.fn();
+    render(rowFor(fakeSignIn({ stateOf: () => "ready", signOutFor: () => logout }), "Claude Agent", 1));
+    checkSignInItem();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" }));
+    const confirm = screen.getByRole("button", { name: "Sign out" });
+    expect(confirm).toHaveFocus();
+    expect(confirm).toHaveAccessibleDescription("Sign out of Claude Agent? This may interrupt open sessions.");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(logout).not.toHaveBeenCalled();
+  });
+
+  it("asks before signing out, then updates the row and sidebar only when the agent confirms", async () => {
+    let finish!: () => void;
+    const spy = vi.spyOn(internals(), "invoke").mockImplementation((cmd) =>
+      cmd === "acp_logout"
+        ? new Promise((resolve) => { finish = () => resolve({ authMethods: claudeMethods }); })
+        : Promise.resolve({ ...PROBED, canLogout: true }),
+    );
+    const { hook, sync, sidebarState } = setupHook();
+    const settings = () => hook.result.current.settingsSignIn;
+    act(() => settings().check("claude-acp"));
+    await waitFor(() => expect(settings().checkOf("claude-acp").phase).toBe("done"));
+    sync();
+    const { rerender } = renderRow(settings());
+    const ask = () => {
+      checkSignInItem();
+      fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" }));
+      expect(screen.getByRole("button", { name: "Sign out" })).toHaveFocus();
+    };
+    ask();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(argsOf(spy, "acp_logout")).toHaveLength(0);
+    ask();
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    rerender(rowFor(settings()));
+    expect(screen.getByRole("status")).toHaveTextContent("Signing out");
+    expect(checkSignInItem()).toBeDisabled();
+    expect(sidebarState("claude-acp")).toBe("ready");
+    expect(argsOf(spy, "acp_logout")).toEqual([{ profileId: "claude-acp", cwd: CWD }]);
+    await act(async () => finish());
+    sync();
+    expect(sidebarState("claude-acp")).toBe("needed");
+    expect(settings().signOutFor?.("claude-acp")).toBeUndefined();
+    expect(settings().methodsOf("claude-acp").map((m) => m.id)).toEqual(["claude-ai-login"]);
+  });
+
+  it("keeps the agent ready on logout failure and keeps the agent's error out of the row", async () => {
+    const spy = vi.spyOn(internals(), "invoke").mockImplementation((cmd) =>
+      cmd === "acp_logout"
+        ? Promise.reject("secret backend details")
+        : Promise.resolve({ reportsStatus: true, signInChecked: true, canLogout: true }),
+    );
+    const { hook, sync, sidebarState } = setupHook({ agentOptions: { "claude-acp": KNOWN_OPTIONS } });
+    const settings = () => hook.result.current.settingsSignIn;
+    act(() => settings().sweep(["claude-acp"]));
+    await waitFor(() => expect(settings().reportsStatusOf("claude-acp")).toBe(true));
+    sync();
+    const logout = settings().signOutFor?.("claude-acp");
+    expect(logout).toBeTypeOf("function");
+    await act(async () => { logout?.(); logout?.(); });
+    expect(argsOf(spy, "acp_logout")).toHaveLength(1);
+    expect(sidebarState("claude-acp")).toBe("ready");
+    renderRow(settings());
+    expect(screen.getByRole("status")).toHaveTextContent("Could not sign out of Claude Code");
+    expect(document.body).not.toHaveTextContent("secret backend details");
+  });
+
+  it("makes a fresh v2 login eligible immediately and retires its signed-in request on success", async () => {
+    const spy = vi.spyOn(internals(), "invoke").mockResolvedValue(null);
+    const { hook, sync, signIn, dismiss } = setupHook({
+      authRequest: { profileId: "claude-acp", cwd: CWD, methods: [googleLogin], status: "signed-in" },
+    });
+    const forgetSignIn = vi.fn();
+    Object.assign(signIn, { agentLogin: { signedIn: { profileId: "claude-acp", cwd: CWD }, forgetSignIn } });
+    act(() => hook.result.current.status.markSignedIn("claude-acp"));
+    sync();
+    await act(async () => hook.result.current.settingsSignIn.signOutFor?.("claude-acp")?.());
+    expect(argsOf(spy, "acp_logout")).toEqual([{ profileId: "claude-acp", cwd: CWD }]);
+    expect(forgetSignIn).toHaveBeenCalledWith("claude-acp");
+    expect(dismiss).toHaveBeenCalledOnce();
+  });
+
+  it("does not offer logout for v1, an absent advertisement, or a different workspace", async () => {
+    const spy = vi.spyOn(internals(), "invoke").mockResolvedValue(PROBED);
+    const { hook, sync, signIn } = setupHook();
+    Object.assign(signIn, { agentLogin: { signedIn: { profileId: "claude-acp", cwd: "/other" } } });
+    act(() => hook.result.current.settingsSignIn.check("claude-acp"));
+    await waitFor(() => expect(hook.result.current.settingsSignIn.checkOf("claude-acp").phase).toBe("done"));
+    sync();
+    renderRow(hook.result.current.settingsSignIn);
+    checkSignInItem();
+    expect(screen.queryByRole("menuitem", { name: "Sign out" })).toBeNull();
+    expect(argsOf(spy, "acp_logout")).toHaveLength(0);
+  });
+
+  it("does not dismiss a different folder's request after sign-out", async () => {
+    const request: AuthRequest = {
+      profileId: "claude-acp", cwd: "/other", methods: [googleLogin], status: "signed-in",
+      pending: { sessionId: "other", text: "Keep this message" },
+    };
+    vi.spyOn(internals(), "invoke").mockImplementation((cmd) =>
+      Promise.resolve(cmd === "acp_logout" ? { authMethods: claudeMethods } : { ...PROBED, canLogout: true }),
+    );
+    const { hook, sync, dismiss } = setupHook({ authRequest: request });
+    const settings = () => hook.result.current.settingsSignIn;
+    act(() => settings().check("claude-acp"));
+    await waitFor(() => expect(settings().checkOf("claude-acp").phase).toBe("done"));
+    sync();
+    await act(async () => settings().signOutFor?.("claude-acp")?.());
+    expect(dismiss).not.toHaveBeenCalled();
+    sync();
+    expect(settings().methodsOf("claude-acp").map((method) => method.id)).toEqual(["claude-ai-login"]);
+    renderRow(settings());
+    expect(screen.getByRole("status")).toHaveTextContent("Signed out of Claude Code.");
+  });
+
+  it("ignores a sweep's stale signed-out answer even after a successful v2 login has dismissed its panel", async () => {
+    let reject!: (reason: unknown) => void;
+    vi.spyOn(internals(), "invoke").mockReturnValue(new Promise((_, fail) => { reject = fail; }));
+    const { hook, sync, sidebarState, signIn } = setupHook({ agentOptions: { "claude-acp": KNOWN_OPTIONS } });
+    act(() => hook.result.current.settingsSignIn.sweep(["claude-acp"]));
+    act(() => hook.result.current.status.markSignedIn("claude-acp"));
+    Object.assign(signIn, { agentLogin: { signedIn: { profileId: "claude-acp", cwd: CWD } } });
+    sync();
+    await act(async () => reject(authRequiredError(claudeMethods)));
+    sync();
+    expect(sidebarState("claude-acp")).toBe("ready");
+    expect(hook.result.current.settingsSignIn.signOutFor?.("claude-acp")).toBeTypeOf("function");
+  });
+});
 
 describe("Check sign-in", () => {
   it("shows Ready in the row and the sidebar once the agent shows someone signed in", async () => {
@@ -948,7 +1081,7 @@ describe("a sign-in started from Settings", () => {
     act(() => hook.result.current.startSignIn({ profileId: "claude-acp", cwd: CWD, methods: googleMethods }, "oauth-personal"));
     await waitFor(() => expect(hook.result.current.auth.authRequest?.status).toBe("signed-in"));
 
-    expect(argsOf(spy, "acp_authenticate")).toEqual([{ profileId: "claude-acp", cwd: CWD, methodId: "oauth-personal" }]);
+    expect(argsOf(spy, "acp_authenticate")).toEqual([{ profileId: "claude-acp", cwd: CWD, methodId: "oauth-personal", authId: expect.stringMatching(/^auth:/) }]);
     expect(onSignedIn).toHaveBeenCalledWith("claude-acp");
     expect(focus).not.toHaveBeenCalled();
   });
@@ -1085,7 +1218,7 @@ describe("Try again after a failed login from Settings", () => {
     act(() => hook.result.current.retryStart());
     await waitFor(() => expect(hook.result.current.auth.authRequest?.status).toBe("signed-in"));
 
-    const sent = { profileId: "claude-acp", cwd: CWD, methodId: "oauth-personal" };
+    const sent = { profileId: "claude-acp", cwd: CWD, methodId: "oauth-personal", authId: expect.stringMatching(/^auth:/) };
     expect(argsOf(spy, "acp_authenticate")).toEqual([sent, sent]);
   });
 });

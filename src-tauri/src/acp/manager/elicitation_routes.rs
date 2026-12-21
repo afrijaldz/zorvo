@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use serde_json::{json, Value};
 
-use super::routing::answer;
+use super::routing::{answer, note_resume_event, request_route};
 use super::{AcpEvent, AcpEventSink, AcpManager, Routes};
 use crate::acp::connection::AcpConnection;
 use crate::acp::elicitation::{parse_request, validate, Elicitation, Pending, PendingState};
@@ -269,7 +269,8 @@ pub(super) fn route_create(
     };
     let view = elicitation.view();
     let kept = routes.lock().ok().and_then(|mut routes| {
-        let session_id = session_for(&routes, connection_key, &params)?;
+        let (session_id, child_session_id) = session_for(&routes, connection_key, &params)?;
+        note_resume_event(&mut routes, connection_key, &session_id, None);
         let key = routes.elicitations.insert(Pending {
             app_session_id: session_id.clone(),
             connection: connection.clone(),
@@ -278,11 +279,12 @@ pub(super) fn route_create(
             elicitation,
             state: PendingState::Open,
         });
-        Some((session_id, key))
+        Some((session_id, child_session_id, key))
     });
     match kept {
-        Some((session_id, key)) => sink(AcpEvent::Elicitation {
+        Some((session_id, child_session_id, key)) => sink(AcpEvent::Elicitation {
             session_id,
+            child_session_id,
             key,
             view,
         }),
@@ -293,15 +295,13 @@ pub(super) fn route_create(
 /// The app session a request is for: its `sessionId` once routed, else the
 /// session this connection is opening (the request came before the answer
 /// that routes it, or names it by `requestId`).
-fn session_for(routes: &Routes, connection_key: u64, params: &Value) -> Option<String> {
-    if let Some(acp_id) = params["sessionId"].as_str() {
-        let key = (connection_key, acp_id.to_string());
-        if let Some(session) = routes.by_acp_id.get(&key) {
-            return Some(session.clone());
-        }
-        if let Some(child) = routes.children.get(&key) {
-            return Some(child.app_session_id.clone());
-        }
+fn session_for(
+    routes: &Routes,
+    connection_key: u64,
+    params: &Value,
+) -> Option<(String, Option<String>)> {
+    if let Some(route) = request_route(routes, connection_key, params) {
+        return Some((route.app_session_id, route.child_session_id));
     }
     // No session id, or one the answer has not routed yet: the request may belong to the
     // session this connection is opening. Guess only when no registered session shares the
@@ -316,7 +316,12 @@ fn session_for(routes: &Routes, connection_key: u64, params: &Value) -> Option<S
     }
     routes.opening.get(&connection_key).and_then(|opening| {
         if opening.len() == 1 {
-            opening.iter().next().cloned()
+            let id = opening.iter().next()?;
+            // A login can only initiate URL consent for that auth/login request.
+            if id.starts_with("auth:") && !routes.accepts_login_url(id, params) {
+                return None;
+            }
+            Some((id.clone(), None))
         } else {
             None
         }

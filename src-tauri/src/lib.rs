@@ -513,7 +513,16 @@ pub fn run() {
                 }
                 browser_commands::forget(&app, session_id);
             }
-            let _ = app.emit(ACP_EVENT, event_payload(&event));
+            let payload = event_payload(&event);
+            if payload["sessionId"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("auth:"))
+            {
+                // Login consent is ephemeral and only belongs in the sign-in window.
+                let _ = app.emit_to("main", "acp-auth-event", payload);
+            } else {
+                let _ = app.emit(ACP_EVENT, payload);
+            }
         }
     }));
     // Agent tools accept a session's token only from its agent process or
@@ -848,6 +857,8 @@ pub fn run() {
             acp::commands::acp_import_session,
             acp::commands::acp_list_sessions,
             acp::commands::acp_authenticate,
+            acp::commands::acp_cancel_authentication,
+            acp::commands::acp_logout,
             acp::commands::acp_probe_agent,
             acp::commands::acp_probe_sign_in,
             acp::commands::acp_fork_session,

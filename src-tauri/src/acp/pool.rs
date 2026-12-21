@@ -46,6 +46,17 @@ pub struct PoolKey {
 }
 
 impl PoolKey {
+    /// Signing in changes the identity for every tool scope of this launch.
+    /// It must leave other folders, profiles, versions and environments alone.
+    pub(super) fn same_launch(&self, other: &Self) -> bool {
+        self.cwd == other.cwd
+            && self.program == other.program
+            && self.args == other.args
+            && self.env_hash == other.env_hash
+            && self.protocol == other.protocol
+            && self.protocol_cache_key == other.protocol_cache_key
+    }
+
     pub fn from_launch(cwd: &str, launch: &AcpLaunch, tools_scope: u8) -> Self {
         let canonical_cwd = Path::new(cwd)
             .canonicalize()
@@ -219,6 +230,14 @@ impl IdlePool {
         }
         self.entries = kept;
         evicted
+    }
+
+    /// Drop stale idle identities across tool scopes after a successful login.
+    pub(super) fn evict_launch(&mut self, key: &PoolKey) -> Vec<Arc<AcpConnection>> {
+        self.entries
+            .extract_if(.., |entry| entry.key.same_launch(key))
+            .map(|entry| entry.connection)
+            .collect()
     }
 
     /// Removes and returns all parked connections matching `program` (e.g. after sign-in/setup).

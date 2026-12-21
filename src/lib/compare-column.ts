@@ -33,6 +33,10 @@ function proseLine(text: string): string {
   return oneLine(withoutMarkdownMarks(text));
 }
 
+function fromChild(id: string, prompt: string): string {
+  return `Subagent ${escapeVisible(id)} · ${prompt}`;
+}
+
 /** The agent's newest words in a chat, as plain text; null when it has said nothing yet. */
 export function lastAgentText(messages: readonly ChatMessage[]): string | null {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -48,7 +52,9 @@ export function lastAgentText(messages: readonly ChatMessage[]): string | null {
 export function openFormPrompt(messages: readonly ChatMessage[]): string | null {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const elicitation = messages[index].elicitation;
-    if (elicitation?.status === 'pending') return proseLine(elicitation.message ?? '') || null;
+    if (elicitation?.status !== 'pending') continue;
+    const prompt = proseLine(elicitation.message ?? '');
+    return elicitation.childSessionId ? fromChild(elicitation.childSessionId, prompt) : prompt || null;
   }
   return null;
 }
@@ -73,6 +79,10 @@ export type ColumnRequest =
  */
 export function columnRequest(pendingCard: ActionCard | null, formPrompt: string | null): ColumnRequest | null {
   if (pendingCard) {
+    // A one-line approval would hide which subagent is asking and why.
+    if (pendingCard.childSessionId) {
+      return { kind: 'open', line: fromChild(pendingCard.childSessionId, oneLine(pendingCard.prompt)) };
+    }
     const questions = usableQuestions(pendingCard.questions);
     if (questions) return { kind: 'open', line: oneLine(questions[0]?.question ?? pendingCard.prompt) };
     const options = pendingCard.options ?? [];

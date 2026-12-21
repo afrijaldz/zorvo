@@ -33,8 +33,12 @@ export interface PermissionRequestPayload {
   requestId: string | number;
   toolCall: unknown;
   options: unknown;
-  /** v2's supporting copy, when the agent sends it. */
+  protocol?: 'v1' | 'v2';
+  childSessionId?: string;
+  /** v2 request text belongs to the question, independently of any tool title. */
+  title?: string;
   description?: string;
+  subject?: unknown;
 }
 
 export type Json = Record<string, unknown>;
@@ -816,23 +820,20 @@ export function applyPermissionRequest(
   payload: PermissionRequestPayload,
   ctx: AcpReducerContext,
 ): ChatMessage[] {
-  // A replayed or duplicated request is the same question, not a new one:
-  // one request renders one card. Only a card still waiting in this turn can
-  // be its duplicate: JSON-RPC ids restart with each agent process, so a
-  // reopened session reuses the ids of answered cards. A request without an
-  // id cannot be matched.
-  if (
-    payload.requestId !== undefined &&
-    pendingCardsInTurn(messages).some((card) => card.requestId === payload.requestId)
-  ) {
-    return messages;
-  }
+  // Only an unanswered request can be a duplicate. V2 background requests
+  // may still be pending after a new prompt. IDs can be reused after a reply.
+  const v2 = payload.protocol === 'v2';
+  const duplicate = v2
+    ? messages.some(({ actionCard }) => isPendingRequest(actionCard) && actionCard.requestId === payload.requestId)
+    : pendingCardsInTurn(messages).some((card) => card.requestId === payload.requestId);
+  if (duplicate) return messages;
   const toolCall = isObject(payload.toolCall) ? payload.toolCall : {};
   const rawInput = isObject(toolCall.rawInput) ? toolCall.rawInput : {};
-  const title = str(toolCall.title) ?? 'The agent asks for permission';
+  const toolTitle = str(toolCall.title);
+  const title = str(payload.title)?.trim() || toolTitle || 'The agent asks for permission';
   const description = str(payload.description)?.trim();
   const cwd = str(rawInput.cwd);
-  const prompt = [title, description, cwd ? `Working folder: ${cwd}` : undefined]
+  const prompt = [title, description, toolTitle !== title ? toolTitle : undefined, cwd ? `Working folder: ${cwd}` : undefined]
     .filter((line): line is string => Boolean(line))
     .join('\n\n');
   // Qwen Code's ask_user_question: a request that does not parse stays a plain card.
@@ -849,6 +850,8 @@ export function applyPermissionRequest(
     timestamp: ctx.now,
     options: toChoices(payload.options),
     requestId: payload.requestId,
+    ...(v2 ? { permissionProtocol: 'v2' as const } : {}),
+    ...(str(payload.childSessionId) ? { childSessionId: payload.childSessionId } : {}),
     ...(typeof toolCall.toolCallId === 'string' ? { toolCallId: toolCall.toolCallId } : {}),
     ...(questions ? { questions } : {}),
     ...(edits ? { edits } : {}),
@@ -875,8 +878,7 @@ const isPendingRequest = (card: ActionCard | undefined): card is ActionCard =>
 
 /**
  * The unanswered cards of the current turn (after the last user message),
- * oldest first: only that turn can hold one, so the walk stops there instead
- * of scanning the whole transcript.
+ * oldest first. Use this for actions restricted to the current turn.
  */
 export function pendingCardsInTurn(messages: readonly ChatMessage[]): ActionCard[] {
   const cards: ActionCard[] = [];
@@ -887,9 +889,19 @@ export function pendingCardsInTurn(messages: readonly ChatMessage[]): ActionCard
   return cards;
 }
 
-/** Whether the agent waits on the user to answer a request in the current turn. */
-export function isAwaitingPermission(messages: readonly ChatMessage[]): boolean {
-  return pendingCardsInTurn(messages).length > 0;
+/** V1 permissions belong to a busy turn. V2 permissions can outlive it. */
+export function pendingPermission(messages: readonly ChatMessage[], busy = true): ActionCard | null {
+  let inTurn = busy;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const { role, actionCard } = messages[i];
+    if (role === 'user') inTurn = false;
+    if (isPendingRequest(actionCard) && (inTurn || actionCard.permissionProtocol === 'v2')) return actionCard;
+  }
+  return null;
+}
+
+export function isAwaitingPermission(messages: readonly ChatMessage[], busy = true): boolean {
+  return pendingPermission(messages, busy) !== null;
 }
 
 /**
@@ -915,7 +927,7 @@ export function cancelPermissionRequest(
   requestId: string | number,
 ): ChatMessage[] {
   const matches = (card: ActionCard | undefined) =>
-    card?.status === 'pending' && card.requestId !== undefined && String(card.requestId) === String(requestId);
+    isPendingRequest(card) && card.requestId === requestId;
   if (!messages.some((message) => matches(message.actionCard))) return messages;
   return messages.map((message) => {
     const card = message.actionCard;
@@ -977,17 +989,22 @@ function settleTools(tools: ToolExecution[] | undefined): ToolExecution[] | unde
 }
 
 /**
- * Ends the agent's turn: the last reply is complete and permission requests
- * that were never answered can no longer be (the agent stopped waiting).
+ * Ends the agent's turn. A v2 foreground idle does not settle pending
+ * permission requests. Only their own cancellation, answer or exit does.
  *
  * Tools still running keep their real state: a live turn can end while one is
  * genuinely running (the user stopped it, or it runs in the background).
  * `stopReason` `end_turn` marks the last reply `endedNormally`.
  */
-export function closeTurn(messages: ChatMessage[], now: number = Date.now(), stopReason?: string): ChatMessage[] {
+export function closeTurn(
+  messages: ChatMessage[],
+  now: number = Date.now(),
+  stopReason?: string,
+  preservePendingPermissions = false,
+): ChatMessage[] {
   const lastIndex = messages.length - 1;
   return messages.map((message, index) => {
-    const card = isPendingRequest(message.actionCard)
+    const card = !preservePendingPermissions && isPendingRequest(message.actionCard)
       ? { ...message.actionCard, status: 'rejected' as const }
       : message.actionCard;
     const isLastReply =

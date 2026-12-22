@@ -94,6 +94,17 @@ describe("the motion guide", () => {
     }
   });
 
+  it("asks for what the first agent check showed was missed", () => {
+    const guide = MOTION_GUIDE.replace(/\s+/g, " ");
+    const report = guide.slice(guide.indexOf("**Report**"), guide.indexOf("## Choose the engine"));
+    expect(report).toContain("which engine you used");
+    const read = guide.slice(guide.indexOf("**Read first**"), guide.indexOf("**Ask once**"));
+    expect(read).toContain("fonts and colours");
+    expect(guide).toContain("Set the text in the fonts the project already uses");
+    expect(guide).toContain("At a cut, the old scene's text is gone before the new one's arrives");
+    expect(guide).not.toContain("so scenes flow");
+  });
+
   it("names no stage 2 feature yet", () => {
     expect(MOTION_GUIDE).not.toMatch(/\bfindings?\b|\baccept\b/);
   });

@@ -8,12 +8,12 @@ instead (see "Choose the engine").
 ## Work in this order
 
 1. **Read first**: the project's design system (the last line of this guide names the ones Zorvo
-   found) and the product's real material: its logo, screenshots, and words from the repository or
-   the user.
+   found) and the product's real material: its logo, fonts and colours, screenshots, and words from
+   the repository or the user.
 2. **Ask once** when a fact is missing, with every question in one message. When the user asked for
    narration, your draft of it goes in that same message. Never invent a number, a logo, a quote or
    a person: a missing fact is a placeholder that reads as one, such as `[price]`.
-3. **Choose the engine** (next section) and say which in one line of your reply.
+3. **Choose the engine** (next section).
 4. **Storyboard**: write `scenes` in `motion.json` before the page. One idea per scene, a hook in the
    first two seconds, the product's name and the next step at the end.
 5. **Build** the page with the project's look and real assets. Show it with `show_artifact` and
@@ -22,7 +22,7 @@ instead (see "Choose the engine").
 6. **Check stills**: one time inside each scene, after its entrance has settled (see "Check, then
    render"). Fix what you see, then check again.
 7. **Render** every format and follow the render until it is done.
-8. **Report**: where the files are, and what you checked.
+8. **Report**: where the files are, which engine you used and why in one line, and what you checked.
 
 ## Choose the engine
 
@@ -129,7 +129,10 @@ and your own JS with a plain `<script src>`: a `type="module"` file from the fol
 - One idea per scene: 1.5 to 3 seconds a scene in a 15 second piece, never under a second. Cut on
   beats when there is music.
 - Ease everything (`cubic-bezier(.2, .8, .2, 1)` or GSAP's `power3`). Nothing linear but a
-  progress bar. Overlap motions by 0.1 to 0.2 s so scenes flow.
+  progress bar. Inside a scene, overlap motions by 0.1 to 0.2 s. At a cut, the old scene's text is
+  gone before the new one's arrives: two texts over each other read as a mistake.
+- Set the text in the fonts the project already uses, copied into `assets/`. Choose another font only
+  when the project has none.
 - Large type, few words. No text you set is under 3.5% of the frame's shorter side (38 px at 1080),
   with a contrast of 4.5:1 for all of it: the 24 px exception further down is for pages. Leave the
   first and last half second calm.

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { MOTION_RENDER_EVENT, parseJobView, parseMotionRead, isOpenJob, type JobView, type MotionRead } from '../lib/motion';
+import { enqueueArtifactViewCall } from './useArtifactView';
+import { useLatest } from './useLatest';
 
 const ARTIFACTS_CHANGED = 'artifacts-changed';
 
@@ -122,4 +124,33 @@ export function usePlayhead(duration: number): {
   );
 
   return { time, isPlaying, play, pause, seek };
+}
+
+export interface PreviewOnScreen {
+  sessionId: string;
+  key: string;
+  /** The format shown; null while the motion has none to show. */
+  format: string | null;
+  /** The folder's version as last read; empty while it is unknown. */
+  version: string;
+  /** The live preview is on screen, not a render. */
+  isShown: boolean;
+}
+
+/**
+ * Hands the preview the motion again when the agent changed its folder: the wrapper keeps the page
+ * it loaded until it is told of another version. Loading a page again stops the wrapper's clock, so
+ * a running preview is paused first, and the play head with it, at the same time.
+ */
+export function usePreviewReload({ sessionId, key, format, version, isShown }: PreviewOnScreen, playhead: { isPlaying: boolean; pause: () => void }): void {
+  const playheadRef = useLatest(playhead);
+  useEffect(() => {
+    if (!isShown || format === null || version === '') return;
+    const wasPlaying = playheadRef.current.isPlaying;
+    if (wasPlaying) playheadRef.current.pause();
+    enqueueArtifactViewCall(async () => {
+      if (wasPlaying) await invoke('motion_view_command', { sessionId, key, name: 'pause' });
+      await invoke('motion_view_apply', { sessionId, key, format });
+    });
+  }, [sessionId, key, format, version, isShown, playheadRef]);
 }

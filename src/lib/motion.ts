@@ -1,7 +1,7 @@
 import craft from './design-craft.md?raw';
 import guide from './motion-guide.md?raw';
 
-/** What `artifact_guide` answers for `kind: "motion"`: how to make a video, then the design rules every design guide shares. */
+/** What `artifact_guide` answers for `kind: "motion"`: how to make a video, then the design rules the page, canvas and motion guides share. */
 export const MOTION_GUIDE: string = guide + craft;
 
 /** Emitted by the backend with a job's state whenever a motion render moves on. */
@@ -21,7 +21,7 @@ export const MOTION_REFUSALS: ReadonlySet<string> = new Set([
   'Zorvo writes renders to the out folder, and out is not a folder.',
 ]);
 
-export const MOTION_PARSE_ERROR = /^[A-Za-z0-9_.[\]]*: [^\n]{1,300}$/;
+export const MOTION_PARSE_ERROR = /^[A-Za-z0-9_.[\]-]*: [^\n]{1,300}$/;
 
 const MOTION_KEY = /^m-[0-9a-f]{16}$/;
 const VIDEO_KEY = /^v-[0-9a-f]{16}$/;
@@ -83,6 +83,8 @@ export interface MotionRead {
   fps: number;
   poster: number;
   tracks: number;
+  /** Moves when the folder changes; empty when it could not be read. */
+  version: string;
   formats: FormatState[];
   jobs: JobView[];
   error: string | null;
@@ -164,6 +166,7 @@ export function parseMotionRead(value: unknown): MotionRead | null {
     fps: isNumber(fps) ? fps : 0,
     poster: isNumber(poster) ? poster : 0,
     tracks: isNumber(tracks) ? tracks : 0,
+    version: isString(value.version) ? value.version : '',
     formats: parseList(value.formats, parseFormatState),
     jobs: parseList(value.jobs, parseJobView),
     error: isString(value.error) ? value.error : null,

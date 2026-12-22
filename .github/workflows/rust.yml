@@ -16,6 +16,8 @@ on:
       - ".nvmrc"
       # The design-system tests read this folder as a fixture.
       - "docs/design-system/**"
+      # The motion tests parse this guide's motion.json example.
+      - "src/lib/motion-guide.md"
       - ".github/workflows/rust.yml"
 
 permissions:

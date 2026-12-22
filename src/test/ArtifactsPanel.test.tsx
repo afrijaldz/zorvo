@@ -601,4 +601,61 @@ describe("motions and videos", () => {
     expect(calls("motion_view_command")).toContainEqual({ sessionId: "s-1", key: MOTION.key, name: "play" });
     expect(screen.getByRole("button", { name: "Mute" })).toBeTruthy();
   });
+
+  describe("when the agent changes the folder", () => {
+    let version = "aaaaaaaaaaaa";
+    beforeEach(() => {
+      version = "aaaaaaaaaaaa";
+      spy.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+        if (cmd !== "motion_read") return fakeTauriInvoke(cmd, args);
+        return Promise.resolve({
+          entry: MOTION,
+          title: "Promo",
+          duration: 15,
+          fps: 60,
+          poster: 5,
+          tracks: 0,
+          version,
+          formats: [{ id: "wide", width: 1920, height: 1080, hasRender: false, isUpToDate: false }],
+          jobs: [],
+          error: null,
+          warnings: [],
+        });
+      });
+    });
+    const viewed = { artifacts: [], motions: [MOTION], viewed: { motionKey: MOTION.key } };
+    const order = () => spy.mock.calls.map(([cmd, args]: unknown[]) => (cmd === "motion_view_command" ? `${cmd}:${(args as { name: string }).name}` : (cmd as string)));
+
+    it("hands the preview the new version, once for each", async () => {
+      const { props, rerender } = show({ ...viewed, turnsEnded: 0 });
+      await waitFor(() => expect(calls("motion_view_show")).toHaveLength(1));
+      await waitFor(() => expect(calls("motion_view_apply")).toHaveLength(1));
+
+      rerender(<ArtifactsPanel {...props} turnsEnded={1} />);
+      await waitFor(() => expect(calls("motion_read")).toHaveLength(2));
+      await act(async () => undefined);
+      expect(calls("motion_view_apply")).toHaveLength(1);
+
+      version = "bbbbbbbbbbbb";
+      rerender(<ArtifactsPanel {...props} turnsEnded={2} />);
+      await waitFor(() => expect(calls("motion_view_apply")).toHaveLength(2));
+      expect(calls("motion_view_apply")[1]).toEqual({ sessionId: "s-1", key: MOTION.key, format: "wide" });
+      expect(calls("motion_view_show")).toHaveLength(1);
+    });
+
+    it("pauses first, so the play head stops where the preview stops", async () => {
+      const { props, rerender } = show({ ...viewed, turnsEnded: 0 });
+      fireEvent.click(await screen.findByRole("button", { name: "Play" }));
+      await waitFor(() => expect(calls("motion_view_apply")).toHaveLength(1));
+
+      version = "bbbbbbbbbbbb";
+      rerender(<ArtifactsPanel {...props} turnsEnded={1} />);
+
+      expect(await screen.findByRole("button", { name: "Play" })).toBeTruthy();
+      await waitFor(() => expect(calls("motion_view_apply")).toHaveLength(2));
+      const sent = order();
+      expect(sent.lastIndexOf("motion_view_command:pause")).toBeGreaterThan(sent.indexOf("motion_view_command:play"));
+      expect(sent.lastIndexOf("motion_view_command:pause")).toBeLessThan(sent.lastIndexOf("motion_view_apply"));
+    });
+  });
 });

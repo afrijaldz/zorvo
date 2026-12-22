@@ -386,8 +386,9 @@ sign-in checks without refetching the registry.
 - **Do not run heavy checks locally that CI covers.** `pnpm lint` and
   the Vitest files your change touches for changes under `src/`; CI runs the full
   suite. Add the cargo checks only when
-  `src-tauri/**`, `package.json`, `pnpm-lock.yaml`, `.nvmrc` or
-  `docs/design-system/**` changed. Docs, site and copy changes need no cargo.
+  `src-tauri/**`, `package.json`, `pnpm-lock.yaml`, `.nvmrc`,
+  `docs/design-system/**` or `src/lib/motion-guide.md` changed. Docs, site and copy
+  changes need no cargo.
 - **Review before pushing.** Review the diff and fix what it finds first, so CI
   runs once on a reviewed change.
 
@@ -445,7 +446,7 @@ sign-in checks without refetching the registry.
 - **Rust CI** (`rust.yml`) runs `cargo fmt --check`, `clippy --all-targets -- -D warnings`
   and `cargo test` on a macOS runner, on every push to `main` and on pull
   requests that touch `src-tauri/**`, `package.json`, `pnpm-lock.yaml`,
-  `.nvmrc`, `docs/design-system/**` or `rust.yml`.
+  `.nvmrc`, `docs/design-system/**`, `src/lib/motion-guide.md` or `rust.yml`.
 - **Other workflows:** `security.yml` runs `pnpm audit` and `cargo audit`;
   `release.yml` builds, signs and publishes the universal macOS app and posts
   stable releases to Discord; `discord-release.yml` posts releases published by

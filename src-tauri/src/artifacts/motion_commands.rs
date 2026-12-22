@@ -48,6 +48,8 @@ pub struct MotionRead {
     pub fps: u32,
     pub poster: f64,
     pub tracks: u32,
+    /// Moves when the folder changes, `out/` left out: the preview loads its page again then.
+    pub version: String,
     pub formats: Vec<FormatState>,
     pub jobs: Vec<JobView>,
     /// `motion.json` could not be read: why, as the parser says it.
@@ -102,6 +104,7 @@ fn read_of(
             fps: motion.fps,
             poster: motion.poster,
             tracks: motion.audio.len() as u32,
+            version: preview_version(root, &motion),
             formats: formats_of(root, &motion),
             entry,
             jobs,
@@ -114,6 +117,7 @@ fn read_of(
             fps: 0,
             poster: 0.0,
             tracks: 0,
+            version: String::new(),
             formats: Vec::new(),
             entry,
             jobs,
@@ -292,13 +296,20 @@ pub fn motion_view_show(
     view::show_motion(&app, Arc::clone(&served), shown, bounds)
 }
 
-fn state_of(root: &Path, session_id: &str, key: &str, motion: &Motion, format: &str) -> String {
-    let version = motion
+/// What the preview's page is loaded from, as 12 hex characters; empty when the folder cannot be
+/// read. The first format's key is enough: it covers all of `motion.json`, every format in it
+/// included, and the folder's other files.
+fn preview_version(root: &Path, motion: &Motion) -> String {
+    motion
         .formats
         .first()
-        .and_then(|f| render_key(root, f))
+        .and_then(|format| render_key(root, format))
         .map(|key| key[..12].to_string())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+fn state_of(root: &Path, session_id: &str, key: &str, motion: &Motion, format: &str) -> String {
+    let version = preview_version(root, motion);
     shell_state(session_id, key, motion, format, &version)
 }
 
@@ -393,4 +404,58 @@ pub fn media_forget(
     artifacts.forget_media(&session_id, &key)?;
     changed(&app, &session_id);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::motion::{MOTION_FILE, OUT_DIR};
+    use super::*;
+    use crate::artifacts::test_support::Temp;
+    use std::fs;
+
+    #[test]
+    fn the_preview_version_moves_with_the_folder_but_not_with_a_render() {
+        let root = Temp::new("motion-version");
+        fs::write(
+            root.0.join(MOTION_FILE),
+            r#"{"version":1,"title":"A","page":"index.html","duration":5,"formats":[{"id":"wide","width":640,"height":360}]}"#,
+        )
+        .expect("spec");
+        fs::write(root.0.join("index.html"), "<p>one</p>").expect("page");
+        let motion = read_motion(&root.0).expect("motion");
+        let first = preview_version(&root.0, &motion);
+        assert_eq!(first.len(), 12);
+        assert!(state_of(&root.0, "s-1", "m-1", &motion, "wide").contains(&first));
+
+        fs::create_dir(root.0.join(OUT_DIR)).expect("out");
+        fs::write(root.0.join(OUT_DIR).join("wide.mp4"), b"video").expect("render");
+        assert_eq!(preview_version(&root.0, &motion), first);
+
+        fs::write(root.0.join("index.html"), "<p>two, longer</p>").expect("page");
+        assert_ne!(preview_version(&root.0, &motion), first);
+    }
+
+    #[test]
+    fn the_preview_version_moves_when_only_a_later_format_changes() {
+        let root = Temp::new("motion-version-formats");
+        fs::write(root.0.join("index.html"), "<p>one</p>").expect("page");
+        // The same file time and length each time, so only the format's size can move the version.
+        let version_with = |tall_height: u32| {
+            let spec = root.0.join(MOTION_FILE);
+            fs::write(
+                &spec,
+                format!(
+                    r#"{{"version":1,"title":"A","page":"index.html","duration":5,"formats":[{{"id":"wide","width":640,"height":360}},{{"id":"tall","width":360,"height":{tall_height}}}]}}"#
+                ),
+            )
+            .expect("spec");
+            let file = fs::File::options().write(true).open(&spec).expect("open");
+            file.set_modified(std::time::UNIX_EPOCH).expect("file time");
+            preview_version(&root.0, &read_motion(&root.0).expect("motion"))
+        };
+
+        let first = version_with(640);
+        assert_eq!(version_with(640), first);
+        assert_ne!(version_with(720), first);
+    }
 }

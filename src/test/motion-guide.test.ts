@@ -49,6 +49,38 @@ describe("the motion guide", () => {
     }
   });
 
+  it("keeps the look, sound and design rules for a Remotion video too", () => {
+    expect(MOTION_GUIDE).not.toContain("The rest of this guide is about Zorvo's engine");
+    for (const phrase of [
+      "The rules on look, sound and design hold for both engines",
+      "Plan the same scenes in your reply instead of `motion.json`",
+      "Another tool only when the user asks for it",
+      "stills from it instead of clips",
+    ]) {
+      expect(MOTION_GUIDE.replace(/\s+/g, " "), phrase).toContain(phrase);
+    }
+  });
+
+  it("teaches only motion that Zorvo can seek", () => {
+    const never = MOTION_GUIDE.slice(MOTION_GUIDE.indexOf("- Never: "), MOTION_GUIDE.indexOf("`window.zorvoMotion` holds"));
+    expect(never).toContain("CSS transitions");
+    expect(never).toContain("fixed seed");
+    expect(MOTION_GUIDE).not.toContain("CSS animations and transitions");
+    expect(MOTION_GUIDE).toContain("tl.seek(t, false)");
+    expect(MOTION_GUIDE).toContain('`type="module"`');
+  });
+
+  it("sets a text size and contrast for a video frame", () => {
+    for (const phrase of ["3.5% of the frame's shorter side", "4.5:1 for all of it", "is for pages"]) {
+      expect(MOTION_GUIDE.replace(/\s+/g, " "), phrase).toContain(phrase);
+    }
+  });
+
+  it("promises no poster picture, which Zorvo does not draw", () => {
+    expect(example).not.toHaveProperty("poster");
+    expect(MOTION_GUIDE).not.toContain("chat card");
+  });
+
   it("says what reads as generated in a video", () => {
     for (const phrase of ["numbered section labels", "No dot or line grids", "no glow", "screenshots you move and crop"]) {
       expect(MOTION_GUIDE, phrase).toContain(phrase);

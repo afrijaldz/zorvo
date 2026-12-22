@@ -64,6 +64,8 @@ pub enum Cause {
     SeekNotRun,
     /// The page did not answer the seek in `FRAME_TIMEOUT`.
     SeekTimeout,
+    /// The seek answered, but the view or the main thread was gone when the snapshot was asked for.
+    SnapshotNotRun,
     /// WebKit was asked for a snapshot and did not call back in `FRAME_TIMEOUT`.
     SnapshotTimeout,
     /// WebKit called back with no image.
@@ -82,6 +84,7 @@ impl Cause {
             Self::LoadTimeout => "load-timeout",
             Self::SeekNotRun => "seek-not-run",
             Self::SeekTimeout => "seek-timeout",
+            Self::SnapshotNotRun => "snapshot-not-run",
             Self::SnapshotTimeout => "snapshot-timeout",
             Self::SnapshotEmpty => "snapshot-empty",
             Self::PixelsUnreadable => "pixels-unreadable",
@@ -242,6 +245,8 @@ impl CaptureView {
                 .unwrap_or_default();
             let settled = ready.fonts && ready.images && ready.loaded;
             if settled || started.elapsed() > READY_TIMEOUT {
+                // A diagnostic only: the caller goes on as before. It prints only after a
+                // page stayed unready for the whole `READY_TIMEOUT`, which is itself unusual.
                 if !settled {
                     eprintln!(
                         "motion capture: page not ready after {} ms (fonts {}, images {}, loaded {})",
@@ -285,6 +290,8 @@ impl CaptureView {
                         snapshot(id, width, height, scale, snap.clone());
                     });
                     if seeked.is_err() {
+                        // The seek never started: read as that if the wait runs out first.
+                        main_stage.store(STAGE_QUEUED, Ordering::SeqCst);
                         let _ = sent.send(Err(Cause::SeekNotRun));
                     }
                 });
@@ -334,7 +341,7 @@ fn snapshot(
 ) {
     let webview = VIEWS.with(|views| views.borrow().get(&id).map(wry::WebViewExtMacOS::webview));
     let (Some(webview), Some(mtm)) = (webview, MainThreadMarker::new()) else {
-        let _ = sent.send(Err(Cause::SeekNotRun));
+        let _ = sent.send(Err(Cause::SnapshotNotRun));
         return;
     };
     let done = RcBlock::new(move |image: *mut NSImage, error: *mut NSError| {
@@ -398,12 +405,13 @@ fn rgba_of(image: &NSImage, width: u32, height: u32) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
 
-    const ALL: [Cause; 9] = [
+    const ALL: [Cause; 10] = [
         Cause::NoWindow,
         Cause::ViewNotBuilt,
         Cause::LoadTimeout,
         Cause::SeekNotRun,
         Cause::SeekTimeout,
+        Cause::SnapshotNotRun,
         Cause::SnapshotTimeout,
         Cause::SnapshotEmpty,
         Cause::PixelsUnreadable,

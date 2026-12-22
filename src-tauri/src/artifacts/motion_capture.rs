@@ -101,7 +101,7 @@ fn stuck_at(stage: u8) -> Cause {
 
 /// Writes one line to stderr naming the step that failed, and returns the sentence the agent
 /// reads. `detail` is a number or a fixed word, never page text.
-fn fail(cause: Cause, detail: &str) -> String {
+pub(super) fn fail(cause: Cause, detail: &str) -> String {
     eprintln!("motion capture failed: {} {detail}", cause.word());
     failed()
 }

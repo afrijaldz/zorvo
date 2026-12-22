@@ -15,7 +15,7 @@ use super::motion::{
     frames_dir, out_dir, out_file, read_motion, render_key, still_name, Motion, MotionFormat,
     OUT_DIR,
 };
-use super::motion_capture::CaptureView;
+use super::motion_capture::{fail, CaptureView, Cause};
 use super::motion_encode::{join, mix_audio, Track, VideoWriter};
 use super::motion_pixels::{contact_sheet, png_of, sample_times, Accumulator, SheetCell};
 use super::motion_protocol::{motion_page_url, motion_root};
@@ -509,7 +509,7 @@ impl MotionRenderer {
     ) -> Result<Vec<u8>, String> {
         for t in sample_times(start, fps) {
             acc.add(&view.frame_at(t)?)
-                .map_err(|_| super::motion_capture::CAPTURE_FAILED.to_string())?;
+                .map_err(|_| fail(Cause::PixelsUnreadable, "frame size"))?;
         }
         Ok(acc.take())
     }
@@ -528,7 +528,7 @@ impl MotionRenderer {
                 let rgba = Self::blurred_frame(&view, t, motion.fps, &mut acc)?;
                 let name = still_name(&format.id, t);
                 let png = png_of(rgba.clone(), format.width, format.height)
-                    .ok_or_else(|| super::motion_capture::CAPTURE_FAILED.to_string())?;
+                    .ok_or_else(|| fail(Cause::PixelsUnreadable, "still png"))?;
                 write_fresh(&frames.join(&name), &png)?;
                 written.push((format.id.clone(), t, format!("{OUT_DIR}/frames/{name}")));
                 cells.push(SheetCell {
@@ -539,8 +539,8 @@ impl MotionRenderer {
                 });
             }
         }
-        let sheet = contact_sheet(cells)
-            .ok_or_else(|| super::motion_capture::CAPTURE_FAILED.to_string())?;
+        let sheet =
+            contact_sheet(cells).ok_or_else(|| fail(Cause::PixelsUnreadable, "contact sheet"))?;
         write_fresh(&frames.join("sheet.jpg"), &sheet)?;
         Ok(Stills {
             title: motion.title,

@@ -370,6 +370,24 @@ export async function loadAppState(): Promise<LoadedAppState> {
   };
 }
 
+/**
+ * The name of the file Zorvo moved aside because it could not read the saved sessions, once per
+ * run, or null when nothing was moved. The backend forgets it once told.
+ */
+export async function takeLostStateFile(): Promise<string | null> {
+  const name = await invoke<unknown>('take_lost_state_file');
+  return typeof name === 'string' && name !== '' ? name : null;
+}
+
+/** What the user is told when their saved sessions could not be read: where the old file is and how to put it back. */
+export function lostStateNotice(fileName: string): string {
+  return (
+    `Zorvo could not read your saved sessions, so it started empty. ` +
+    `Your old file is kept as ${fileName} in Zorvo's data folder (Library/Application Support). ` +
+    `To get your sessions back, quit Zorvo, rename that file to state.json, and open Zorvo again.`
+  );
+}
+
 export function saveAppState(state: PersistedState): Promise<void> {
   return invoke('save_app_state', { state });
 }

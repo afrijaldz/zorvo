@@ -1,7 +1,7 @@
 # Motion quality floor: Zorvo, not the model, sets how good a video is
 
-Date: 2026-12-19. Status: stage 1 (sections 1.2 to 1.6) built on `feat/motion-work-order`; the spike of 1.1
-and stages 2 and 3 are not done yet. Approach B, chosen with the user on 2026-12-19.
+Date: 2026-12-19. Status: stage 1 (sections 1.2 to 1.6) built on `feat/motion-work-order`, the
+spike of 1.1 done on 2026-12-22; stages 2 and 3 are not done yet. Approach B, chosen with the user on 2026-12-19.
 Builds on `2026-11-25-motion-design.md` (built), whose decisions stay unless this page says otherwise.
 
 ## Why
@@ -159,6 +159,32 @@ render it. Before the guide offers Remotion to every agent, render a 3 s composi
 `npx remotion render` in a scratch project from each agent's own shell: Codex in `workspace-write`
 and `read-only`, Qwen Code with its sandbox on, Claude Code, OpenCode and Pi with their defaults.
 Record whether Chrome starts and what fails. The result decides 1.4's last rule.
+
+**Result (2026-12-22, Remotion 4.0.551, Chrome Headless Shell 158.0.8127.2):** each row ran in its own copy
+of the scratch project, in a debug build of this branch with a data folder of its own. The project
+renders in a plain shell in 17 s.
+
+| Agent (`profileId`) | Mode | Writes `out/` | `npm ping` | Chrome starts | Render | First error |
+|---|---|---|---|---|---|---|
+| Codex (`codex-acp` 2.16.1) | `read-only` | no | no | no | no | `mkdir: out: Operation not permitted`, `ENOTFOUND`, `EPERM … mkdtemp` |
+| Codex | `workspace-write` | yes | no | no | no | `ENOTFOUND`, `Failed to launch the browser process!` |
+| Codex, after it asked for permission | `workspace-write` | yes | not run | yes | yes | none; one card for the user |
+| Codex | `agent` ("Auto review") | yes | no | no | no | `ENOTFOUND`, `Failed to launch the browser process!` |
+| Codex, after it asked for permission | `agent` | yes | not run | yes | yes | none; Codex's own reviewer approved it |
+| Qwen Code (`qwen-code` 0.30.9), sandbox on | `default` | yes | yes | yes | yes | none |
+| Claude Code (`claude-acp` 0.119.0) | `auto` | yes | yes | yes | yes | none |
+| OpenCode (`opencode` 2.6.6) | `build` | yes | yes | yes | yes | none |
+| Pi (its `bash` tool over `pi --mode rpc`) | none | yes | yes | yes | yes | none |
+
+Qwen Code's sandbox was turned on by a `.qwen/settings.json` in its copy (`tools.sandbox: true`), and
+macOS confirmed that its process was sandboxed. That profile (`permissive-open`) leaves the network
+open. Pi's session in Zorvo opened, but its provider refused the model (403, plan not bought), so its
+row ran the same commands through Pi's own `bash` tool with no model.
+
+None: every agent that can write files rendered; 1.4's last rule needs no code. Codex's sandbox does
+block npm and Chrome, but Codex can ask to run one command outside it, and then the render works. A
+note saying that Remotion cannot run there would be false. The guide says instead to ask for that
+permission before falling back to Zorvo's engine.
 
 ### 1.2 The guide becomes a work order
 
@@ -456,6 +482,7 @@ copy come from the artboards first.
 ## Order
 
 1. Stage 1: the spike, the guide, the craft split, the context notes, `scenes`, decision 8's reason.
+   Plan: `docs/superpowers/plans/2026-12-21-motion-quality-floor-stage-1.md`.
 2. Stage 2: the runtime check and findings at stills and on show; the full pass, the gate, `accept`
    and `out/checks.json`; images per still and the sheet; the encoder (colour, dither); the viewer
    line (artboards first); sound last (beats, loudness and the limiter), since only videos the user

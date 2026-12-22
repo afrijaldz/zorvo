@@ -864,7 +864,8 @@ If an agent skipped a step of the work order, change the guide's wording; Task 4
 
 What the branch holds where it departs from the tasks above. The code and `src/lib/motion-guide.md` are current; the snippets here are not kept in step.
 
-- **Order.** Task 4 ran before Task 1, since its text does not depend on the spike. **The branch does not merge before the spike (Task 1) and the agent check (Task 8).**
+- **Order.** Task 4 ran before Task 1, since its text does not depend on the spike. The spike ran on 2026-12-22. **The branch does not merge before the agent check (Task 8).**
+- **No Task 6.** By Task 1's wording, Codex in `workspace-write` and `agent` would be rows: they wrote `out/`, but npm and Chrome were blocked. Codex can ask to run one command outside its sandbox, though, and then it rendered (one card in `workspace-write`, none in `agent`), so `REMOTION_BLOCKED_NOTE` would be false. The guide says to ask for that permission before falling back. Pi's row ran through Pi's own `bash` tool, since its provider refused the model.
 - **The example has six scenes, not four.** The plan's second scene ran 6.5 seconds, against the guide's own "1.5 to 3 seconds a scene". A test in `motion-guide.test.ts` holds the example to that rule.
 - **Two raw characters.** The title test writes U+200B and U+202E as JSON escapes: rustc and clippy refuse them raw.
 - **The guide after the review.** The look, sound and design rules hold for a Remotion video too. CSS transitions are on the Never list, since a seek takes them to their end. GSAP is seeked with `tl.seek(t, false)`, or a counter in `onUpdate` stands still. A video has its own smallest text size and contrast. `poster` left the guide, since no card draws one.

@@ -5,12 +5,16 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use zorvo_lib::installer::archive::UnpackLimits;
 use zorvo_lib::installer::cleanup::{clean_up, cleanup_inputs, CleanupInputs};
+use zorvo_lib::installer::commands::clean_up_by_saved_settings;
+use zorvo_lib::installer::download::DownloadLimits;
+use zorvo_lib::installer::install::Installer;
 use zorvo_lib::installer::layout::ToolsDir;
 use zorvo_lib::installer::prerequisites::prerequisites_for;
 use zorvo_lib::installer::runtimes::{parse_manifest, RuntimeManifest, BUNDLED_RUNTIMES};
 use zorvo_lib::profiles::AgentProfile;
-use zorvo_lib::store::Settings;
+use zorvo_lib::store::{AppStore, PersistedState, Settings};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 const PLATFORM: &str = "darwin-aarch64";
@@ -345,4 +349,94 @@ fn inputs_come_from_the_enabled_agents_and_their_versions_in_use() {
     assert!(inputs.uses_npx);
     assert!(!inputs.uses_uvx, "fast-agent is not enabled");
     assert_eq!(inputs.prereqs_needed, BTreeSet::from(["pi".to_string()]));
+}
+
+/// A data dir with two installed agents, neither of them in use by default.
+fn data_dir_with_two_agents() -> (TempDir, PathBuf, PathBuf) {
+    let d = data_dir();
+    let agents = ToolsDir::new(&d).root().join("agents");
+    let (opencode, pi) = (agents.join("opencode/2.6.6"), agents.join("pi-acp/0.0.35"));
+    mark_installed(&opencode);
+    mark_installed(&pi);
+    (d, opencode, pi)
+}
+
+fn clean_up_at_start(d: &Path, store: &AppStore) -> Result<(), String> {
+    let installer = Installer::new(
+        ToolsDir::new(d),
+        manifest(),
+        PLATFORM.to_string(),
+        DownloadLimits::production(),
+        UnpackLimits::production(),
+    );
+    clean_up_by_saved_settings(store, &installer, &|_| Vec::new(), &|_| false)
+}
+
+#[test]
+fn an_unreadable_state_deletes_no_installed_agent() {
+    let (d, opencode, pi) = data_dir_with_two_agents();
+    fs::write(d.join("state.json"), "{ this is not json").unwrap();
+    let store = AppStore::new(d.to_path_buf());
+
+    assert!(clean_up_at_start(&d, &store).is_err());
+
+    assert!(opencode.exists() && pi.exists());
+}
+
+#[test]
+fn the_state_saved_after_an_unreadable_one_deletes_no_installed_agent() {
+    let (d, opencode, pi) = data_dir_with_two_agents();
+    fs::write(d.join("state.json"), "{ this is not json").unwrap();
+    let store = AppStore::new(d.to_path_buf());
+    // Setup reads the state first; the UI then saves the default it was given.
+    let shown = store.load_state().unwrap();
+    store.save_state(&shown).unwrap();
+
+    assert!(clean_up_at_start(&d, &store).is_err());
+    let next_start = AppStore::new(d.to_path_buf());
+    assert!(clean_up_at_start(&d, &next_start).is_err());
+
+    assert!(opencode.exists() && pi.exists());
+}
+
+#[test]
+fn a_state_lost_over_a_month_ago_no_longer_stops_the_clean_up() {
+    let (d, _, pi) = data_dir_with_two_agents();
+    let day_ms = 24 * 60 * 60 * 1000;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let store = AppStore::new(d.to_path_buf());
+    store.save_state(&PersistedState::default()).unwrap();
+    let lost = |days: u128| d.join(format!("state.json.corrupt-{}", now_ms - days * day_ms));
+
+    fs::write(lost(29), "{").unwrap();
+    assert!(clean_up_at_start(&d, &store).is_err());
+    assert!(pi.exists());
+
+    fs::rename(lost(29), lost(31)).unwrap();
+    assert_eq!(clean_up_at_start(&d, &store), Ok(()));
+    assert!(!pi.exists());
+}
+
+#[test]
+fn a_readable_state_still_deletes_the_agents_not_in_use() {
+    let (d, opencode, pi) = data_dir_with_two_agents();
+    let saved = PersistedState {
+        settings: Settings {
+            enabled_agents: Some(vec!["opencode".to_string()]),
+            agent_versions: BTreeMap::from([("opencode".to_string(), "2.6.6".to_string())]),
+            ..Settings::default()
+        },
+        ..PersistedState::default()
+    };
+    AppStore::new(d.to_path_buf()).save_state(&saved).unwrap();
+    // The next start: a store that has read nothing yet.
+    let store = AppStore::new(d.to_path_buf());
+
+    assert_eq!(clean_up_at_start(&d, &store), Ok(()));
+
+    assert!(opencode.exists());
+    assert!(!pi.exists());
 }

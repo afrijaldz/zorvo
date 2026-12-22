@@ -36,6 +36,38 @@ describe("the design craft both page and canvas guides carry", () => {
   });
 });
 
+const SHARED_PHRASES = [
+  "look for a `design-system.json` in this folder",
+  "ask once",
+  "[price]",
+  "Never invent a statistic",
+  "Leave out what reads as generated",
+  "4.5:1",
+  "differ in lightness",
+  "Read a file again",
+];
+const PAGE_ONLY_PHRASES = ["<button>", "aria-label", "44 px", "12 pt", "## Checking", "taking screenshots or installing tools"];
+
+describe("the shared design rules", () => {
+  it.each([
+    ["page", ARTIFACT_GUIDE],
+    ["canvas", CANVAS_GUIDE],
+    ["motion", MOTION_GUIDE],
+  ])("are part of the %s guide", (_kind, guide) => {
+    for (const phrase of SHARED_PHRASES) expect(guide, phrase).toContain(phrase);
+  });
+
+  it("keeps every page rule in the page and canvas guides", () => {
+    for (const guide of [ARTIFACT_GUIDE, CANVAS_GUIDE]) {
+      for (const phrase of PAGE_ONLY_PHRASES) expect(guide, phrase).toContain(phrase);
+    }
+  });
+
+  it("gives the motion guide none of the page-only rules", () => {
+    for (const phrase of PAGE_ONLY_PHRASES) expect(MOTION_GUIDE, phrase).not.toContain(phrase);
+  });
+});
+
 describe("every guide an agent reads", () => {
   it.each([
     ["page", ARTIFACT_GUIDE],

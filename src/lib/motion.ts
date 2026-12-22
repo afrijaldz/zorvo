@@ -1,7 +1,8 @@
+import craft from './design-craft.md?raw';
 import guide from './motion-guide.md?raw';
 
-/** What `artifact_guide` answers for `kind: "motion"`: how to make a video Zorvo renders. */
-export const MOTION_GUIDE: string = guide;
+/** What `artifact_guide` answers for `kind: "motion"`: how to make a video, then the design rules every design guide shares. */
+export const MOTION_GUIDE: string = guide + craft;
 
 /** Emitted by the backend with a job's state whenever a motion render moves on. */
 export const MOTION_RENDER_EVENT = 'motion-render';

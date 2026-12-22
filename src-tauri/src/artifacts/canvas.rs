@@ -327,7 +327,7 @@ fn id(fields: &Fields, name: &str, path: &str) -> Result<String, String> {
     }
 }
 
-/// Refuses a field not in `known`. The name is echoed only when it is short and plain, so a
+/// Refuses a field not in `known`, for `canvas.json` and `motion.json`. The name is echoed only when it is short and plain, so a
 /// file cannot make an error carry its own text.
 pub(crate) fn only_known(fields: &Fields, known: &[&str], path: &str) -> Result<(), String> {
     let Some(unknown) = fields.keys().find(|key| !known.contains(&key.as_str())) else {
@@ -343,10 +343,10 @@ pub(crate) fn only_known(fields: &Fields, known: &[&str], path: &str) -> Result<
         format!("{path}.")
     };
     if plain {
-        Err(format!("{prefix}{unknown}: is not a field of canvas.json"))
+        Err(format!("{prefix}{unknown}: is not a known field"))
     } else {
         Err(format!(
-            "{}: has a field canvas.json does not use",
+            "{}: has an unknown field",
             path.trim_end_matches('.')
         ))
     }

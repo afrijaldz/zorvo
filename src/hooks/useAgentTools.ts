@@ -60,7 +60,7 @@ import { guideAnswer, showDesignSystem } from '../lib/design-system-tool';
 /** Answered when something went wrong on Zorvo's side; never the error itself, which could hold the task. */
 const FAILED = 'Zorvo could not do that.';
 /** A canvas.json refusal: `<field path>: <rule>`; it names a field and repeats nothing the agent wrote. */
-const CANVAS_PARSE_ERROR = /^[A-Za-z0-9_.[\]]*: [^\n]{1,300}$/;
+const CANVAS_PARSE_ERROR = /^[A-Za-z0-9_.[\]-]*: [^\n]{1,300}$/;
 
 export interface AgentToolsDeps {
   sessions: readonly Session[];

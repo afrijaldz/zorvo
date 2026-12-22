@@ -634,6 +634,11 @@ mod tests {
             err(&minimal(&format!(r#","scenes":[{}]"#, many.join(",")))),
             "scenes: must hold 1 to 60 scenes"
         );
+        let most = minimal(&format!(r#","scenes":[{}]"#, many[..60].join(",")));
+        assert_eq!(
+            parse_motion(most.as_bytes()).expect("parses").scenes.len(),
+            MAX_SCENES
+        );
     }
 
     #[test]
@@ -664,7 +669,10 @@ mod tests {
 
     #[test]
     fn refuses_an_unknown_scene_field() {
-        assert!(err(&minimal(r#","scenes":[{"start":0,"title":"A","end":1}]"#)).contains("end"));
+        assert_eq!(
+            err(&minimal(r#","scenes":[{"start":0,"title":"A","end":1}]"#)),
+            "scenes[0].end: is not a known field"
+        );
     }
 
     #[test]

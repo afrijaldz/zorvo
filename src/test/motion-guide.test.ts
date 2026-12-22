@@ -103,6 +103,14 @@ describe("the motion guide", () => {
     expect(guide).toContain("Set the text in the fonts the project already uses");
     expect(guide).toContain("At a cut, the old scene's text is gone before the new one's arrives");
     expect(guide).not.toContain("so scenes flow");
+    // The guide asked for the report twice, and the later one left the engine out.
+    const render = guide.slice(guide.indexOf("## Check, then render"));
+    expect(render).toContain("Report as step 8 says: the files (`out/<format>.mp4`), the engine and why");
+    // The third miss, in the second run: a mask cut the g and j of "langsung jadi."
+    expect(guide).toContain("cuts the tails of g, j, p and y");
+    // An em on the mask counts only when the mask itself has the text's size.
+    expect(guide).toContain("Put the font size and `margin-bottom: -0.25em` on the mask");
+    expect(guide).toContain("`padding-bottom: 0.25em` on the line that moves");
   });
 
   it("names no stage 2 feature yet", () => {

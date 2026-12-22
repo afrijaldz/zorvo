@@ -131,6 +131,9 @@ and your own JS with a plain `<script src>`: a `type="module"` file from the fol
 - Ease everything (`cubic-bezier(.2, .8, .2, 1)` or GSAP's `power3`). Nothing linear but a
   progress bar. Inside a scene, overlap motions by 0.1 to 0.2 s. At a cut, the old scene's text is
   gone before the new one's arrives: two texts over each other read as a mistake.
+- A mask that reveals a line of text (`overflow: hidden`) cuts the tails of g, j, p and y. Put
+  the font size and `margin-bottom: -0.25em` on the mask, `padding-bottom: 0.25em` on the line that
+  moves, and check those letters in the stills.
 - Set the text in the fonts the project already uses, copied into `assets/`. Choose another font only
   when the project has none.
 - Large type, few words. No text you set is under 3.5% of the frame's shorter side (38 px at 1080),
@@ -159,5 +162,5 @@ places and mixes them.
 3. `render_motion` without `frames` renders the MP4 of every format; follow it with `render_status`
    (`wait` up to 120 seconds) until it is done. Allow one to three minutes per 15 seconds of 1080p60
    video and format, more with blur and shadows.
-4. Tell the user where the files are (`out/<format>.mp4`) and what you checked. They can also
-   export from Zorvo.
+4. Report as step 8 says: the files (`out/<format>.mp4`), the engine and why, and your checks. The
+   user can export too.

@@ -1,7 +1,7 @@
 # Motion quality floor: Zorvo, not the model, sets how good a video is
 
 Date: 2026-12-19. Status: stage 1 (sections 1.2 to 1.6) built on `feat/motion-work-order`, the
-spike of 1.1 done on 2026-12-22; stages 2 and 3 are not done yet. Approach B, chosen with the user on 2026-12-19.
+spike of 1.1 and stage 1's agent check done on 2026-12-22; stages 2 and 3 are not done yet. Approach B, chosen with the user on 2026-12-19.
 Builds on `2026-11-25-motion-design.md` (built), whose decisions stay unless this page says otherwise.
 
 ## Why
@@ -478,6 +478,30 @@ copy come from the artboards first.
   deepseek-v4.1-flash, then Claude Code, Codex, Qwen Code and Pi. Do they pick the engine unasked,
   write scenes, act on Zorvo's findings, and end with no unaccepted errors? The user compares the
   results with the 2026-12-12 render and the two benchmarks.
+
+**Stage 1's check, 2026-12-22.** The same prompt as the 2026-12-12 render, in fresh copies of 7DS
+with no hint in the prompt: OpenCode 2.6.6 with DeepSeek V4.1 Flash and Claude Code with Opus 5.5.
+A run's misses changed the guide before the next run. Codex, Qwen Code and Pi wait for stage 2.
+
+| | Run 1, OpenCode | Run 1, Claude Code | Run 2, OpenCode | Run 2, Claude Code |
+| - | - | - | - | - |
+| Engine named, with the reason | yes | **no** | yes | **no** |
+| `scenes` before the page | yes, 6 | yes, 6 | yes, 6 | yes, 6 |
+| A still of every scene | yes | yes | yes | yes |
+| Only the project's fonts | yes | **no** | yes | yes |
+| No glow, dot grid or numbered labels | yes | yes | yes | yes |
+| Texts apart at every cut | **no** | **no** | yes | yes |
+| Formats | 16:9, 9:16 | 16:9 | 16:9, 9:16 | 16:9, 9:16 |
+
+- The halftone dots in Claude Code's second video are the project's own banner style.
+- OpenCode's second video cuts the tails of g and j in two headings: a mask with too little room.
+- After those two misses were fixed, Claude Code made a third, 6 second video (another prompt). It
+  named the engine, checked the tails of g and j because the guide says so, and fixed the j its mask
+  had cut. The mask rule was then made exact: with that page's font the first wording still cut
+  14 px at 164 px type, the final one none. No agent has run on the final wording.
+- One of the ten full renders failed on its first frame ("Zorvo could not draw a frame of that
+  motion.") and worked when the agent rendered that format again. The cause is not known.
+- The user's own verdict next to the 2026-12-12 render is still open.
 
 ## Order
 

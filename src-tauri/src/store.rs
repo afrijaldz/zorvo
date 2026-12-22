@@ -835,7 +835,11 @@ impl AppStore {
                 .flatten()
                 .filter_map(|entry| moved_aside_at(&entry.file_name().to_string_lossy()))
                 .any(|at| at > since),
-            Err(e) => e.kind() != ErrorKind::NotFound,
+            Err(e) if e.kind() == ErrorKind::NotFound => false,
+            Err(e) => {
+                eprintln!("Could not look for a lost state, so nothing is cleaned up: {e}");
+                true
+            }
         }
     }
 

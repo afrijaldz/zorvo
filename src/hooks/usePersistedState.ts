@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PersistedState } from '../types';
-import { deleteTranscript, dropTerminalSessions, emptyPersistedState, loadAppState, saveAppState } from '../lib/persistence';
+import {
+  deleteTranscript,
+  dropTerminalSessions,
+  emptyPersistedState,
+  loadAppState,
+  lostStateNotice,
+  saveAppState,
+  takeLostStateFile,
+} from '../lib/persistence';
 import { useLatest } from './useLatest';
 
 /** Delay before writing state to disk, so bursts of updates cost one write. */
@@ -57,6 +65,14 @@ export function usePersistedState(onError: (message: string) => void): Persisted
             onErrorRef.current(`Could not delete a removed terminal session: ${String(error)}`);
           });
         }
+        // The first load ran before this window asked, so the backend kept what it moved aside.
+        takeLostStateFile()
+          .then((name) => {
+            if (name !== null) onErrorRef.current(lostStateNotice(name));
+          })
+          .catch((error) => {
+            onErrorRef.current(`Could not check whether your saved sessions were set aside: ${String(error)}`);
+          });
       })
       .catch((error) => {
         if (isCancelled) return;

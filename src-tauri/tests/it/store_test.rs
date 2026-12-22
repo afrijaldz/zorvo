@@ -360,6 +360,83 @@ fn an_invalid_state_file_is_moved_aside_and_the_default_is_returned() {
     fs::remove_dir_all(&root).expect("remove temp root");
 }
 
+/// The one `state.json.corrupt-*` file in `root`, by name.
+fn moved_aside_name(root: &Path) -> String {
+    let names: Vec<String> = fs::read_dir(root)
+        .expect("read temp root")
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("state.json.corrupt-"))
+        .collect();
+    assert_eq!(
+        names.len(),
+        1,
+        "expected one moved-aside file, found {names:?}"
+    );
+    names.into_iter().next().expect("one name")
+}
+
+#[test]
+fn the_name_of_a_state_file_moved_aside_is_handed_out_once() {
+    let root = unique_temp_root("lost-state-name");
+    fs::create_dir_all(&root).expect("create temp root");
+    fs::write(root.join("state.json"), "{ this is not json").expect("write corrupt state.json");
+    let store = AppStore::new(root.clone());
+
+    store.load_state().expect("load state");
+
+    assert_eq!(store.take_lost_state_file(), Some(moved_aside_name(&root)));
+    assert_eq!(
+        store.take_lost_state_file(),
+        None,
+        "the user is told once, so a later ask must find nothing"
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_state_that_loads_has_no_lost_file_to_report() {
+    let root = unique_temp_root("lost-state-none");
+    fs::create_dir_all(&root).expect("create temp root");
+    let store = AppStore::new(root.clone());
+    assert_eq!(store.take_lost_state_file(), None, "no state file yet");
+
+    store
+        .save_state(&PersistedState::default())
+        .expect("save state");
+    store.load_state().expect("load state");
+
+    assert_eq!(store.take_lost_state_file(), None);
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_state_file_that_is_not_utf8_is_set_aside_like_any_unreadable_one() {
+    let root = unique_temp_root("non-utf8-state");
+    fs::create_dir_all(&root).expect("create temp root");
+    let bytes: &[u8] = b"{\"version\":2,\"recentFolders\":[{\"name\":\"\xff\xfe\",\"path\":\"/p\",\"lastOpenedAt\":1}]}";
+    fs::write(root.join("state.json"), bytes).expect("write non-UTF-8 state.json");
+    let store = AppStore::new(root.clone());
+
+    let state = store
+        .load_state()
+        .expect("a state file that is not UTF-8 must not fail the load");
+
+    assert_eq!(state, PersistedState::default());
+    assert!(
+        !root.join("state.json").exists(),
+        "it must be moved out of the way"
+    );
+    let kept = moved_aside_name(&root);
+    assert_eq!(
+        fs::read(root.join(&kept)).expect("read the kept file"),
+        bytes,
+        "the original bytes must be kept"
+    );
+    assert_eq!(store.take_lost_state_file(), Some(kept));
+    fs::remove_dir_all(&root).ok();
+}
+
 #[test]
 fn a_state_file_missing_optional_sections_still_loads() {
     let root = unique_temp_root("partial-state");

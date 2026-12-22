@@ -11,6 +11,7 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 ### Fixed
 
 - **A video's preview shows the agent's latest version.** The preview kept the first page it loaded until you opened it again; it now loads the page again when the agent shows the video again or finishes its turn.
+- **Zorvo keeps your agents when it cannot read its saved sessions.** It sets a damaged `state.json` aside as `state.json.corrupt-…` and starts fresh. It also deleted the agents you had added, and later the pages your old sessions had made, because the new state did not name them. It now deletes neither for 30 days, so you can put the old file back.
 
 ## [0.29.2] - 2026-12-22
 

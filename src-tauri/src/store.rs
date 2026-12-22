@@ -21,6 +21,12 @@ pub const STATE_VERSION: u32 = 2;
 /// The state file inside the store root.
 pub(crate) const STATE_FILE: &str = "state.json";
 
+/// What an unreadable state file is renamed to, followed by the unix milliseconds of the move.
+const CORRUPT_STATE_PREFIX: &str = "state.json.corrupt-";
+
+/// How long after a state was lost nothing is deleted because its successor does not name it.
+const LOST_STATE_GRACE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+
 /// The scratch file a state write is staged in before it replaces [`STATE_FILE`].
 pub(crate) const STATE_TMP_FILE: &str = "state.json.tmp";
 
@@ -819,6 +825,26 @@ impl AppStore {
         &self.root
     }
 
+    /// Whether `state.json` was moved aside as unreadable in the last 30 days. The state saved
+    /// since names only what the user did after the loss, on every later start too. So until
+    /// they had time to put the old one back, nothing may be deleted because it is not named.
+    /// A time in the future, from a clock that was wrong, counts as recent however long that
+    /// lasts: keeping too much costs disk space, deleting too early costs the user's agents.
+    pub fn lost_state_recently(&self) -> bool {
+        let since = unix_millis_now() - LOST_STATE_GRACE_MS;
+        match fs::read_dir(&self.root) {
+            Ok(entries) => entries
+                .flatten()
+                .filter_map(|entry| moved_aside_at(&entry.file_name().to_string_lossy()))
+                .any(|at| at > since),
+            Err(e) if e.kind() == ErrorKind::NotFound => false,
+            Err(e) => {
+                eprintln!("Could not look for a lost state, so nothing is cleaned up: {e}");
+                true
+            }
+        }
+    }
+
     /// Where session worktrees are made.
     pub fn worktrees_root(&self) -> PathBuf {
         self.root.join(WORKTREES_DIR)
@@ -1123,7 +1149,7 @@ impl AppStore {
 
     /// Moves an unparseable state file aside, keeping the bytes for inspection.
     fn quarantine_state(&self, path: &Path, parse_error: &serde_json::Error) -> Result<(), String> {
-        let target = path.with_file_name(format!("{}.corrupt-{}", STATE_FILE, unix_millis_now()));
+        let target = path.with_file_name(format!("{CORRUPT_STATE_PREFIX}{}", unix_millis_now()));
 
         fs::rename(path, &target).map_err(|e| {
             format!(
@@ -1190,6 +1216,11 @@ fn normalize_sessions(mut state: PersistedState) -> PersistedState {
         }
     }
     state
+}
+
+/// When the file `file_name` names was moved aside as an unreadable state, if it is one.
+fn moved_aside_at(file_name: &str) -> Option<i64> {
+    file_name.strip_prefix(CORRUPT_STATE_PREFIX)?.parse().ok()
 }
 
 /// Current unix time in milliseconds, or `0` if the clock predates the epoch.

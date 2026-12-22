@@ -4,6 +4,10 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ## [Unreleased]
 
+### Changed
+
+- **Agents make better videos.** An agent now reads the project's design system, asks once for what it cannot know, writes a storyboard and checks a still of every scene before it renders. It uses Remotion when a video needs footage, and Zorvo's own engine otherwise.
+
 ## [0.29.2] - 2026-12-22
 
 ### Fixed

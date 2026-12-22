@@ -29,7 +29,7 @@ same quality of video without installing Chrome or ffmpeg.
 5. One composition holds a list of formats.
 6. The agent checks its work with synchronous stills and a contact sheet.
 7. Motion blur is always on.
-8. Remotion stays the agent's: Zorvo plays its MP4 (`kind: "video"`) and never runs it.
+8. Remotion stays the agent's: Zorvo plays its MP4 (`kind: "video"`) and never runs it, since that would run Node code the agent installed in `node_modules` outside the agent's own permission mode and sandbox (`2026-12-19-motion-quality-floor-design.md`).
 9. The user's prompt only says what they want; agents use these tools without being told.
 
 ## Spike (2026-11-25, MacBook Air M2, 8 GB)

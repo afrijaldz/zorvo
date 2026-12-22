@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { startTransition } from "react";
 import { flushSync } from "react-dom";
@@ -5,6 +7,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { fakeTauriInvoke, type FakeTauriStore } from "./setup";
 import type { PersistedState } from "../types";
 import { SAVE_DEBOUNCE_MS, usePersistedState } from "../hooks/usePersistedState";
+import { lostStateNotice } from "../lib/persistence";
 type TauriInternals = { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
 
 function tauriInternals(): TauriInternals {
@@ -55,6 +58,23 @@ describe("usePersistedState - a state file that was set aside", () => {
     expect(message).not.toMatch(/rename/i);
     expect(message).toMatch(/repair/i);
     expect(message).toMatch(/backup/i);
+  });
+
+  it("names the folder the app really keeps the file in", () => {
+    const { identifier } = JSON.parse(
+      readFileSync(resolve(__dirname, "../../src-tauri/tauri.conf.json"), "utf8"),
+    ) as { identifier: string };
+
+    expect(lostStateNotice(KEPT)).toContain(`~/Library/Application Support/${identifier}`);
+  });
+
+  it("says that putting an older state back replaces the work done since, and asks for a copy", () => {
+    const message = lostStateNotice(KEPT);
+
+    // Zorvo has been saving a new state.json meanwhile, and nothing merges the two.
+    expect(message).toMatch(/replaces/i);
+    // The kept file is what holds back the start-up clean-ups, so it must stay where it is.
+    expect(message).toMatch(/repaired copy/i);
   });
 
   it("says nothing when no file was set aside", async () => {

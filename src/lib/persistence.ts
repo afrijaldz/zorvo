@@ -379,15 +379,21 @@ export async function takeLostStateFile(): Promise<string | null> {
   return typeof name === 'string' && name !== '' ? name : null;
 }
 
+/** Where a release keeps its data, as the user can type it. A test holds it to the app's identifier. */
+const DATA_FOLDER = '~/Library/Application Support/xyz.zorvo.desktop';
+
 /**
  * What the user is told when their saved sessions could not be read. It promises only what works:
- * the kept file is unreadable as it is, so it comes back after a repair or as an older copy.
+ * the kept file is unreadable as it is, so it comes back after a repair or as an older copy, in
+ * place of the state Zorvo has saved since. A copy, because the kept file's own name is what stops
+ * the start-up clean-ups from deleting what the state in use does not list.
  */
 export function lostStateNotice(fileName: string): string {
   return (
     `Zorvo could not read your saved sessions, so it started empty. ` +
-    `Your old file is kept as ${fileName} in Zorvo's data folder (Library/Application Support). ` +
-    `If you repair it, or have an older copy from a backup, put it there as state.json while Zorvo is closed to get your sessions back.`
+    `Your old file is kept as ${fileName} in ${DATA_FOLDER}. ` +
+    `To get your sessions back, close Zorvo and save a repaired copy of it, or an older backup, there as state.json. ` +
+    `That replaces what you do in Zorvo from now on, so do it before you start new work.`
   );
 }
 

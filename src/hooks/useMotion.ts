@@ -139,8 +139,9 @@ export interface PreviewOnScreen {
 
 /**
  * Hands the preview the motion again when the agent changed its folder: the wrapper keeps the page
- * it loaded until it is told of another version. Loading a page again stops the wrapper's clock, so
- * a running preview is paused first, and the play head with it, at the same time.
+ * it loaded until it is told of another version, so the first call, right after the preview opened,
+ * loads nothing again. Loading a page again stops the wrapper's clock, so a running preview is
+ * paused first, and the play head with it, at the same time.
  */
 export function usePreviewReload({ sessionId, key, format, version, isShown }: PreviewOnScreen, playhead: { isPlaying: boolean; pause: () => void }): void {
   const playheadRef = useLatest(playhead);

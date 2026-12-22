@@ -297,7 +297,8 @@ pub fn motion_view_show(
 }
 
 /// What the preview's page is loaded from, as 12 hex characters; empty when the folder cannot be
-/// read.
+/// read. The first format's key is enough: it covers all of `motion.json`, every format in it
+/// included, and the folder's other files.
 fn preview_version(root: &Path, motion: &Motion) -> String {
     motion
         .formats
@@ -432,5 +433,29 @@ mod tests {
 
         fs::write(root.0.join("index.html"), "<p>two, longer</p>").expect("page");
         assert_ne!(preview_version(&root.0, &motion), first);
+    }
+
+    #[test]
+    fn the_preview_version_moves_when_only_a_later_format_changes() {
+        let root = Temp::new("motion-version-formats");
+        fs::write(root.0.join("index.html"), "<p>one</p>").expect("page");
+        // The same file time and length each time, so only the format's size can move the version.
+        let version_with = |tall_height: u32| {
+            let spec = root.0.join(MOTION_FILE);
+            fs::write(
+                &spec,
+                format!(
+                    r#"{{"version":1,"title":"A","page":"index.html","duration":5,"formats":[{{"id":"wide","width":640,"height":360}},{{"id":"tall","width":360,"height":{tall_height}}}]}}"#
+                ),
+            )
+            .expect("spec");
+            let file = fs::File::options().write(true).open(&spec).expect("open");
+            file.set_modified(std::time::UNIX_EPOCH).expect("file time");
+            preview_version(&root.0, &read_motion(&root.0).expect("motion"))
+        };
+
+        let first = version_with(640);
+        assert_eq!(version_with(640), first);
+        assert_ne!(version_with(720), first);
     }
 }

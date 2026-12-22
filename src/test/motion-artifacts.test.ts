@@ -123,6 +123,7 @@ describe("refusals and guide", () => {
 
   it("passes a motion.json parse error on", () => {
     expect(MOTION_PARSE_ERROR.test("formats[1].height: must be even")).toBe(true);
+    expect(MOTION_PARSE_ERROR.test("scenes[2].start: must be after the scene before it")).toBe(true);
     expect(MOTION_PARSE_ERROR.test("motion.json: not valid JSON")).toBe(true);
     expect(MOTION_PARSE_ERROR.test("/Users/me/secret: gone")).toBe(false);
   });

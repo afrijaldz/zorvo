@@ -26,6 +26,8 @@ pub const MIN_SIDE: u64 = 240;
 pub const MAX_SIDE: u64 = 3840;
 pub const MAX_TRACKS: usize = 32;
 pub const MAX_TITLE_CHARS: usize = 120;
+pub const MAX_SCENES: usize = 60;
+pub const MAX_SCENE_TITLE_CHARS: usize = 80;
 const AUDIO_EXTENSIONS: [&str; 4] = ["mp3", "wav", "m4a", "aac"];
 const PAGE_EXTENSIONS: [&str; 2] = ["html", "htm"];
 
@@ -38,6 +40,8 @@ pub struct Motion {
     pub fps: u32,
     pub formats: Vec<MotionFormat>,
     pub audio: Vec<AudioTrack>,
+    /// Empty when `motion.json` lists none.
+    pub scenes: Vec<Scene>,
     pub poster: f64,
 }
 
@@ -55,6 +59,14 @@ pub struct AudioTrack {
     pub file: String,
     pub start: f64,
     pub volume: f64,
+}
+
+/// One scene of the agent's storyboard: when it starts and what it shows.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Scene {
+    pub start: f64,
+    pub title: String,
 }
 
 impl Motion {
@@ -213,6 +225,55 @@ fn track_at(item: &serde_json::Value, index: usize, duration: f64) -> Result<Aud
     })
 }
 
+fn scene_at(
+    item: &serde_json::Value,
+    index: usize,
+    previous: Option<f64>,
+    duration: f64,
+) -> Result<Scene, String> {
+    let path = format!("scenes[{index}].");
+    let fields = item
+        .as_object()
+        .ok_or_else(|| format!("scenes[{index}]: must be an object"))?;
+    only_known(fields, &["start", "title"], &format!("scenes[{index}]"))?;
+    let start =
+        number(fields, "start", &path)?.ok_or_else(|| format!("{path}start: is required"))?;
+    match previous {
+        None if start != 0.0 => return Err(format!("{path}start: must be 0")),
+        Some(previous) if start <= previous => {
+            return Err(format!("{path}start: must be after the scene before it"));
+        }
+        _ => {}
+    }
+    if start >= duration {
+        return Err(format!("{path}start: must be below the duration"));
+    }
+    let title = fields
+        .get("title")
+        .ok_or_else(|| format!("{path}title: is required"))?
+        .as_str()
+        .ok_or_else(|| format!("{path}title: must be a string"))?;
+    let title = clean_title_within(title, MAX_SCENE_TITLE_CHARS)
+        .ok_or_else(|| format!("{path}title: must hold visible text"))?;
+    Ok(Scene { start, title })
+}
+
+fn scenes_of(value: Option<&serde_json::Value>, duration: f64) -> Result<Vec<Scene>, String> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let list = value.as_array().ok_or("scenes: must be a list")?;
+    if list.is_empty() || list.len() > MAX_SCENES {
+        return Err(format!("scenes: must hold 1 to {MAX_SCENES} scenes"));
+    }
+    let mut scenes: Vec<Scene> = Vec::with_capacity(list.len());
+    for (index, item) in list.iter().enumerate() {
+        let previous = scenes.last().map(|scene| scene.start);
+        scenes.push(scene_at(item, index, previous, duration)?);
+    }
+    Ok(scenes)
+}
+
 /// Reads `motion.json`. Every refusal names the field that is wrong and the rule it broke, and
 /// never repeats a value from the file.
 pub fn parse_motion(bytes: &[u8]) -> Result<Motion, String> {
@@ -231,7 +292,7 @@ pub fn parse_motion(bytes: &[u8]) -> Result<Motion, String> {
     only_known(
         root,
         &[
-            "version", "title", "page", "duration", "fps", "formats", "audio", "poster",
+            "version", "title", "page", "duration", "fps", "formats", "audio", "scenes", "poster",
         ],
         "",
     )?;
@@ -290,6 +351,7 @@ pub fn parse_motion(bytes: &[u8]) -> Result<Motion, String> {
                 .collect::<Result<Vec<_>, _>>()?
         }
     };
+    let scenes = scenes_of(root.get("scenes"), duration)?;
     let poster = number(root, "poster", "")?.unwrap_or(duration / 3.0);
     if !(0.0..=duration).contains(&poster) {
         return Err("poster: must be within the duration".into());
@@ -301,6 +363,7 @@ pub fn parse_motion(bytes: &[u8]) -> Result<Motion, String> {
         fps,
         formats,
         audio,
+        scenes,
         poster,
     })
 }
@@ -435,6 +498,7 @@ mod tests {
         assert_eq!(motion.page, "index.html");
         assert_eq!(motion.fps, 60);
         assert!(motion.audio.is_empty());
+        assert!(motion.scenes.is_empty());
         assert!((motion.poster - 2.0 / 3.0).abs() < 1e-9);
     }
 
@@ -493,6 +557,101 @@ mod tests {
         assert!(err(&minimal(r#","loop":true"#)).contains("loop"));
         let long = "x".repeat(60);
         assert!(!err(&minimal(&format!(r#","{long}":1"#))).contains(&long));
+    }
+
+    #[test]
+    fn reads_scenes_in_order() {
+        let json =
+            minimal(r#","scenes":[{"start":0,"title":"Hook"},{"start":0.5,"title":"Proof"}]"#);
+        let motion = parse_motion(json.as_bytes()).expect("parses");
+        assert_eq!(
+            motion.scenes,
+            vec![
+                Scene {
+                    start: 0.0,
+                    title: "Hook".into()
+                },
+                Scene {
+                    start: 0.5,
+                    title: "Proof".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn refuses_scenes_that_do_not_start_at_zero_or_do_not_rise() {
+        assert_eq!(
+            err(&minimal(r#","scenes":[{"start":0.25,"title":"A"}]"#)),
+            "scenes[0].start: must be 0"
+        );
+        assert_eq!(
+            err(&minimal(
+                r#","scenes":[{"start":0,"title":"A"},{"start":1,"title":"B"},{"start":1,"title":"C"}]"#
+            )),
+            "scenes[2].start: must be after the scene before it"
+        );
+        assert_eq!(
+            err(&minimal(
+                r#","scenes":[{"start":0,"title":"A"},{"start":2,"title":"B"}]"#
+            )),
+            "scenes[1].start: must be below the duration"
+        );
+        assert_eq!(
+            err(&minimal(r#","scenes":[{"start":"0","title":"A"}]"#)),
+            "scenes[0].start: must be a number"
+        );
+        assert_eq!(
+            err(&minimal(r#","scenes":[{"title":"A"}]"#)),
+            "scenes[0].start: is required"
+        );
+    }
+
+    #[test]
+    fn refuses_an_empty_or_overlong_scene_list() {
+        assert_eq!(err(&minimal(r#","scenes":{}"#)), "scenes: must be a list");
+        assert_eq!(
+            err(&minimal(r#","scenes":[]"#)),
+            "scenes: must hold 1 to 60 scenes"
+        );
+        let many: Vec<String> = (0..61)
+            .map(|i| format!(r#"{{"start":{},"title":"S"}}"#, f64::from(i) * 0.01))
+            .collect();
+        assert_eq!(
+            err(&minimal(&format!(r#","scenes":[{}]"#, many.join(",")))),
+            "scenes: must hold 1 to 60 scenes"
+        );
+    }
+
+    #[test]
+    fn cuts_a_long_scene_title_and_refuses_an_unreadable_one() {
+        let long = "a".repeat(100);
+        let json = minimal(&format!(r#","scenes":[{{"start":0,"title":"{long}"}}]"#));
+        let motion = parse_motion(json.as_bytes()).expect("parses");
+        assert_eq!(
+            motion.scenes[0].title.chars().count(),
+            MAX_SCENE_TITLE_CHARS
+        );
+        // A zero width space and a right-to-left override, as JSON escapes.
+        assert_eq!(
+            err(&minimal(
+                r#","scenes":[{"start":0,"title":"\u200b\u202e"}]"#
+            )),
+            "scenes[0].title: must hold visible text"
+        );
+        assert_eq!(
+            err(&minimal(r#","scenes":[{"start":0}]"#)),
+            "scenes[0].title: is required"
+        );
+        assert_eq!(
+            err(&minimal(r#","scenes":[{"start":0,"title":3}]"#)),
+            "scenes[0].title: must be a string"
+        );
+    }
+
+    #[test]
+    fn refuses_an_unknown_scene_field() {
+        assert!(err(&minimal(r#","scenes":[{"start":0,"title":"A","end":1}]"#)).contains("end"));
     }
 
     #[test]

@@ -567,6 +567,9 @@ pub struct AppStore {
     /// The worktrees folder of the pre-rename data dir, whose worktrees saved
     /// sessions still use in place and may need to remove.
     legacy_worktrees_root: Option<PathBuf>,
+    /// The name of the file an unreadable `state.json` was moved aside as in this run, until the
+    /// window has told the user. The first load runs before the window asks, so it waits here.
+    lost_state_file: Mutex<Option<String>>,
 }
 
 /// The attachment paths a transcript's messages list, in the order the user sent them.
@@ -809,6 +812,7 @@ impl AppStore {
             deleted_transcripts: Mutex::new(HashSet::new()),
             attachments: Mutex::new(HashMap::new()),
             legacy_worktrees_root: None,
+            lost_state_file: Mutex::new(None),
         }
     }
 
@@ -843,6 +847,16 @@ impl AppStore {
                 true
             }
         }
+    }
+
+    /// The name of the file an unreadable `state.json` was moved aside as in this run, once.
+    /// The window asks after its load and tells the user which file was kept; the first load
+    /// happens in `setup`, before the window exists, which is why the name waits here.
+    pub fn take_lost_state_file(&self) -> Option<String> {
+        self.lost_state_file
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
     }
 
     /// Where session worktrees are made.
@@ -895,11 +909,12 @@ impl AppStore {
 
     /// Loads the persisted state, or the default when nothing has been saved yet.
     ///
-    /// A file that exists but cannot be parsed is moved aside to
+    /// A file that exists but cannot be parsed, or is not UTF-8, is moved aside to
     /// `state.json.corrupt-<unix millis>` and the default is returned, so one bad
-    /// write cannot block every later launch and the bytes stay available for
-    /// debugging. Sessions that were still live are normalized to `terminated`
-    /// because the agent processes behind them are gone.
+    /// write cannot block every later launch and the bytes stay available. The
+    /// name is kept for [`Self::take_lost_state_file`]. Sessions that were still
+    /// live are normalized to `terminated` because the agent processes behind
+    /// them are gone.
     pub fn load_state(&self) -> Result<PersistedState, String> {
         let path = self.root.join(STATE_FILE);
         if let Some((modified, len)) = file_stamp(&path) {
@@ -912,7 +927,7 @@ impl AppStore {
             }
         }
 
-        let raw = match fs::read_to_string(&path) {
+        let raw = match fs::read(&path) {
             Ok(raw) => raw,
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 if let Ok(mut guard) = self.state_cache.lock() {
@@ -923,7 +938,7 @@ impl AppStore {
             Err(e) => return Err(format!("Failed to read {}: {}", path.display(), e)),
         };
 
-        let state: PersistedState = match serde_json::from_str(&raw) {
+        let state: PersistedState = match serde_json::from_slice(&raw) {
             Ok(state) => state,
             Err(e) => {
                 if let Ok(mut guard) = self.state_cache.lock() {
@@ -1147,9 +1162,11 @@ impl AppStore {
         fs::create_dir_all(dir).map_err(|e| format!("Failed to create {}: {}", dir.display(), e))
     }
 
-    /// Moves an unparseable state file aside, keeping the bytes for inspection.
+    /// Moves an unparseable state file aside, keeping the bytes for inspection, and remembers
+    /// its new name for the window.
     fn quarantine_state(&self, path: &Path, parse_error: &serde_json::Error) -> Result<(), String> {
-        let target = path.with_file_name(format!("{CORRUPT_STATE_PREFIX}{}", unix_millis_now()));
+        let name = format!("{CORRUPT_STATE_PREFIX}{}", unix_millis_now());
+        let target = path.with_file_name(&name);
 
         fs::rename(path, &target).map_err(|e| {
             format!(
@@ -1158,7 +1175,12 @@ impl AppStore {
                 parse_error,
                 e
             )
-        })
+        })?;
+        *self
+            .lost_state_file
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(name);
+        Ok(())
     }
 }
 

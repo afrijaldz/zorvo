@@ -313,6 +313,13 @@ fn load_app_state(store: State<'_, AppStore>) -> Result<PersistedState, String> 
     store.load_state()
 }
 
+/// The name of the file an unreadable `state.json` was moved aside as in this run, once, so
+/// the window can tell the user where their old sessions are.
+#[tauri::command]
+fn take_lost_state_file(store: State<'_, AppStore>) -> Option<String> {
+    store.take_lost_state_file()
+}
+
 /// Persists the app state atomically, replacing the previous file.
 #[tauri::command(async)]
 fn save_app_state(
@@ -807,6 +814,7 @@ pub fn run() {
             background_processes::background_processes,
             background_processes::stop_background_process,
             load_app_state,
+            take_lost_state_file,
             save_app_state,
             load_transcript,
             save_transcript,

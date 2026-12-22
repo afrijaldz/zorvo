@@ -27,6 +27,77 @@ function savedSessionIds(): string[] {
 
 afterEach(() => vi.restoreAllMocks());
 
+describe("usePersistedState - a state file that was set aside", () => {
+  const KEPT = "state.json.corrupt-1766412345678";
+
+  function fakeLostFile(answer: () => Promise<unknown>) {
+    return vi.spyOn(tauriInternals(), "invoke").mockImplementation((cmd, args) =>
+      cmd === "take_lost_state_file" ? answer() : fakeTauriInvoke(cmd, args),
+    );
+  }
+
+  const askedFor = (spy: { mock: { calls: unknown[][] } }) =>
+    spy.mock.calls.some((call) => call[0] === "take_lost_state_file");
+
+  it("tells the user once, with the kept file's name, and still loads", async () => {
+    fakeLostFile(() => Promise.resolve(KEPT));
+    const onError = vi.fn();
+
+    const { result } = renderHook(() => usePersistedState(onError));
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    await waitFor(() => expect(onError).toHaveBeenCalled());
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    const message = String(onError.mock.calls[0][0]);
+    expect(message).toContain(KEPT);
+    expect(message).toContain("state.json");
+    // The kept file cannot be parsed, so the notice must not promise that renaming it back works.
+    expect(message).not.toMatch(/rename/i);
+    expect(message).toMatch(/repair/i);
+    expect(message).toMatch(/backup/i);
+  });
+
+  it("says nothing when no file was set aside", async () => {
+    const spy = fakeLostFile(() => Promise.resolve(null));
+    const onError = vi.fn();
+
+    const { result } = renderHook(() => usePersistedState(onError));
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+
+    await waitFor(() => expect(askedFor(spy)).toBe(true));
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("does not ask for it, or tell the user, when the load itself failed", async () => {
+    const spy = vi.spyOn(tauriInternals(), "invoke").mockImplementation((cmd, args) =>
+      cmd === "load_app_state" ? Promise.reject("disk error") : fakeTauriInvoke(cmd, args),
+    );
+    const onError = vi.fn();
+
+    const { result } = renderHook(() => usePersistedState(onError));
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(askedFor(spy)).toBe(false);
+  });
+
+  it("loads and saves normally when the question itself fails", async () => {
+    fakeLostFile(() => Promise.reject("no answer"));
+    const onError = vi.fn();
+
+    const { result } = renderHook(() => usePersistedState(onError));
+    await waitFor(() => expect(result.current.isLoaded).toBe(true));
+    await waitFor(() => expect(onError).toHaveBeenCalled());
+
+    expect(String(onError.mock.calls[0][0])).toContain("no answer");
+    act(() => result.current.updateState((prev) => ({ ...prev, recentFolders: [] })));
+    await act(async () => {
+      await result.current.saveNow();
+    });
+    expect(fakeStore().state.recentFolders).toEqual([]);
+  });
+});
+
 describe("usePersistedState - terminal sessions", () => {
   const mixed = [{ id: "a", transport: "acp" }, { id: "p", transport: "pty" }, { id: "old" }];
 

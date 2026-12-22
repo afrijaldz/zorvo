@@ -4,6 +4,10 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ## [Unreleased]
 
+### Fixed
+
+- **Zorvo keeps your agents when it cannot read its saved sessions.** It sets a damaged `state.json` aside as `state.json.corrupt-…` and starts fresh. It also deleted the agents you had added, and later the pages your old sessions had made, because the new state did not name them. It now deletes neither for 30 days, so you can put the old file back.
+
 ## [0.29.2] - 2026-12-22
 
 ### Fixed

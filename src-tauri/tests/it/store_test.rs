@@ -306,6 +306,17 @@ fn a_session_saved_as_running_loads_back_as_terminated() {
 }
 
 #[test]
+fn a_data_folder_that_cannot_be_listed_counts_as_a_lost_state() {
+    let root = unique_temp_root("unlistable");
+    assert!(!AppStore::new(root.clone()).lost_state_recently());
+
+    fs::write(&root, b"not a folder").expect("write a file in the folder's place");
+    assert!(AppStore::new(root.clone()).lost_state_recently());
+
+    fs::remove_file(&root).expect("remove the file");
+}
+
+#[test]
 fn an_invalid_state_file_is_moved_aside_and_the_default_is_returned() {
     let root = unique_temp_root("corrupt-state");
     fs::create_dir_all(&root).expect("create temp root");

@@ -49,6 +49,13 @@ describe("the motion guide", () => {
     }
   });
 
+  it("asks for the permission a sandbox needs before it gives up on Remotion", () => {
+    const guide = MOTION_GUIDE.replace(/\s+/g, " ");
+    const asks = guide.indexOf("If your shell's sandbox blocks npm or Chrome, run the same command again with the permission your tools offer");
+    expect(asks).toBeGreaterThan(0);
+    expect(asks).toBeLessThan(guide.indexOf("If Remotion still cannot run in your shell"));
+  });
+
   it("keeps the look, sound and design rules for a Remotion video too", () => {
     expect(MOTION_GUIDE).not.toContain("The rest of this guide is about Zorvo's engine");
     for (const phrase of [

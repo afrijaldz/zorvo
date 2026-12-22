@@ -34,9 +34,9 @@ instead (see "Choose the engine").
   scene with its still command, render from your shell, then show the MP4 with `show_artifact` and
   `kind: "video"`. Say in your reply that Remotion is free for individuals, non-profits and
   companies of up to three people and needs a company licence otherwise.
-- If Remotion cannot run in your shell (Chrome does not start, or its packages cannot install),
-  say so in one line, with what it means for the user's footage (stills from it instead of clips),
-  and use Zorvo's engine.
+- If your shell's sandbox blocks npm or Chrome, run the same command again with the permission your
+  tools offer for that. If Remotion still cannot run in your shell, say so in one line, with what it
+  means for the user's footage (stills from it instead of clips), and use Zorvo's engine.
 - Another tool only when the user asks for it, shown the same way as a Remotion video.
 - Never choose an engine because you know it better.
 

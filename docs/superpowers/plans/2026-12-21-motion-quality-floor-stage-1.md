@@ -178,7 +178,7 @@ fn cuts_a_long_scene_title_and_refuses_an_unreadable_one() {
     let motion = parse_motion(json.as_bytes()).expect("parses");
     assert_eq!(motion.scenes[0].title.chars().count(), MAX_SCENE_TITLE_CHARS);
     assert_eq!(
-        err(&minimal(r#","scenes":[{"start":0,"title":"​‮"}]"#)),
+        err(&minimal(r#","scenes":[{"start":0,"title":"\u200b\u202e"}]"#)),
         "scenes[0].title: must hold visible text"
     );
     assert_eq!(err(&minimal(r#","scenes":[{"start":0}]"#)), "scenes[0].title: is required");
@@ -859,3 +859,14 @@ If an agent skipped a step of the work order, change the guide's wording; Task 4
 6. **The guide's example is tested in Rust.** A Rust test parses the guide's `motion.json` example, so `rust.yml` also runs when `src/lib/motion-guide.md` changes.
 7. **Long scene titles are cut.** A scene title over 80 characters is cut, like the motion's own title at 120, instead of refused (`clean_title` rules).
 8. **The spike also runs Codex's default mode.** Task 1 adds it to the spec's rows when its id differs from the two named ones, since most people run that mode.
+
+## Built differently
+
+What the branch holds where it departs from the tasks above. The code and `src/lib/motion-guide.md` are current; the snippets here are not kept in step.
+
+- **Order.** Task 4 ran before Task 1, since its text does not depend on the spike. **The branch does not merge before the spike (Task 1) and the agent check (Task 8).**
+- **The example has six scenes, not four.** The plan's second scene ran 6.5 seconds, against the guide's own "1.5 to 3 seconds a scene". A test in `motion-guide.test.ts` holds the example to that rule.
+- **Two raw characters.** The title test writes U+200B and U+202E as JSON escapes: rustc and clippy refuse them raw.
+- **The guide after the review.** The look, sound and design rules hold for a Remotion video too. CSS transitions are on the Never list, since a seek takes them to their end. GSAP is seeked with `tl.seek(t, false)`, or a counter in `onUpdate` stands still. A video has its own smallest text size and contrast. `poster` left the guide, since no card draws one.
+- **The preview loads the agent's new page.** Not planned: step 5 of the work order has the agent show the video while it works, and the preview kept the first page. `MotionRead.version` and `usePreviewReload` hand it the new one.
+- **Refusals.** An unknown field reads "is not a known field", since `only_known` serves `canvas.json` and `motion.json`, and a field name with a hyphen now reaches the agent.

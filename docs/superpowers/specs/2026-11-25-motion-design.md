@@ -1,6 +1,7 @@
 # Motion and video: agents make videos that Zorvo plays and renders
 
-Date: 2026-11-25. Status: built on `feat/motion-video`.
+Date: 2026-11-25. Status: built on `feat/motion-video`. The guide, the context notes and `motion.json`'s
+`scenes` changed later: see `2026-12-19-motion-quality-floor-design.md`, sections 1.2 to 1.6.
 Parts 1 and 2 were agreed in chat. Parts 3 to 5 were decided in the same session from the review
 and the spike below, and are open to correction in review.
 

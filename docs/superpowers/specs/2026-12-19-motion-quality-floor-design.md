@@ -1,6 +1,7 @@
 # Motion quality floor: Zorvo, not the model, sets how good a video is
 
-Date: 2026-12-19. Status: design, not built. Approach B, chosen with the user on 2026-12-19.
+Date: 2026-12-19. Status: stage 1 (sections 1.2 to 1.6) built on `feat/motion-work-order`; the spike of 1.1
+and stages 2 and 3 are not done yet. Approach B, chosen with the user on 2026-12-19.
 Builds on `2026-11-25-motion-design.md` (built), whose decisions stay unless this page says otherwise.
 
 ## Why

@@ -189,9 +189,10 @@ Private mode is off until you turn it on, and works with Qwen Code.
   it writes a composition (a page that moves, with a `motion.json`) in your
   project. Zorvo previews it beside the chat with a play head, and renders an
   MP4 of each format you asked for, with sound only when you ask. **Export**
-  saves one format or all of them. A video an agent shows, such as a Remotion
-  render, plays in the chat's card and the Artifacts tab, and the Files tab
-  plays the videos in your project.
+  saves one format or all of them. For a video with footage, such as a screen
+  recording, an agent may use Remotion in your project instead. A video an agent
+  shows, such as a Remotion render, plays in the chat's card and the Artifacts
+  tab, and the Files tab plays the videos in your project.
 - **Your project's design system, read first.** A folder with a
   `design-system.json` (a brand book, tokens and components, as Claude Design
   lays them out) is a design system. Before an agent designs a page, a canvas
@@ -515,7 +516,9 @@ before it edits files or runs commands. Pick another mode in the composer.
 - **Videos are rendered on this Mac.** Zorvo draws each frame with WebKit and
   encodes it with AVFoundation, so rendering downloads nothing. A composition
   loads the same script and font hosts as a page, and the rendered files stay
-  in the composition's `out/` folder in your project.
+  in the composition's `out/` folder in your project. When an agent uses
+  Remotion instead, the agent downloads Remotion's packages and a headless
+  Chrome itself, from its own shell; Zorvo never bundles or runs them.
 - **Rewind's snapshots stay in your repository.** Before each turn Zorvo
   records the files git does not ignore (leaving out untracked files over
   5 MB) in your repository's own git objects. Taking a snapshot leaves your

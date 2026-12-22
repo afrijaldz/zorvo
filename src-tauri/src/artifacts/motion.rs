@@ -493,6 +493,19 @@ mod tests {
     }
 
     #[test]
+    fn the_guide_example_parses() {
+        let guide = include_str!("../../../src/lib/motion-guide.md");
+        let example = guide
+            .split("```json\n")
+            .nth(1)
+            .and_then(|rest| rest.split("```").next())
+            .expect("the guide has a json example");
+        let motion =
+            parse_motion(example.as_bytes()).expect("the guide's example is a valid motion.json");
+        assert_eq!(motion.scenes.first().map(|scene| scene.start), Some(0.0));
+    }
+
+    #[test]
     fn fills_defaults() {
         let motion = parse_motion(minimal("").as_bytes()).expect("parses");
         assert_eq!(motion.page, "index.html");

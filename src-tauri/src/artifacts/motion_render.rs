@@ -666,6 +666,9 @@ impl MotionRenderer {
         };
         cleanup();
         let key_before = render_key(root, format);
+        // Where this format was when it failed, for stderr: the agent reads one sentence for
+        // every capture failure. A format id is 1 to 64 characters of a-z, 0-9 and -.
+        let phase = std::cell::Cell::new(None::<u32>);
         let result = (|| {
             let view = self.open_view(session_id, key, motion, format)?;
             let writer = VideoWriter::new(&video, format.width, format.height, motion.fps)?;
@@ -677,6 +680,7 @@ impl MotionRenderer {
                     return Err(CANCELLED.to_string());
                 }
                 self.serve_stills();
+                phase.set(Some(index));
                 let start = f64::from(index) / f64::from(motion.fps);
                 let frame = Self::blurred_frame(&view, start, motion.fps, &mut acc)?;
                 writer.append(index, &frame)?;
@@ -717,6 +721,18 @@ impl MotionRenderer {
             Ok(())
         })();
         cleanup();
+        if let Err(error) = &result {
+            if error != CANCELLED {
+                let at = phase.get().map_or_else(
+                    || "before the first frame".to_string(),
+                    |frame| format!("frame {frame} of {}", motion.frame_count()),
+                );
+                eprintln!(
+                    "motion render failed: format {} at {at}: {error}",
+                    format.id
+                );
+            }
+        }
         result
     }
 }

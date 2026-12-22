@@ -51,6 +51,10 @@ describe("usePersistedState - a state file that was set aside", () => {
     const message = String(onError.mock.calls[0][0]);
     expect(message).toContain(KEPT);
     expect(message).toContain("state.json");
+    // The kept file cannot be parsed, so the notice must not promise that renaming it back works.
+    expect(message).not.toMatch(/rename/i);
+    expect(message).toMatch(/repair/i);
+    expect(message).toMatch(/backup/i);
   });
 
   it("says nothing when no file was set aside", async () => {

@@ -379,12 +379,15 @@ export async function takeLostStateFile(): Promise<string | null> {
   return typeof name === 'string' && name !== '' ? name : null;
 }
 
-/** What the user is told when their saved sessions could not be read: where the old file is and how to put it back. */
+/**
+ * What the user is told when their saved sessions could not be read. It promises only what works:
+ * the kept file is unreadable as it is, so it comes back after a repair or as an older copy.
+ */
 export function lostStateNotice(fileName: string): string {
   return (
     `Zorvo could not read your saved sessions, so it started empty. ` +
     `Your old file is kept as ${fileName} in Zorvo's data folder (Library/Application Support). ` +
-    `To get your sessions back, quit Zorvo, rename that file to state.json, and open Zorvo again.`
+    `If you repair it, or have an older copy from a backup, put it there as state.json while Zorvo is closed to get your sessions back.`
   );
 }
 

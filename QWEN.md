@@ -200,11 +200,11 @@ standard ACP agents) and `zorvo tools [<tool> [<json>]]` (shell command path
 for agents like `pi-acp` that ignore `mcpServers`). When agent env vars
 (`ZORVO_MCP_SOCKET`, `ZORVO_MCP_TOKEN`, `ZORVO_TOOLS`) are present, `main`
 refuses to launch the GUI app (unset them before running `pnpm tauri dev` from a
-command-path agent session). Coordinators get 14 tools (`list_agents`,
+command-path agent session). Coordinators get the tools in `tools.rs` (`list_agents`,
 `start_worker`, `send`, `start_session`, `read_session`, `stop_session`,
 `show_artifact`, `artifact_guide`, `show_visual`, `browser`, `browser_guide`,
-`wrap_up`, `render_motion`, `render_status`) plus 6 computer-use tools when
-enabled; delegated workers get `done` only. Delegation (`useDelegation`,
+`wrap_up`, `read_terminal`, `render_motion`, `render_status`) plus 6 computer-use
+tools when enabled; delegated workers get `done` only. Delegation (`useDelegation`,
 `useOpenedSessions`) is strictly one-level: `start_worker`/`send` require a
 session grant card, `start_session` into another folder always requires a
 per-call **Allow once** card, and handles (`worker-N`, `session-N`) hide real
@@ -259,7 +259,8 @@ builds) and are injected by a loopback proxy (`127.0.0.1:0`) forwarding only
 `/v1/chat/completions` and `/v1/models` to `cloud-api.near.ai`, so the key never
 enters the agent process. Supports ECDSA signature/attestation verification
 (`verify.rs`), 100/200/500-credit session caps, local secret scanning
-(`useSecretGuard`), bundled read-only private MCP (`resources/zorvo-private-mcp.mjs`),
+(`useSecretGuard`), a bundled private MCP server (`resources/zorvo-private-mcp.mjs`:
+credit balance, models, and a top-up request the user must approve),
 and blocks plain reopen/import of private ACP sessions (`acp/private_sessions.rs`).
 
 **Spawning processes.** Every process Zorvo starts must go through
@@ -339,8 +340,8 @@ sign-in checks without refetching the registry.
   --auth-type openai --openai-base-url <loopback> --model <id>` and strips
   `OPENAI_*` from the launch env.
 - Because Qwen Code loads MCP tool schemas on demand, `MCP_PATH_CONTEXT`
-  reminds it to look up `zorvo` tools (such as `show_artifact`) with
-  `tool_search`.
+  reminds it to look up `show_visual` and `show_artifact` with its own tool
+  discovery.
 
 ## Development conventions
 
@@ -383,9 +384,11 @@ sign-in checks without refetching the registry.
   "you", name the agents rather than saying "AI", no exclamation marks or emoji.
   See `docs/design-system/README.md`.
 - **Do not run heavy checks locally that CI covers.** `pnpm lint` and
-  `pnpm test` for changes under `src/`; add the cargo checks only when
-  `src-tauri/**`, `package.json`, `pnpm-lock.yaml`, `.nvmrc` or
-  `docs/design-system/**` changed. Docs, site and copy changes need no cargo.
+  the Vitest files your change touches for changes under `src/`; CI runs the full
+  suite. Add the cargo checks only when
+  `src-tauri/**`, `package.json`, `pnpm-lock.yaml`, `.nvmrc`,
+  `docs/design-system/**` or `src/lib/motion-guide.md` changed. Docs, site and copy
+  changes need no cargo.
 - **Review before pushing.** Review the diff and fix what it finds first, so CI
   runs once on a reviewed change.
 
@@ -443,14 +446,16 @@ sign-in checks without refetching the registry.
 - **Rust CI** (`rust.yml`) runs `cargo fmt --check`, `clippy --all-targets -- -D warnings`
   and `cargo test` on a macOS runner, on every push to `main` and on pull
   requests that touch `src-tauri/**`, `package.json`, `pnpm-lock.yaml`,
-  `.nvmrc`, `docs/design-system/**` or `rust.yml`.
+  `.nvmrc`, `docs/design-system/**`, `src/lib/motion-guide.md` or `rust.yml`.
 - **Other workflows:** `security.yml` runs `pnpm audit` and `cargo audit`;
-  `release.yml` builds universal macOS artifacts; `discord-release.yml` posts
-  published releases; Dependabot proposes weekly updates.
+  `release.yml` builds, signs and publishes the universal macOS app and posts
+  stable releases to Discord; `discord-release.yml` posts releases published by
+  hand; Dependabot proposes weekly updates.
 - **Releases:** bump the version in `package.json`, `src-tauri/Cargo.toml` and
   `src-tauri/tauri.conf.json`; roll `CHANGELOG.md`; push a `vX.Y.Z` tag. The
-  Release workflow builds a universal macOS app and publishes nothing. Then, on
-  the maintainer's Mac, in a clean checkout of the tag, run
+  Release workflow builds a universal macOS app, and its `sign` job signs and
+  publishes it once a reviewer approves the `release` environment. Only as a
+  fallback, on the maintainer's Mac, in a clean checkout of the tag, run
   `node scripts/sign-release.mjs vX.Y.Z` with `node` (not via `pnpm run`, which
   puts `node_modules/.bin` first on PATH). The signing key lives at
   `~/.tauri/zorvo-updater.key`; never create, read or print it. See

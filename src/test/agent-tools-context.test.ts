@@ -62,6 +62,34 @@ describe("the MCP path's context", () => {
   });
 });
 
+describe("the motion sentence of both notes", () => {
+  const SOUND = "Add sound only when the user asks for it, and suggest it at most once.";
+
+  it("sends the agent to the motion guide first", () => {
+    expect(MCP_PATH_CONTEXT).toContain(
+      `When the user asks for a video or motion graphics, call artifact_guide with kind motion first and follow it: it says which engine fits and how to check and render. ${SOUND}`,
+    );
+    expect(COMMAND_PATH_CONTEXT).toContain('run artifact_guide {"kind":"motion"} first and follow it: it says which engine fits and how to check and render.');
+    expect(COMMAND_PATH_CONTEXT).toContain(SOUND);
+  });
+
+  it("gives the command path every call form the guide uses", () => {
+    for (const form of [
+      'show_artifact {"path": "<folder>", "kind": "motion"}',
+      'render_motion {"motion": "<folder>", "frames": [1, 5, 9]}',
+      'render_motion {"motion": "<folder>"}',
+      'render_status {"job": "<id>", "wait": 120}',
+      'show_artifact {"path": "<file.mp4>", "kind": "video", "title": "<text>"}',
+    ]) {
+      expect(COMMAND_PATH_CONTEXT, form).toContain(form);
+    }
+  });
+
+  it("no longer sends every video to Zorvo's engine", () => {
+    for (const note of [MCP_PATH_CONTEXT, COMMAND_PATH_CONTEXT]) expect(note).not.toContain("make the composition");
+  });
+});
+
 describe("a worker's note", () => {
   it("names the coordinator and the done tool", () => {
     const note = workerContext("mcp", "Claude Code");

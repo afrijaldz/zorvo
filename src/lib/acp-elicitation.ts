@@ -114,11 +114,15 @@ export function toElicitationCard(
   key: unknown,
   request: unknown,
   now: number,
+  childSessionId?: unknown,
 ): ElicitationCard | null {
   if (typeof key !== 'string' || !key || !isObject(request)) return null;
   const message = str(request.message);
   if (message === undefined) return null;
-  const base = { key, sessionId, message, status: 'pending' as const, timestamp: now };
+  const base = {
+    key, sessionId, message, status: 'pending' as const, timestamp: now,
+    ...(typeof childSessionId === 'string' && childSessionId ? { childSessionId } : {}),
+  };
   if (request.mode === 'form') {
     if (!Array.isArray(request.fields)) return null;
     const fields = request.fields.map(toField);

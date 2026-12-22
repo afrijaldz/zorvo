@@ -9,6 +9,7 @@ import { usableQuestions } from "../lib/user-questions";
 import { settledWords, usableZorvoTool } from "../lib/agent-tool-card";
 import { usableComputerUse } from "../lib/computer-use-card";
 import { ComputerUseCard } from "./chat/ComputerUseCard";
+import { RequestingChild } from "./chat/RequestingChild";
 import type { ActionCard as ActionCardType, PermissionChoice } from "../types";
 
 /** A permission request from an agent, answered with one of the agent's own options. */
@@ -131,8 +132,10 @@ export function ActionCard({ card, onChoose, disabled = false, agentName = "The 
   }
   // A card Zorvo made for an agent's tool call carries its own title, and its prompt is the task.
   const zorvoTool = usableZorvoTool(card.zorvoTool);
-  const title = zorvoTool ? card.title : permissionTitle(agentName, card.prompt);
-  const showsPrompt = !zorvoTool && !titleHoldsPrompt(card.prompt);
+  // Keep v2's independent question and operation details together as agent text.
+  const headingPrompt = card.permissionProtocol === "v2" ? "" : card.prompt;
+  const title = zorvoTool ? card.title : permissionTitle(agentName, headingPrompt);
+  const showsPrompt = !zorvoTool && !titleHoldsPrompt(headingPrompt);
   const isPending = card.status === "pending";
   return (
     <div
@@ -152,8 +155,9 @@ export function ActionCard({ card, onChoose, disabled = false, agentName = "The 
         {isPending && <span className="shrink-0 text-caption text-fg-muted">Waiting for you</span>}
       </div>
 
+      <RequestingChild id={card.childSessionId} />
       {showsPrompt && card.prompt.trim() && (
-        <p className="text-ui-sm leading-relaxed text-fg-secondary">{card.prompt}</p>
+        <p className="whitespace-pre-wrap break-words text-ui-sm leading-relaxed text-fg-secondary">{card.prompt}</p>
       )}
 
       {zorvoTool && (
@@ -186,7 +190,7 @@ export function ActionCard({ card, onChoose, disabled = false, agentName = "The 
       {/* Command Snippet */}
       {card.commandSnippet && (
         <div className="overflow-x-auto rounded-md border border-border bg-ground px-2.5 py-2 font-mono text-ui-sm text-fg-secondary">
-          <code>{card.commandSnippet}</code>
+          <code className="whitespace-pre">{card.commandSnippet}</code>
         </div>
       )}
 

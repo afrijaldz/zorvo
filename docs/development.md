@@ -68,6 +68,35 @@ it needs the updater key in the environment; to build without it, add
 `--config '{"bundle":{"createUpdaterArtifacts":false}}'` (see
 [Releasing](#releasing)).
 
+### Live ACP interoperability
+
+The regular Rust suite uses local fixtures. To check an installed adapter, build
+the frontend with `pnpm build`, then run the following from `src-tauri/`. Use
+an adapter you trust, signed in through its own CLI. Set `ZORVO_ACP_LIVE` to
+a JSON array containing the executable and its arguments. Use an absolute
+path if the adapter is outside your PATH. Keep credentials out of the array.
+
+```bash
+ZORVO_ACP_EXPECT=1 ZORVO_ACP_LIVE='["qwen","--acp","--experimental-skills"]' \
+  cargo test --test it acp_live_test:: -- --ignored --test-threads=1 --nocapture
+ZORVO_ACP_EXPECT=2 ZORVO_ACP_LIVE='["claude-agent-acp"]' \
+  cargo test --test it acp_live_test:: -- --ignored --test-threads=1 --nocapture
+```
+
+Both runs request v2 first. `ZORVO_ACP_EXPECT` checks the negotiated version,
+so the v1 case exercises fallback. An absent executable or an unexpected
+selection fails the run. Each test uses a new empty temporary folder, stops
+its agents and removes the folder. The adapter can retain its own history.
+
+- `acp_live_test::discovery_and_open` checks sign-in status, draft options,
+  opening a session and listing sessions when supported. Use this filter
+  alone to avoid sending a prompt.
+- `acp_live_test::turn_and_replay` sends one short prompt and may use provider
+  quota. It checks the assistant reply and normal turn completion, then reopens
+  the session when supported. With v2 it also checks the accepted prompt ID,
+  the end of replay and the current session state. It grants no permissions
+  and never calls login or logout.
+
 ### The computer-use driver
 
 Computer use runs on trycua's `cua-driver`, which ships inside `Zorvo.app`

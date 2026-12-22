@@ -79,8 +79,13 @@ export function AgentCatalogRow({
   const showsMethods = (signInState === "needed" || isAgainShown) && !isBusy;
 
   const [isMenuOpen, setIsMenuOpen] = useState(false);
-  const [isConfirmingRemove, setIsConfirmingRemove] = useState(false);
-  const { confirmRef, returnRef: moreRef } = useConfirmFocus(isConfirmingRemove);
+  const signOut = canCheckSignIn && !isBusy && signInState === "ready" ? signIn.signOutFor?.(agent.id) : undefined;
+  const [confirmation, setConfirmation] = useState<"remove" | "sign-out" | null>(null);
+  const isConfirmingRemove = confirmation === "remove";
+  const isConfirmingSignOut = confirmation === "sign-out" && Boolean(signOut);
+  const isConfirming = isConfirmingRemove || isConfirmingSignOut;
+  const { confirmRef, returnRef: moreRef } = useConfirmFocus(isConfirming);
+  const confirmationId = useId();
   const warningId = useId();
   const againNoticeId = useId();
   const shortWarningId = useId();
@@ -191,11 +196,22 @@ export function AgentCatalogRow({
           {again === "closed" ? "Sign in again" : "Hide sign-in options"}
         </PopoverOption>
       )}
+      {signOut && signIn && (
+        <PopoverOption
+          disabled={isSignInBusy(signIn, agent.id)}
+          onSelect={() => {
+            setIsMenuOpen(false);
+            setConfirmation("sign-out");
+          }}
+        >
+          Sign out
+        </PopoverOption>
+      )}
       {actions.remove && (
         <PopoverOption
           onSelect={() => {
             setIsMenuOpen(false);
-            setIsConfirmingRemove(true);
+            setConfirmation("remove");
           }}
         >
           Remove
@@ -231,7 +247,7 @@ export function AgentCatalogRow({
   const busyLine =
     showsMethods && isOtherAgentBusy && signIn?.busyAgentName ? otherSignInRunningLine(signIn.busyAgentName, agent.name) : null;
   const hasUnder =
-    showsMethods || hasStatusText || showsShortWarning || busyLine !== null || isConfirmingRemove || failure !== null || removeError !== null;
+    showsMethods || hasStatusText || showsShortWarning || busyLine !== null || isConfirming || failure !== null || removeError !== null;
 
   return (
     <li aria-label={agent.name} className="flex flex-col border-b border-border last:border-b-0">
@@ -268,23 +284,30 @@ export function AgentCatalogRow({
               {status.text}
             </p>
           )}
-          {isConfirmingRemove && (
+          {isConfirming && (
             <div className="flex flex-col gap-2 rounded-lg border border-border bg-sheet px-3 py-2.5">
-              <p className="text-ui text-fg-secondary">{removeQuestion(agent.name, runningSessionCount)}</p>
+              <p id={confirmationId} className="text-ui text-fg-secondary">
+                {isConfirmingRemove
+                  ? removeQuestion(agent.name, runningSessionCount)
+                  : `Sign out of ${agent.name}?${runningSessionCount > 0 ? " This may interrupt open sessions." : ""}`}
+              </p>
               <div className="flex justify-end gap-2">
-                <Button variant="ghost" size="md" onClick={() => setIsConfirmingRemove(false)}>
+                <Button variant="ghost" size="md" onClick={() => setConfirmation(null)}>
                   Cancel
                 </Button>
                 <Button
                   ref={confirmRef}
+                  aria-describedby={confirmationId}
                   variant="danger"
                   size="md"
+                  disabled={isConfirmingSignOut && signIn !== undefined && isSignInBusy(signIn, agent.id)}
                   onClick={() => {
-                    setIsConfirmingRemove(false);
-                    onRemove();
+                    setConfirmation(null);
+                    if (isConfirmingRemove) onRemove();
+                    else signOut?.();
                   }}
                 >
-                  Remove
+                  {isConfirmingRemove ? "Remove" : "Sign out"}
                 </Button>
               </div>
             </div>

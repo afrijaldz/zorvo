@@ -57,9 +57,20 @@ pub(in crate::acp) fn agent_error(
     if let Some(credits) = private.then(|| private_credits_error(error)).flatten() {
         return credits;
     }
+    // The client can safely start a fresh session for this code, independent
+    // of how the agent spells or localizes the message.
+    if method == "session/resume"
+        && AcpVersion::selected(init) == Ok(AcpVersion::V2)
+        && error["code"].as_i64() == Some(super::UNKNOWN_SESSION)
+    {
+        return "session/resume failed: Session not found".into();
+    }
     let auth_methods = auth_methods_of(init);
-    // Only a request that opens a session may be refused for want of a sign-in on its code alone.
-    let may_need_sign_in = matches!(method, "session/new" | "session/load" | "session/resume");
+    // An agent can also require authentication to preview a session's options.
+    let may_need_sign_in = matches!(
+        method,
+        "session/new" | "session/load" | "session/resume" | "session/options"
+    );
     if is_auth_required(error, may_need_sign_in && offers_sign_in(&auth_methods)) {
         auth_required_error(&auth_methods)
     } else {

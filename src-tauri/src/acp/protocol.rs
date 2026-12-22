@@ -41,6 +41,8 @@ impl AcpVersion {
 pub struct AgentCapabilities {
     /// The agent supports the baseline session methods.
     pub session: bool,
+    /// The agent can report configuration options without opening a session.
+    pub session_options: bool,
     /// v1 only: `session/load`.
     pub load_session: bool,
     pub resume: bool,
@@ -158,11 +160,14 @@ pub fn boolean_options_of(value: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Whether the agent declares the pushed sign-in status marker, in either version's field.
+/// Whether the agent supports a status query or the legacy status push.
 pub fn auth_status_reported(init: &Value, version: AcpVersion) -> bool {
     match version {
         AcpVersion::V1 => init["agentCapabilities"]["_meta"]["authStatus"].is_object(),
-        AcpVersion::V2 => init["capabilities"]["_meta"]["authStatus"].is_object(),
+        AcpVersion::V2 => {
+            capabilities_of(init, version).auth_status
+                || init["capabilities"]["_meta"]["authStatus"].is_object()
+        }
     }
 }
 
@@ -174,6 +179,7 @@ fn v1_capabilities(agent: &Value) -> AgentCapabilities {
     let sessions = &agent["sessionCapabilities"];
     AgentCapabilities {
         session: true,
+        session_options: false,
         load_session: agent["loadSession"] == Value::Bool(true),
         resume: is_marker(&sessions["resume"]),
         close: is_marker(&sessions["close"]),
@@ -198,6 +204,7 @@ fn v2_capabilities(capabilities: &Value) -> AgentCapabilities {
     let mcp = &session["mcp"];
     AgentCapabilities {
         session: is_marker(session),
+        session_options: is_marker(&session["options"]),
         load_session: false,
         resume: is_marker(session),
         close: is_marker(session),

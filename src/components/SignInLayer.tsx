@@ -1,6 +1,7 @@
 import { Suspense, useState } from "react";
 import { createPortal } from "react-dom";
 import { AuthPanel } from "./AuthPanel";
+import { LoginPagesDialog } from "./LoginPagesDialog";
 import { authCopy } from "../lib/acp-auth";
 import { lazyComponent } from "../lib/lazy";
 import type { useAgentSignIn } from "../hooks/useAgentSignIn";
@@ -72,6 +73,16 @@ export function SignInLayer({ signIn, agents, agentId, showTerminal = true, pane
         {appeared}
       </p>
       {panel && (panelTarget ? createPortal(panel, panelTarget) : panel)}
+      {/* Settings hides the chat. The active login must remain reachable from either surface. */}
+      {authRequest && Boolean(signIn.agentLogin?.pages.length) && createPortal(
+        <LoginPagesDialog
+          agentName={agentName}
+          profileId={authRequest.profileId}
+          login={signIn.agentLogin}
+          onCancel={(isOutside ? onCancelLogin : undefined) ?? cancelDialog}
+        />,
+        document.body,
+      )}
       {terminal.dialog && showTerminal && (
         <Suspense fallback={null}>
           <TerminalSignInDialog

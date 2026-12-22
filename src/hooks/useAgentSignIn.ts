@@ -1,8 +1,8 @@
 import { useCallback, useRef, type RefObject } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { useAcpLogin } from './useAcpLogin';
 import { useAgentAuth, type AgentAuth, type AuthRequest } from './useAgentAuth';
 import { useLatest } from './useLatest';
-import { useTerminalSignIn, type LoginOutcome } from './useTerminalSignIn';
+import { useTerminalSignIn } from './useTerminalSignIn';
 import type { FirstMessage } from './session-engine/useAcpEngine';
 import type { ComposerHandle } from '../components/ComposerDock';
 import type { AuthMethod } from '../lib/acp-auth';
@@ -43,6 +43,8 @@ export function useAgentSignIn(deps: AgentSignInDeps) {
   const { authRequest, requestSignIn: openPanel, dismiss: closePanel, setStatus, stopSigningIn } = useAgentAuth();
   const terminal = useTerminalSignIn();
   const closeTerminal = terminal.close;
+  const agentLogin = useAcpLogin();
+  const cancelAgentLogin = agentLogin.cancel;
   // Read when a sign-in ends, renders after it began.
   const depsRef = useLatest(deps);
   // The sign-in under way: one that was cancelled, dismissed or replaced by another request no longer acts.
@@ -61,24 +63,27 @@ export function useAgentSignIn(deps: AgentSignInDeps) {
       if (isOtherAgentSigningIn) return false;
       attemptRef.current = null;
       // A login of the request this one replaces ends with it, and so does its dialog.
+      cancelAgentLogin();
       closeTerminal();
       openPanel(profileId, cwd, methods, pending, isOutside);
       return true;
     },
-    [closeTerminal, openPanel, depsRef, currentRequestRef],
+    [cancelAgentLogin, closeTerminal, openPanel, depsRef, currentRequestRef],
   );
 
   const dismiss = useCallback(() => {
     attemptRef.current = null;
+    cancelAgentLogin();
     closePanel();
-  }, [closePanel]);
+  }, [cancelAgentLogin, closePanel]);
 
   /** The dialog's Cancel or Close: stops the login, or stops waiting for it, and sends nothing. */
   const cancel = useCallback(() => {
     attemptRef.current = null;
+    cancelAgentLogin();
     closeTerminal();
     stopSigningIn();
-  }, [closeTerminal, stopSigningIn]);
+  }, [cancelAgentLogin, closeTerminal, stopSigningIn]);
 
   /** The agent refused: puts the message back in its session's composer (when active) and opens the panel. */
   const handBack = useCallback(
@@ -120,7 +125,9 @@ export function useAgentSignIn(deps: AgentSignInDeps) {
     const request = current?.profileId === session.profileId ? current : null;
     // Refused again since: this sign-in did not hold for the session, and sending once more would never end.
     const wasResentOnIt = resentOnRef.current.get(session.id) === request;
-    if (request?.status === 'signed-in' && unsent && !wasResentOnIt) {
+    const connection = agentLogin.signedIn;
+    const canRetry = connection?.profileId !== session.profileId || connection.cwd === session.cwd;
+    if (request?.status === 'signed-in' && canRetry && unsent && !wasResentOnIt) {
       // The slot may be waiting on another session's message: that request stays.
       if (!request.pending || request.pending.sessionId === session.id) dismiss();
       else resentOnRef.current.set(session.id, request);
@@ -137,12 +144,7 @@ export function useAgentSignIn(deps: AgentSignInDeps) {
 
   /** Runs the method in the agent, or its login in a terminal. */
   const runMethod = async ({ profileId, cwd }: AuthRequest, method: AuthMethod, agentName: string) => {
-    if (method.kind === 'agent') {
-      return invoke('acp_authenticate', { profileId, cwd, methodId: method.id }).then(
-        (): LoginOutcome => ({ ok: true }),
-        (error: unknown): LoginOutcome => ({ ok: false, reason: String(error) }),
-      );
-    }
+    if (method.kind === 'agent') return agentLogin.run(profileId, cwd, method.id, agentName);
     // A failed login's dialog gives way to the new one.
     terminal.close();
     return terminal.run({ profileId, cwd, agentName, method });
@@ -162,7 +164,11 @@ export function useAgentSignIn(deps: AgentSignInDeps) {
     return true;
   };
 
-  const signInWith = async (methodId: string, request: AuthRequest | null = authRequest, isQuiet = false) => {
+  const signInWith = async (
+    methodId: string,
+    request: AuthRequest | null = authRequest,
+    settings?: { agentPending?: AuthRequest['pending'] },
+  ) => {
     const method = request?.methods.find((m) => m.id === methodId);
     if (!request || !method || method.kind === 'explain') return;
     const attempt = {};
@@ -179,6 +185,13 @@ export function useAgentSignIn(deps: AgentSignInDeps) {
       return;
     }
 
+    // A v2 login can be valid only on its own connection. A fresh probe could
+    // falsely report signed out before the refused message gets its retry.
+    if ('connectionSignedIn' in outcome && outcome.connectionSignedIn) {
+      attemptRef.current = null;
+      finishSignedIn(request, true, !!settings);
+      return;
+    }
     // A setup runs in the same dialog as a terminal sign-in, which shows the check and its result.
     const isInDialog = method.kind === 'terminal' || method.kind === 'setup';
     if (isInDialog) terminal.showChecking();
@@ -191,7 +204,10 @@ export function useAgentSignIn(deps: AgentSignInDeps) {
       setStatus('failed', reason);
       return;
     }
-    finishSignedIn(request, check === 'signed-in', isQuiet);
+    // V1 and terminal logins keep the existing agent-wide retry, including worktrees.
+    agentLogin.forgetSignIn(request.profileId);
+    const checked = settings?.agentPending ? { ...request, pending: settings.agentPending } : request;
+    finishSignedIn(checked, check === 'signed-in', !!settings);
   };
 
   /**
@@ -217,13 +233,14 @@ export function useAgentSignIn(deps: AgentSignInDeps) {
 
   /** Signs in to an agent from Settings: the same login as the draft's panel, for the methods the row shows. */
   const startSignIn = (start: SignInStart, methodId: string): boolean => {
-    // A refused message of this agent that waits in its composer is kept: the sign-in sends it as the panel's would.
+    // A connection-scoped login in another workspace cannot authorize this retry.
     const current = currentRequestRef.current;
-    const pending = current?.profileId === start.profileId ? current.pending : undefined;
+    const agentPending = current?.profileId === start.profileId ? current.pending : undefined;
+    const pending = current?.cwd === start.cwd ? agentPending : undefined;
     // Without its request (refused while another agent signs in) no login may run.
     if (!requestSignIn(start.profileId, start.cwd, start.methods, pending, true)) return false;
     lastStartRef.current = { start, methodId };
-    void signInWith(methodId, { ...start, status: 'idle', isOutside: true, ...(pending ? { pending } : {}) }, true);
+    void signInWith(methodId, { ...start, status: 'idle', isOutside: true, pending }, { agentPending });
     return true;
   };
 
@@ -293,5 +310,5 @@ export function useAgentSignIn(deps: AgentSignInDeps) {
     if (phase === 'running') void recheck();
   };
 
-  return { auth, handBack, handBackKept, cancel, cancelDialog, closeDialog, terminal, startSignIn, retryStart };
+  return { auth, handBack, handBackKept, cancel, cancelDialog, closeDialog, terminal, agentLogin, startSignIn, retryStart };
 }

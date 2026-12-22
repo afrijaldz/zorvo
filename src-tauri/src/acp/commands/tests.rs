@@ -25,6 +25,8 @@ fn update_events_carry_the_raw_update() {
 fn permission_events_carry_the_request_id_tool_call_and_options() {
     let payload = event_payload(&AcpEvent::PermissionRequest {
         session_id: "s-1".into(),
+        child_session_id: None,
+        protocol: AcpVersion::V1,
         request_id: json!("perm-1"),
         params: json!({ "toolCall": { "title": "Run ls" }, "options": [{ "optionId": "allow" }] }),
     });
@@ -33,6 +35,87 @@ fn permission_events_carry_the_request_id_tool_call_and_options() {
     assert_eq!(payload["requestId"], "perm-1");
     assert_eq!(payload["toolCall"]["title"], "Run ls");
     assert_eq!(payload["options"][0]["optionId"], "allow");
+    assert!(payload.get("protocol").is_none());
+    assert!(payload.get("childSessionId").is_none());
+}
+
+#[test]
+fn permission_ids_survive_the_webview_without_rounding_or_string_collisions() {
+    for protocol in [AcpVersion::V1, AcpVersion::V2] {
+        let request = |id: &Value| {
+            let event = AcpEvent::PermissionRequest {
+                session_id: "s".into(),
+                child_session_id: None,
+                protocol,
+                request_id: id.clone(),
+                params: json!({}),
+            };
+            let bridged = event_payload(&event)["requestId"].clone();
+            let cancel = event_payload(&AcpEvent::PermissionCancelled {
+                session_id: "s".into(),
+                request_id: id.clone(),
+            });
+            assert_eq!(cancel["requestId"], bridged);
+            assert_eq!(&permission_id_from_ui(bridged.clone()).unwrap(), id);
+            bridged
+        };
+        for id in [
+            json!(7),
+            json!("7"),
+            json!(9_007_199_254_740_991i64),
+            json!(-9_007_199_254_740_991i64),
+        ] {
+            assert_eq!(request(&id), id);
+        }
+        for id in [
+            json!(9_007_199_254_740_992i64),
+            json!(-9_007_199_254_740_993i64),
+            json!(i64::MIN),
+            json!(u64::MAX),
+        ] {
+            let bridged = request(&id);
+            assert!(
+                bridged.is_string(),
+                "{id} is outside JS's safe integer range"
+            );
+            let escaped = request(&bridged);
+            assert_ne!(
+                escaped, bridged,
+                "an agent could use that exact string as an id"
+            );
+        }
+    }
+    for suffix in ["7", "1.5", "not-an-id", "18446744073709551616"] {
+        let malformed = json!(format!("{PERMISSION_ID_PREFIX}{suffix}"));
+        assert!(permission_id_from_ui(malformed).is_err());
+    }
+}
+
+#[test]
+fn v2_permission_keeps_the_original_partial_tool_subject_without_images() {
+    let params = crate::acp::protocol::permission_params(json!({
+        "title": "Allow capture?",
+        "subject": { "type": "tool_call", "toolCall": {
+            "toolCallId": "capture",
+            "content": [
+                { "type": "content", "content": { "type": "image", "data": "AAAA" } },
+                { "type": "content", "content": { "type": "text", "text": "Window" } }
+            ]
+        } }
+    }));
+    let payload = event_payload(&AcpEvent::PermissionRequest {
+        session_id: "s-1".into(),
+        child_session_id: None,
+        protocol: AcpVersion::V2,
+        request_id: json!(1),
+        params,
+    });
+
+    let subject_tool = &payload["subject"]["toolCall"];
+    assert!(subject_tool.get("title").is_none());
+    assert_eq!(subject_tool["content"][0]["content"]["text"], "Window");
+    assert_eq!(payload["toolCall"]["title"], "Allow capture?");
+    assert!(!payload.to_string().contains("AAAA"));
 }
 
 #[test]
@@ -55,6 +138,7 @@ fn turn_end_events_report_the_stop_reason_or_the_error() {
 fn elicitation_events_carry_the_key_and_view() {
     let request = event_payload(&AcpEvent::Elicitation {
         session_id: "s-1".into(),
+        child_session_id: None,
         key: "el-3".into(),
         view: json!({ "mode": "form", "message": "Name?", "fields": [] }),
     });

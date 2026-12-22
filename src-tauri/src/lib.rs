@@ -313,6 +313,13 @@ fn load_app_state(store: State<'_, AppStore>) -> Result<PersistedState, String> 
     store.load_state()
 }
 
+/// The name of the file an unreadable `state.json` was moved aside as in this run, once, so
+/// the window can tell the user where their old sessions are.
+#[tauri::command]
+fn take_lost_state_file(store: State<'_, AppStore>) -> Option<String> {
+    store.take_lost_state_file()
+}
+
 /// Persists the app state atomically, replacing the previous file.
 #[tauri::command(async)]
 fn save_app_state(
@@ -513,7 +520,16 @@ pub fn run() {
                 }
                 browser_commands::forget(&app, session_id);
             }
-            let _ = app.emit(ACP_EVENT, event_payload(&event));
+            let payload = event_payload(&event);
+            if payload["sessionId"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("auth:"))
+            {
+                // Login consent is ephemeral and only belongs in the sign-in window.
+                let _ = app.emit_to("main", "acp-auth-event", payload);
+            } else {
+                let _ = app.emit(ACP_EVENT, payload);
+            }
         }
     }));
     // Agent tools accept a session's token only from its agent process or
@@ -664,13 +680,10 @@ pub fn run() {
             });
 
             // Artifact folders of sessions that no longer exist. Skipped when the
-            // state cannot be read or lists no session: all would look orphaned.
-            let known_sessions = artifacts::commands::sessions_to_keep(
-                app.state::<store::AppStore>()
-                    .load_state()
-                    .ok()
-                    .map(|state| state.sessions.iter().map(|s| s.id.clone()).collect()),
-            );
+            // state cannot be read, was lost not long ago or lists no session: all
+            // would look orphaned.
+            let known_sessions =
+                artifacts::commands::sessions_to_keep(&app.state::<store::AppStore>());
             if let Some(known_sessions) = known_sessions {
                 let artifacts =
                     Arc::clone(app.state::<Arc<artifacts::store::ArtifactStore>>().inner());
@@ -801,6 +814,7 @@ pub fn run() {
             background_processes::background_processes,
             background_processes::stop_background_process,
             load_app_state,
+            take_lost_state_file,
             save_app_state,
             load_transcript,
             save_transcript,
@@ -848,6 +862,8 @@ pub fn run() {
             acp::commands::acp_import_session,
             acp::commands::acp_list_sessions,
             acp::commands::acp_authenticate,
+            acp::commands::acp_cancel_authentication,
+            acp::commands::acp_logout,
             acp::commands::acp_probe_agent,
             acp::commands::acp_probe_sign_in,
             acp::commands::acp_fork_session,

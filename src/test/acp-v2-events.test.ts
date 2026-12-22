@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { patchMeta } from "../lib/acp-meta";
-import { acceptPromptMessage, applyAcpV2Update, applyReplayV2Update } from "../lib/acp-v2-events";
+import { acceptPromptMessage, applyAcpV2Update, applyReplayV2Update, clearPendingPrompts } from "../lib/acp-v2-events";
 import type { AcpReducerContext } from "../lib/acp-events";
 import type { ChatMessage } from "../types";
 
@@ -46,20 +46,32 @@ describe("ACP v2 prompt reconciliation", () => {
     acpOptimistic: true,
   });
 
-  it("binds the optimistic message from a user_message update and keeps its shown content", () => {
-    const result = applyAcpV2Update(
-      [optimistic("u")],
-      { sessionUpdate: "user_message", messageId: "m-user", content: [textBlock("agent copy")] },
-      ctx(),
-    );
-
-    expect(result).toHaveLength(1);
-    expect(result[0]).toMatchObject({ id: "u", acpMessageId: "m-user", content: "shown prompt" });
-    expect(result[0].acpPending).toBeUndefined();
+  it("hides an early echo and merges its metadata only after the correlated response", () => {
+    const c = ctx();
+    const echo = {
+      sessionUpdate: "user_message",
+      messageId: "m-user",
+      content: [textBlock("hidden context")],
+      _meta: { source: "agent", stale: true },
+    };
+    const before = [{ ...optimistic("u"), attachments: ["file.md"] }];
+    const first = applyAcpV2Update(before, echo, c);
+    const second = applyAcpV2Update(first, { ...echo, _meta: { stale: null } }, c);
+    const unbound = applyAcpV2Update(second, userChunk("m-user", "hidden suffix"), c);
+    expect(JSON.stringify(unbound)).toBe(JSON.stringify(before));
+    expect(unbound[0].acpMessageId).toBeUndefined();
+    const bound = acceptPromptMessage(unbound, "m-user", "u");
+    expect(bound).toHaveLength(1);
+    expect(bound[0]).toMatchObject({
+      id: "u", acpMessageId: "m-user", content: "shown prompt", attachments: ["file.md"], acpMeta: { source: "agent" },
+    });
+    expect(bound[0].acpMeta).toEqual({ source: "agent" });
+    expect(bound[0].acpPending).toBeUndefined();
+    expect(unbound[0].acpPending).toBe(true);
   });
 
   it("binds the optimistic message from the prompt response first", () => {
-    const bound = acceptPromptMessage([optimistic("u")], "m-user");
+    const bound = acceptPromptMessage([optimistic("u")], "m-user", "u");
     expect(bound[0]).toMatchObject({ id: "u", acpMessageId: "m-user" });
     expect(bound[0].acpPending).toBeUndefined();
 
@@ -73,24 +85,72 @@ describe("ACP v2 prompt reconciliation", () => {
   });
 
   it("acceptPromptMessage does not duplicate an already bound message", () => {
-    const once = acceptPromptMessage([optimistic("u")], "m-user");
-    expect(acceptPromptMessage(once, "m-user")).toBe(once);
+    const once = acceptPromptMessage([optimistic("u")], "m-user", "u");
+    expect(acceptPromptMessage(once, "m-user", "u")).toBe(once);
   });
 
-  it("binds the newest pending message when an older prompt was never acknowledged", () => {
-    const stale = { ...optimistic("u1"), acpMessageId: undefined };
-    const fresh = { ...optimistic("u2"), content: "newer prompt" };
-    const messages = applyAcpV2Update(
-      [stale, fresh],
-      { sessionUpdate: "user_message", messageId: "m-new", content: [textBlock("echo")] },
-      ctx(),
-    );
-    expect(messages[0].acpMessageId).toBeUndefined();
-    expect(messages[1]).toMatchObject({ acpMessageId: "m-new", content: "newer prompt" });
+  it.each([["a", "b"], ["b", "a"]])("correlates identical prompts by local id when %s responds before %s", (first, second) => {
+    const c = ctx();
+    const users = [optimistic("a"), optimistic("b")];
+    const echo = (id: string) => ({
+      sessionUpdate: "user_message", messageId: "remote-" + id, _meta: { source: id }, content: [textBlock("hidden")],
+    });
+    const early = applyAcpV2Update(applyAcpV2Update(users, echo("b"), c), echo("a"), c);
+    const one = acceptPromptMessage(early, "remote-" + first, first);
+    expect(one.find((m) => m.id === second)?.acpPending).toBe(true);
+    const both = acceptPromptMessage(one, "remote-" + second, second);
+    expect(both.map((m) => [m.id, m.acpMessageId, m.acpMeta, m.content])).toEqual([
+      ["a", "remote-a", { source: "a" }, "shown prompt"],
+      ["b", "remote-b", { source: "b" }, "shown prompt"],
+    ]);
+  });
 
-    const accepted = acceptPromptMessage([stale, fresh], "m-ack");
-    expect(accepted[0].acpMessageId).toBeUndefined();
-    expect(accepted[1].acpMessageId).toBe("m-ack");
+  it("never guesses from an uncorrelated, stale, or conflicting acknowledgment", () => {
+    const pending = [optimistic("a"), optimistic("b")];
+    expect(acceptPromptMessage(pending, "remote")).toBe(pending);
+    expect(acceptPromptMessage(pending, "remote", "stale")).toBe(pending);
+    const bound = acceptPromptMessage(pending, "remote", "a");
+    expect(acceptPromptMessage(bound, "remote", "b")).toBe(bound);
+    expect(acceptPromptMessage(bound, "other", "a")).toBe(bound);
+  });
+
+  it("limits unconfirmed metadata to outstanding prompts and honors an explicit clear", () => {
+    const c = ctx();
+    const first = applyAcpV2Update([optimistic("a")], {
+      sessionUpdate: "user_message", messageId: "remote", _meta: { source: "early" },
+    }, c);
+    const extra = applyAcpV2Update(first, {
+      sessionUpdate: "user_message", messageId: "unexpected", _meta: { source: "other" },
+    }, c);
+    expect(extra).toBe(first);
+    const cleared = applyAcpV2Update(extra, {
+      sessionUpdate: "user_message", messageId: "remote", _meta: null,
+    }, c);
+    expect(acceptPromptMessage(cleared, "remote", "a")[0].acpMeta).toBeUndefined();
+    expect(acceptPromptMessage(first, "remote", "a")[0].acpMeta).toEqual({ source: "early" });
+  });
+
+  it("clears stale correlation state on rejection or disconnect without clearing another pending submission", () => {
+    const c = ctx();
+    const early = applyAcpV2Update([optimistic("a"), optimistic("b")], {
+      sessionUpdate: "user_message", messageId: "remote", _meta: { source: "early" },
+    }, c);
+    const rejected = clearPendingPrompts(early, "a");
+    expect(acceptPromptMessage(rejected, "remote", "a")).toBe(rejected);
+    expect(acceptPromptMessage(rejected, "remote", "b")[1].acpMeta).toEqual({ source: "early" });
+    const closed = clearPendingPrompts(rejected);
+    expect(closed.every((m) => !m.acpPending)).toBe(true);
+    expect(clearPendingPrompts(closed)).toBe(closed);
+    const resubmitted = [...closed, optimistic("new")];
+    expect(acceptPromptMessage(resubmitted, "remote", "new")[2].acpMeta).toBeUndefined();
+  });
+
+  it("does not steal replayed or already known user updates for a pending submission", () => {
+    const c = ctx();
+    const replayed = applyReplayV2Update([optimistic("a")], userChunk("old", "one"), c);
+    const changed = applyAcpV2Update(replayed, userChunk("old", " two"), c);
+    expect(changed[1]).toMatchObject({ content: "one two", hasKnownTime: false });
+    expect(changed[0]).toEqual(optimistic("a"));
   });
 
   it("appends chunks to a non-optimistic live user message, but keeps an optimistic prompt shown", () => {
@@ -108,7 +168,9 @@ describe("ACP v2 prompt reconciliation", () => {
       userChunk("m-user", "hidden context"),
       c,
     );
-    expect(kept[0]).toMatchObject({ content: "shown prompt", acpMessageId: "m-user" });
+    expect(kept).toEqual([optimistic("u")]);
+    const bound = acceptPromptMessage(kept, "m-user", "u");
+    expect(applyAcpV2Update(bound, userChunk("m-user", "hidden suffix"), c)).toBe(bound);
   });
 });
 

@@ -4,9 +4,22 @@ All notable changes to Zorvo. Versions follow [Semantic Versioning](https://semv
 
 ## [Unreleased]
 
+### Changed
+
+- **Agents make better videos.** An agent now reads the project's design system, asks once for what it cannot know, writes a storyboard and checks a still of every scene before it renders. It uses Remotion when a video needs footage, when your project already uses it or when you ask for it, and Zorvo's own engine otherwise.
+
 ### Fixed
 
+- **A video's preview shows the agent's latest version.** The preview kept the first page it loaded until you opened it again; it now loads the page again when the agent shows the video again or finishes its turn.
+- **Zorvo keeps your agents when it cannot read its saved sessions.** It sets a damaged `state.json` aside as `state.json.corrupt-…` and starts fresh. It also deleted the agents you had added, and later the pages your old sessions had made, because the new state did not name them. It now deletes neither for 30 days, so you can put the old file back. Zorvo now also tells you, once, which file it kept, and sets aside a `state.json` that is not valid text instead of leaving it to block saving.
 - **The window's traffic lights line up with the 48px header again.** The flush sidebar moved the header's center line to 24px while the lights stayed at 32px; they now sit on that line in the main window and on the popout sheet's own line. With the sidebar hidden, the top bar also clears the lights, so **Show sidebar** no longer touches the zoom button.
+
+## [0.29.2] - 2026-12-22
+
+### Fixed
+
+- **ACP v2 sign-in carries over to the next session.** Zorvo asks before opening sign-in links and offers Sign out in Settings when the agent supports it. Agents can also provide draft options without opening a session.
+- **ACP v2 sessions show current work after reopening.** Zorvo keeps live tools and child agents separate from replayed history. Stopping a turn leaves background questions available until the agent cancels them. Delayed replies now match the right prompt, including after a retry.
 
 ## [0.29.1] - 2026-12-18
 
@@ -786,7 +799,8 @@ Tagged but never published; its fix shipped in 0.11.2.
 
 - Approval safety, terminal handling, the stream parser and working folders. ([#1])
 
-[Unreleased]: https://github.com/zakyirsyaad/zorvo/compare/v0.29.1...HEAD
+[Unreleased]: https://github.com/zakyirsyaad/zorvo/compare/v0.29.2...HEAD
+[0.29.2]: https://github.com/zakyirsyaad/zorvo/compare/v0.29.1...v0.29.2
 [0.29.1]: https://github.com/zakyirsyaad/zorvo/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/zakyirsyaad/zorvo/compare/v0.28.1...v0.29.0
 [0.28.1]: https://github.com/zakyirsyaad/zorvo/compare/v0.28.0...v0.28.1

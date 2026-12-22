@@ -3,6 +3,7 @@ import { AgentTile } from "../ui/AgentTile";
 import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import { ElicitationFields } from "./ElicitationFields";
+import { RequestingChild } from "./RequestingChild";
 import { canSubmit } from "../../lib/elicitation-form";
 import { useElicitationForm } from "../../hooks/useElicitationForm";
 import type {
@@ -66,6 +67,7 @@ export function ElicitationCard({ card, agentName, agentProfileId, onAnswer, onR
             </IconButton>
           )}
         </div>
+        <RequestingChild id={card.childSessionId} />
         <p className="whitespace-pre-wrap break-words text-ui text-fg-muted">{card.message}</p>
       </div>
 

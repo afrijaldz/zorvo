@@ -153,15 +153,22 @@ impl AcpConnection {
         });
     }
 
-    fn spawn_stdout_reader(&self, stdout: impl std::io::Read + Send + 'static, sink: EventSink) {
+    fn spawn_stdout_reader(
+        self: &Arc<Self>,
+        stdout: impl std::io::Read + Send + 'static,
+        sink: EventSink,
+    ) {
+        let connection = Arc::downgrade(self);
         let pending = Arc::clone(&self.pending);
         let child = Arc::clone(&self.child);
         thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if line.trim().is_empty() {
+            // Decode each frame independently. Invalid UTF-8 on one line must
+            // never be mistaken for EOF and fail all pending requests.
+            for line in BufReader::new(stdout).split(b'\n').map_while(Result::ok) {
+                if line.iter().all(u8::is_ascii_whitespace) {
                     continue;
                 }
-                match jsonrpc::parse_incoming(&line) {
+                match jsonrpc::parse_frame(&line) {
                     Ok(Incoming::Response { id, result }) => {
                         let handler = pending.lock().ok().and_then(|mut p| p.remove(&id));
                         if let Some(handler) = handler {
@@ -174,8 +181,14 @@ impl AcpConnection {
                     Ok(Incoming::Notification { method, params }) => {
                         sink(ConnectionEvent::Notification { method, params })
                     }
-                    // Not a routable JSON-RPC message (e.g. a stray log line): skip it.
-                    Err(_) => {}
+                    Err(error) => {
+                        if let (Some((id, code)), Some(connection)) =
+                            (error.reply, connection.upgrade())
+                        {
+                            // Use the same ordered writer as every other response.
+                            let _ = connection.respond_error(&id, code, error.message);
+                        }
+                    }
                 }
             }
 
@@ -231,7 +244,7 @@ impl AcpConnection {
         params: Value,
         on_done: ResponseHandler,
     ) -> Result<(), String> {
-        self.send_request_with_id(method, params, on_done)
+        self.send_request_with_id(method, params, |_| {}, on_done)
             .map(|_| ())
     }
 
@@ -240,6 +253,7 @@ impl AcpConnection {
         &self,
         method: &str,
         params: Value,
+        before_send: impl FnOnce(u64),
         on_done: ResponseHandler,
     ) -> Result<u64, String> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
@@ -247,6 +261,8 @@ impl AcpConnection {
             .lock()
             .map_err(|_| "Pending-request lock poisoned".to_string())?
             .insert(id, on_done);
+        // The peer can send a request referring to this ID as soon as it reads the line.
+        before_send(id);
         let written = self.write_line(&jsonrpc::request(id, method, params));
         if written.is_err() {
             self.forget_request(id);
@@ -298,10 +314,34 @@ impl AcpConnection {
         timeout: Duration,
         on_answer: impl FnOnce(&Value) + Send + 'static,
     ) -> Result<Result<Value, Value>, String> {
+        self.request_raw_with_hooks(method, params, timeout, |_| {}, on_answer)
+    }
+
+    /// Register the parent request ID before the agent can send an elicitation.
+    pub(in crate::acp) fn request_with_id_hook(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        before_send: impl FnOnce(u64),
+    ) -> Result<Value, String> {
+        self.request_raw_with_hooks(method, params, timeout, before_send, |_| {})?
+            .map_err(|error| format!("{} failed: {}", method, error_message(&error)))
+    }
+
+    fn request_raw_with_hooks(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+        before_send: impl FnOnce(u64),
+        on_answer: impl FnOnce(&Value) + Send + 'static,
+    ) -> Result<Result<Value, Value>, String> {
         let (tx, rx) = mpsc::channel();
         let id = self.send_request_with_id(
             method,
             params,
+            before_send,
             Box::new(move |result| {
                 if let Ok(answer) = &result {
                     on_answer(answer);
@@ -407,4 +447,39 @@ fn path_entries_of(env: &[(String, String)]) -> Vec<String> {
         .filter(|entry| !entry.is_empty())
         .map(str::to_string)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_id_is_registered_before_an_immediate_elicitation() {
+        let script = r#"
+            require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+                const { id } = JSON.parse(line);
+                console.log(JSON.stringify({ jsonrpc: '2.0', id: 'link', method: 'elicitation/create', params: { requestId: id } }));
+                console.log(JSON.stringify({ jsonrpc: '2.0', id, result: {} }));
+            });
+        "#;
+        let (tx, rx) = mpsc::channel();
+        let login_id = Arc::new(Mutex::new(None));
+        let registered = login_id.clone();
+        let connection =
+            AcpConnection::spawn("node", &["-e".into(), script.into()], ".", &[], |_| {
+                Arc::new(move |event| {
+                    if let ConnectionEvent::Request { params, .. } = event {
+                        let _ = tx.send((params["requestId"].clone(), *registered.lock().unwrap()));
+                    }
+                })
+            })
+            .unwrap();
+        connection
+            .request_with_id_hook("auth/login", json!({}), Duration::from_secs(10), |id| {
+                *login_id.lock().unwrap() = Some(id);
+            })
+            .unwrap();
+        let (request_id, registered) = rx.try_recv().unwrap();
+        assert_eq!(request_id.as_u64(), registered);
+    }
 }

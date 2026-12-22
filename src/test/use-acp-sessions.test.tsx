@@ -268,6 +268,55 @@ describe("useAcpSessions", () => {
     expect(h.onPromptAccepted).toHaveBeenCalledWith("s-1", "msg-u1");
   });
 
+  it("keeps an independent foreground interval active across prompt rejection", async () => {
+    stubInvoke({ acp_start_session: () => Promise.resolve({ ...STARTED, protocol: "v2" }) });
+    const h = handlers();
+    const { result } = renderHook(() => useAcpSessions(h));
+    const sessionId = "s-1";
+    await act(async () => { await result.current.start(sessionId, "/w", "agent", null); });
+    const running = { sessionId, kind: "update", update: { sessionUpdate: "state_update", state: "running" } };
+    await emit(running);
+    const since = result.current.busySinceOf(sessionId);
+    expect(since).toEqual(expect.any(Number));
+    await emit(running);
+    await act(async () => { await result.current.prompt(sessionId, "hold", [], "prompt-1"); });
+    await emit({ sessionId, kind: "prompt-rejected", localMessageId: "prompt-1", error: "Denied" });
+    expect(result.current.isBusy(sessionId)).toBe(true);
+    expect(result.current.busySinceOf(sessionId)).toBe(since);
+    expect(h.onTurnEnd).not.toHaveBeenCalled();
+    await emit({ sessionId, kind: "turn-end", stopReason: "end_turn" });
+    expect(result.current.isBusy(sessionId)).toBe(false);
+  });
+
+  it("drops unconfirmed activity without inventing a turn end when idle follows unknown", async () => {
+    stubInvoke({ acp_start_session: () => Promise.resolve({ ...STARTED, protocol: "v2" }) });
+    const h = { ...handlers(), onPromptRejected: vi.fn() };
+    const { result } = renderHook(() => useAcpSessions(h));
+    const sessionId = "s-1";
+    await act(async () => { await result.current.start(sessionId, "/w", "agent", null); });
+    const state = (state: string) => emit({ sessionId, kind: "update", update: { sessionUpdate: "state_update", state } });
+    await act(async () => { await result.current.prompt(sessionId, "hold", [], "prompt-1"); });
+    await state("running");
+    await state("unknown");
+    await state("idle");
+    expect(result.current.isBusy(sessionId)).toBe(false);
+    expect(h.onTurnEnd).not.toHaveBeenCalled();
+    expect(h.onPromptRejected).not.toHaveBeenCalled();
+  });
+
+  it("keeps v1 busy until the prompt response even if it receives v2 state-shaped extensions", async () => {
+    const spy = stubInvoke({ acp_start_session: () => Promise.resolve(STARTED) });
+    const { result } = renderHook(() => useAcpSessions(handlers()));
+    const sessionId = "v1";
+    await act(async () => { await result.current.start(sessionId, "/w", "agent", null); });
+    await act(async () => { await result.current.prompt(sessionId, "hello"); });
+    expect(spy).toHaveBeenCalledWith("acp_prompt", { sessionId, text: "hello", attachments: [] }, undefined);
+    await emit({ sessionId, kind: "update", update: { sessionUpdate: "state_update", state: "idle" } });
+    expect(result.current.isBusy(sessionId)).toBe(true);
+    await emit({ sessionId, kind: "turn-end", stopReason: "end_turn" });
+    expect(result.current.isBusy(sessionId)).toBe(false);
+  });
+
   it("forwards child session ids without touching parent info and cancels v2 work", async () => {
     const spy = stubInvoke({
       acp_start_session: () => Promise.resolve({ ...STARTED, protocol: "v2" }),
@@ -443,6 +492,26 @@ describe("useAcpSessions", () => {
     expect(result.current.info["load"].canReopen).toBe(true);
     expect(result.current.info["resume"].canReopen).toBe(true);
     expect(result.current.info["none"].canReopen).toBe(false);
+  });
+
+  it("keeps early v2 usage and completed foreground work when the resume response arrives", async () => {
+    const sessionId = "s-1";
+    stubInvoke({
+      acp_reopen_session: async () => {
+        const send = (payload: Record<string, unknown>) => listeners.get("acp-event")?.({ payload: { sessionId, ...payload } });
+        const update = (update: unknown) => send({ kind: "update", update, protocol: "v2" });
+        update({ sessionUpdate: "state_update", state: "running" });
+        update({ sessionUpdate: "usage_update", used: 20, size: 100, _meta: { cache: true } });
+        send({ kind: "turn-end", stopReason: "end_turn" });
+        update({ sessionUpdate: "state_update", state: "idle" });
+        return { ...STARTED, protocol: "v2", reopenedWith: "resume" };
+      },
+    });
+    const { result } = renderHook(() => useAcpSessions(handlers()));
+    await act(async () => { await result.current.reopen(sessionId, "/w", "agent", "acp-1", null); });
+    expect(result.current.info[sessionId]).toMatchObject({
+      isBusy: false, usage: { used: 20, size: 100 }, usageMeta: { cache: true }, turnUsage: [20], turnsEnded: 1,
+    });
   });
 
   it("keeps how the backend reopened a session", async () => {

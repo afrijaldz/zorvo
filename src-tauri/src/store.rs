@@ -832,6 +832,8 @@ impl AppStore {
     /// Whether `state.json` was moved aside as unreadable in the last 30 days. The state saved
     /// since names only what the user did after the loss, on every later start too. So until
     /// they had time to put the old one back, nothing may be deleted because it is not named.
+    /// A time in the future, from a clock that was wrong, counts as recent however long that
+    /// lasts: keeping too much costs disk space, deleting too early costs the user's agents.
     pub fn lost_state_recently(&self) -> bool {
         let since = unix_millis_now() - LOST_STATE_GRACE_MS;
         match fs::read_dir(&self.root) {
@@ -839,7 +841,11 @@ impl AppStore {
                 .flatten()
                 .filter_map(|entry| moved_aside_at(&entry.file_name().to_string_lossy()))
                 .any(|at| at > since),
-            Err(e) => e.kind() != ErrorKind::NotFound,
+            Err(e) if e.kind() == ErrorKind::NotFound => false,
+            Err(e) => {
+                eprintln!("Could not look for a lost state, so nothing is cleaned up: {e}");
+                true
+            }
         }
     }
 

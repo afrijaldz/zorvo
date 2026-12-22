@@ -415,7 +415,13 @@ fn a_state_lost_over_a_month_ago_no_longer_stops_the_clean_up() {
     assert!(clean_up_at_start(&d, &store).is_err());
     assert!(pi.exists());
 
-    fs::rename(lost(29), lost(31)).unwrap();
+    // Written while the clock was a year ahead.
+    let ahead = d.join(format!("state.json.corrupt-{}", now_ms + 365 * day_ms));
+    fs::rename(lost(29), &ahead).unwrap();
+    assert!(clean_up_at_start(&d, &store).is_err());
+    assert!(pi.exists());
+
+    fs::rename(&ahead, lost(31)).unwrap();
     assert_eq!(clean_up_at_start(&d, &store), Ok(()));
     assert!(!pi.exists());
 }

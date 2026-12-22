@@ -23,17 +23,10 @@
 
 ## Accessible as drawn
 
-- Use real elements even in a static mockup: `<button>` for an action, `<a href>` for a link, an `<input>` with its `<label>` for a field. Never a clickable `<div>`.
-- An icon-only button gets an `aria-label`. A decorative SVG gets `aria-hidden="true"`; one that carries meaning gets `role="img"` and an `aria-label`.
 - Text needs a contrast of at least 4.5:1, small grey labels included, or 3:1 at 24 px and larger. 4.3:1 still fails: pick a shade that passes.
 - Colours that must be told apart also differ in lightness, not in hue alone. Blue and orange read apart better than red and green.
-- Touch targets are at least 44 px. Text meant for print is at least 12 pt.
 
 ## Changing it later
 
 - The user may have edited the files since your last turn. Read a file again before you change it, and change only what was asked.
 - Keep the same path, ids and file names: the user's comments are tied to them.
-
-## Checking
-
-Zorvo shows the result as soon as you call `show_artifact`, and the user checks it there. Check your source against this guide instead of opening it in a browser, taking screenshots or installing tools, unless the user asks you to.

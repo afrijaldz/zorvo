@@ -1,6 +1,7 @@
 # Motion and video: agents make videos that Zorvo plays and renders
 
-Date: 2026-11-25. Status: built on `feat/motion-video`.
+Date: 2026-11-25. Status: built on `feat/motion-video`. The guide, the context notes and `motion.json`'s
+`scenes` changed later: see `2026-12-19-motion-quality-floor-design.md`, sections 1.2 to 1.6.
 Parts 1 and 2 were agreed in chat. Parts 3 to 5 were decided in the same session from the review
 and the spike below, and are open to correction in review.
 
@@ -29,7 +30,7 @@ same quality of video without installing Chrome or ffmpeg.
 5. One composition holds a list of formats.
 6. The agent checks its work with synchronous stills and a contact sheet.
 7. Motion blur is always on.
-8. Remotion stays the agent's: Zorvo plays its MP4 (`kind: "video"`) and never runs it.
+8. Remotion stays the agent's: Zorvo plays its MP4 (`kind: "video"`) and never runs it, since that would run Node code the agent installed in `node_modules` outside the agent's own permission mode and sandbox (`2026-12-19-motion-quality-floor-design.md`).
 9. The user's prompt only says what they want; agents use these tools without being told.
 
 ## Spike (2026-11-25, MacBook Air M2, 8 GB)

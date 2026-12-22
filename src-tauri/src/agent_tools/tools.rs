@@ -139,7 +139,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "show_artifact",
-            "description": "Show the user a web page you wrote, beside the chat. Use it without being asked whenever your answer is better seen than read: a report, a summary of what changed, a comparison, a chart, a diagram, a dashboard, a mockup of a screen, or something the user can click through. Do not use it for an answer that is short text or code. Write one self-contained .html file in this folder or the temporary folder, then call this with its path. Calling it again for the same path shows a new version. Scripts may come only from cdnjs.cloudflare.com, cdn.jsdelivr.net/npm/, unpkg.com, cdn.tailwindcss.com and code.jquery.com, with an exact version; fonts from Google Fonts; images as data URIs. The page cannot fetch anything or keep data. Call artifact_guide before your first page. For several screens, a flow or variants, make a canvas: call artifact_guide with kind canvas first. For a video or motion graphics, make a motion composition and show it with kind motion (call artifact_guide with kind motion first); to show a video file you made some other way, use kind video. To make or update a design system, call artifact_guide with kind design-system.",
+            "description": "Show the user a web page you wrote, beside the chat. Use it without being asked whenever your answer is better seen than read: a report, a summary of what changed, a comparison, a chart, a diagram, a dashboard, a mockup of a screen, or something the user can click through. Do not use it for an answer that is short text or code. Write one self-contained .html file in this folder or the temporary folder, then call this with its path. Calling it again for the same path shows a new version. Scripts may come only from cdnjs.cloudflare.com, cdn.jsdelivr.net/npm/, unpkg.com, cdn.tailwindcss.com and code.jquery.com, with an exact version; fonts from Google Fonts; images as data URIs. The page cannot fetch anything or keep data. Call artifact_guide before your first page. For several screens, a flow or variants, make a canvas: call artifact_guide with kind canvas first. For a video or motion graphics, call artifact_guide with kind motion first: it says which engine fits. Show a composition with kind motion, or a video file you rendered another way (with Remotion, say) with kind video. To make or update a design system, call artifact_guide with kind design-system.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -153,7 +153,7 @@ pub fn tool_list() -> Value {
         },
         {
             "name": "artifact_guide",
-            "description": "How to design a page for show_artifact: colours for light and dark, layout, charts. Read it once before your first page. With kind canvas, how to lay out several screens. With kind visual, how to draw a picture for show_visual. With kind motion, how to make a video Zorvo renders. With kind design-system, how to make a project's design system. To make or update a design system, call artifact_guide with kind design-system.",
+            "description": "How to design a page for show_artifact: colours for light and dark, layout, charts. Read it once before your first page. With kind canvas, how to lay out several screens. With kind visual, how to draw a picture for show_visual. With kind motion, how to make a video: which engine fits, Zorvo's or Remotion, and how to check and render it. With kind design-system, how to make a project's design system. To make or update a design system, call artifact_guide with kind design-system.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -905,6 +905,27 @@ mod tests {
     fn show_artifact_caps_the_title() {
         let long = "x".repeat(MAX_TITLE_CHARS + 1);
         assert!(validate("show_artifact", &json!({"path": "a.html", "title": long})).is_err());
+    }
+
+    #[test]
+    fn motion_descriptions_leave_the_engine_to_the_guide() {
+        let guide = description_of("artifact_guide");
+        assert!(guide.contains("which engine fits"), "{guide}");
+        let show = description_of("show_artifact");
+        assert!(
+            show.contains("call artifact_guide with kind motion first"),
+            "{show}"
+        );
+        assert!(
+            show.contains("(with Remotion, say) with kind video"),
+            "{show}"
+        );
+        for description in [&guide, &show] {
+            assert!(
+                !description.contains("a video Zorvo renders"),
+                "{description}"
+            );
+        }
     }
 
     #[test]

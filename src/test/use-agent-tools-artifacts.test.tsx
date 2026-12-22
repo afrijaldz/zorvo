@@ -155,6 +155,14 @@ describe("canvases", () => {
     await env.call("c-1", "show_artifact", { path: "d", kind: "canvas" });
     expect(env.answers()).toEqual([{ callId: "c-1", ok: false, text: "sections[0].title: must not be empty" }]);
   });
+
+  it("passes on a refusal that names a field with a hyphen", async () => {
+    const env = setup(() => SHOWN);
+    const spy = vi.spyOn(internals(), "invoke");
+    spy.mockImplementation((cmd) => (cmd === "canvas_show" ? Promise.reject("sections[0].sub-title: is not a known field") : Promise.resolve(null)));
+    await env.call("c-1", "show_artifact", { path: "d", kind: "canvas" });
+    expect(env.answers()).toEqual([{ callId: "c-1", ok: false, text: "sections[0].sub-title: is not a known field" }]);
+  });
 });
 
 describe("show_artifact", () => {

@@ -461,13 +461,16 @@ pub(super) fn now_ms() -> u64 {
 }
 
 /// The sessions whose pages the start-up sweep must keep, or `None` when it
-/// must not run: a state that could not be read, or one with no sessions. A
-/// corrupt `state.json` is set aside and read as an empty state, and an empty
-/// list would make every stored page an orphan.
-pub fn sessions_to_keep(loaded: Option<Vec<String>>) -> Option<std::collections::HashSet<String>> {
-    loaded
-        .filter(|sessions| !sessions.is_empty())
-        .map(|sessions| sessions.into_iter().collect())
+/// must not run: a state that could not be read, one with no sessions, or one
+/// that replaced a lost one. A corrupt `state.json` is set aside and read as
+/// an empty state, and its sessions' pages would all look like orphans, also
+/// once the user has started a new session.
+pub fn sessions_to_keep(store: &AppStore) -> Option<std::collections::HashSet<String>> {
+    let sessions = store.load_state().ok()?.sessions;
+    if sessions.is_empty() || store.lost_state_recently() {
+        return None;
+    }
+    Some(sessions.into_iter().map(|session| session.id).collect())
 }
 
 /// Reads the agent's file under the path rules and keeps it as a new version.
@@ -1548,12 +1551,33 @@ mod tests {
 
     #[test]
     fn the_sweep_needs_a_state_that_lists_sessions() {
-        let known = sessions_to_keep(Some(vec!["s-1".to_string(), "s-2".to_string()])).unwrap();
+        let data = Temp::new("data");
+        let state = data.0.join("state.json");
+        let store = || AppStore::new(data.0.clone());
+        // No state, or one with no sessions, says nothing about which pages are orphans.
+        assert!(sessions_to_keep(&store()).is_none());
+        std::fs::write(&state, r#"{"version":2,"sessions":[]}"#).unwrap();
+        assert!(sessions_to_keep(&store()).is_none());
+
+        std::fs::write(
+            &state,
+            r#"{"version":2,"sessions":[{"id":"s-1"},{"id":"s-2"}]}"#,
+        )
+        .unwrap();
+        let known = sessions_to_keep(&store()).unwrap();
         assert!(known.contains("s-1") && known.contains("s-2"));
-        // A state that could not be read, or one with no sessions (a corrupt file is replaced by an
-        // empty state), says nothing about which pages are orphans: nothing may be swept.
-        assert!(sessions_to_keep(None).is_none());
-        assert!(sessions_to_keep(Some(Vec::new())).is_none());
+    }
+
+    #[test]
+    fn the_sweep_waits_while_a_lost_state_may_still_come_back() {
+        let data = Temp::new("data");
+        let state = data.0.join("state.json");
+        std::fs::write(&state, "{ this is not json").unwrap();
+        assert!(sessions_to_keep(&AppStore::new(data.0.clone())).is_none());
+
+        // The next start, after the user began one new session.
+        std::fs::write(&state, r#"{"version":2,"sessions":[{"id":"s-new"}]}"#).unwrap();
+        assert!(sessions_to_keep(&AppStore::new(data.0.clone())).is_none());
     }
 
     #[test]

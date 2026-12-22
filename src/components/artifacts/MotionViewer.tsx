@@ -5,7 +5,7 @@ import { Button } from "../ui/Button";
 import { IconButton } from "../ui/IconButton";
 import { Popover, PopoverOption } from "../ui/Popover";
 import { SEGMENTED_TRACK, segmentedItem } from "../ui/segmented-style";
-import { useMotion, usePlayhead } from "../../hooks/useMotion";
+import { useMotion, usePlayhead, usePreviewReload } from "../../hooks/useMotion";
 import { formatClock, isOpenJob, jobLine, type FormatState } from "../../lib/motion";
 import type { ViewedArtifact } from "../../lib/artifacts";
 import { ArtifactPageBox } from "./ArtifactPageBox";
@@ -82,6 +82,7 @@ export function MotionViewer({ sessionId, motionKey, title, turnsEnded, onBack, 
   const formats = read?.formats ?? [];
   const current = format && formats.some((listed) => listed.id === format) ? format : (formats[0]?.id ?? null);
   const name = read?.title ?? title;
+  usePreviewReload({ sessionId, key: motionKey, format: current, version: read?.version ?? "", isShown: shown.kind === "preview" }, playhead);
 
   const command = (commandName: string, value?: number) => {
     invoke("motion_view_command", { sessionId, key: motionKey, name: commandName, ...(value === undefined ? {} : { value }) }).catch(() => undefined);

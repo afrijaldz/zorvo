@@ -3,6 +3,7 @@
 //! manifest compiled into the app and the prerequisite table.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -16,11 +17,13 @@ use super::runtimes::RuntimeKind;
 use super::{bundled_manifest, user_node_major};
 use crate::acp::manager::AcpManager;
 use crate::env_resolver::cached_user_env;
-use crate::profiles::{agent_name, agent_profiles, install_steps_for, with_system_tools};
+use crate::profiles::{
+    agent_name, agent_profiles, install_steps_for, with_system_tools, AgentProfile,
+};
 use crate::registry::resolve::canonical_agent_id;
 use crate::registry::schema::current_platform;
 use crate::registry::AGENT_PROFILES_CHANGED;
-use crate::store::AppStore;
+use crate::store::{AppStore, Settings};
 
 /// Carries an [`InstallProgress`] for each phase of each step.
 pub const AGENT_INSTALL_PROGRESS: &str = "agent-install-progress";
@@ -232,24 +235,38 @@ pub fn clean_up_at_start(app: &AppHandle) {
             return;
         }
     };
-    // Without the settings every agent would look disabled.
-    let settings = match app.state::<AppStore>().load_state() {
-        Ok(state) => state.settings,
-        Err(error) => {
-            eprintln!("Skipped the clean-up of old installs: {error}");
-            return;
-        }
-    };
-    let inputs = cleanup_inputs(&settings, &agent_profiles(&settings.agent_versions));
     // A refresh may have moved an agent off the version a session already
     // runs from; that install stays until the next start.
     let acp = app.state::<AcpManager>();
-    if installer
-        .clean_up(&inputs, &|dir| acp.is_running_under(dir))
-        .is_none()
-    {
-        eprintln!("Skipped the clean-up of old installs: an install is running");
+    if let Err(error) = clean_up_by_saved_settings(
+        &app.state::<AppStore>(),
+        installer,
+        &|settings| agent_profiles(&settings.agent_versions),
+        &|dir| acp.is_running_under(dir),
+    ) {
+        eprintln!("Skipped the clean-up of old installs: {error}");
     }
+}
+
+/// Deletes what no agent enabled in the saved settings uses, or says why it
+/// deleted nothing: the settings could not be read, they replaced ones that
+/// were lost, or an install is running. An unreadable `state.json` loads as
+/// the default, in which every agent the user added looks disabled.
+pub fn clean_up_by_saved_settings(
+    store: &AppStore,
+    installer: &Installer,
+    profiles_for: &dyn Fn(&Settings) -> Vec<AgentProfile>,
+    is_running_under: &dyn Fn(&Path) -> bool,
+) -> Result<(), String> {
+    let settings = store.load_state()?.settings;
+    if store.lost_state_recently() {
+        return Err("the saved settings were unreadable not long ago".to_string());
+    }
+    let inputs = cleanup_inputs(&settings, &profiles_for(&settings));
+    installer
+        .clean_up(&inputs, is_running_under)
+        .map(drop)
+        .ok_or_else(|| "an install is running".to_string())
 }
 
 #[cfg(test)]
